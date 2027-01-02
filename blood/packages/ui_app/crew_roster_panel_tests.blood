@@ -1,0 +1,72 @@
+namespace ui_app
+
+test "CrewMemberRow compact and desktop layout metrics and subprovider deduplication" {
+    let c_reason = crew_member_row_metrics(true, true)
+    assert c_reason.two_line_stacked && c_reason.row_height >= CREW_COMPACT_MIN_ROW_HEIGHT
+    assert c_reason.trailing_aligned && c_reason.controls_on_first_line && c_reason.edited_dot_after_model && !c_reason.leading_dot_column
+    assert c_reason.add_role_wrapper_height == CREW_COMPACT_MIN_ROW_HEIGHT
+
+    let c_plain = crew_member_row_metrics(true, false)
+    assert !c_plain.two_line_stacked && c_plain.row_height == CREW_COMPACT_MIN_ROW_HEIGHT && c_plain.vertically_centered
+
+    let desk = crew_member_row_metrics(false, true)
+    assert desk.two_line_stacked && desk.line_height == CREW_DESKTOP_LINE_HEIGHT && desk.vertically_centered
+
+    assert crew_subprovider_label("OpenRouter", "x/model", "Gateway", "Model", false) == .Some("OpenRouter")
+    assert crew_subprovider_label("", "acme/fast-1", "Gateway", "Fast 1", false) == .Some("acme")
+    assert crew_subprovider_label("Gateway", "gateway/m", "Gateway", "M", false).is_none()
+    assert crew_subprovider_label("Acme", "acme/m", "Gateway", "Acme Pro", false).is_none()
+    assert crew_subprovider_label("Acme", "acme/m", "Gateway", "Pro", true).is_none()
+}
+
+test "CrewRosterPanel manages templates, Add role gating, Fast toggles, quick pickers, lead move, settings handoff, and changed dots" {
+    let templates: Vec<CrewRosterTemplate> = [
+        CrewRosterTemplate { id: "reviewer", label: "Reviewer", brief: "Review diff", no_edits: true }
+        CrewRosterTemplate { id: "tester", label: "Tester", brief: "Write tests", no_edits: false }
+    ]
+    let st = CrewRosterPanelState {
+        open: true,
+        saved_lead_kind: "agent-a", saved_lead_model: "model-1", saved_lead_fast: false,
+        lead_kind: "agent-a", lead_model: "model-1", lead_fast: false, lead_fast_available: true,
+        active_thread: true, has_helper_options: true,
+    }
+    assert !crew_roster_lead_changed(st)
+    assert crew_roster_toggle_lead_fast(mut st) && st.lead_fast && st.lead_fast_dispatches == 1
+    assert crew_roster_lead_changed(st)
+    st.lead_fast_available = false
+    assert !crew_roster_toggle_lead_fast(mut st) && st.lead_fast_dispatches == 1
+
+    let .Some(r1) = crew_roster_add_next_role(mut st, templates, "agent-b", "helper-1") else { assert false; return }
+    assert st.expanded_role_id == .Some(r1.clone()) && st.roles[0].template_id == "reviewer" && st.roles[0].no_edits
+    assert crew_roster_unused_templates(st, templates).len() == 1
+    assert crew_roster_role_changed(st, r1)
+
+    st.roles[0].parallel = 3
+    st.roles[0].effort = .Some("high")
+    assert crew_roster_apply_template(mut st, r1, templates[1])
+    assert st.roles[0].label == "Tester" && st.roles[0].parallel == 3 && st.roles[0].agent_kind == "agent-b"
+    assert crew_roster_pick_role_model(mut st, r1, "helper-2", ["medium", "high"])
+    assert st.roles[0].effort == .Some("high")
+    assert crew_roster_pick_role_model(mut st, r1, "helper-lite", ["low"])
+    assert st.roles[0].effort.is_none()
+    assert crew_roster_toggle_helper_fast(mut st, r1) && st.roles[0].fast
+
+    st.policy_enabled = false
+    assert !crew_roster_can_add_role(st)
+    st.policy_enabled = true
+    st.has_helper_options = false
+    assert !crew_roster_can_add_role(st)
+    st.has_helper_options = true
+
+    crew_roster_move_lead(mut st, "agent-c", "model-2")
+    assert !st.open && st.lead_kind == "agent-c"
+    st.open = true
+    crew_roster_open_settings(mut st)
+    assert !st.open && st.settings_open
+    st.open = true
+    crew_roster_on_settings_opened_elsewhere(mut st)
+    assert !st.open
+
+    crew_roster_start_unsaved_from_template(mut st, templates[0], "agent-b", "helper-1")
+    assert st.lead_kind == "agent-c" && st.saved_lead_kind.is_empty() && st.roles.len() == 1
+}

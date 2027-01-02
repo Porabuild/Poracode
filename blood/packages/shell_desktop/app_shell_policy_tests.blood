@@ -1,0 +1,100 @@
+namespace shell_desktop
+
+test "tray icon candidates match OS shell contrast, channel, and packaging order" {
+    let win_dark = tray_icon_candidates("win32", "nightly", true, true, "/res", "/build")
+    assert win_dark == ["/res/tray-icon-nightly.ico", "/res/tray-icon.ico"]
+    let win_light = tray_icon_candidates("win32", "stable", false, false, "/res", "/build")
+    assert win_light == ["/build/tray-icon-dark.ico", "/build/tray-icon.ico"]
+    let mac_pkg = tray_icon_candidates("darwin", "stable", true, true, "/res", "/build")
+    assert mac_pkg == ["/res/tray-icon-mac.png", "/res/app-icon.png"]
+    let mac_dev = tray_icon_candidates("darwin", "nightly", true, false, "/res", "/build")
+    assert mac_dev == ["/build/tray-icon-mac.png", "/build/icon-nightly.png", "/build/icon.png"]
+    let linux_pkg = tray_icon_candidates("linux", "stable", true, true, "/res", "/build")
+    assert linux_pkg == ["/res/app-icon.png"]
+    let linux_dev = tray_icon_candidates("linux", "nightly", true, false, "/res", "/build")
+    assert linux_dev == ["/build/icon-nightly.png", "/build/icon.png"]
+}
+
+test "createMainWindow chrome, deferred maximize, webview hardening, and debounced bounds flush" {
+    let mac = plan_main_window_chrome("darwin", "24.0.0", true, false)
+    assert mac.darwin_vibrancy && !mac.windows_acrylic && !mac.title_bar_overlay
+    assert mac.defer_maximize_until_show && !mac.immediate_maximize
+    let win11 = plan_main_window_chrome("win32", "10.0.22621", true, true)
+    assert !win11.darwin_vibrancy && win11.windows_acrylic && win11.title_bar_overlay
+    assert !win11.defer_maximize_until_show && win11.immediate_maximize
+    let win10 = plan_main_window_chrome("win32", "10.0.19045", false, true)
+    assert !win10.windows_acrylic && win10.title_bar_overlay
+
+    let dirty = WebviewAttachPrefs { preload: .Some("/evil.js"), node_integration: true, context_isolation: false }
+    let clean = sanitize_webview_attach(dirty)
+    assert clean.preload.is_none() && !clean.node_integration && clean.context_isolation
+
+    let db = BoundsDebounceState {}
+    let rec = MainWindowBoundsRecord { x: 10, y: 20, width: 1200, height: 800, is_maximized: true }
+    bounds_debounce_schedule(mut db, rec, 1000)
+    assert !bounds_debounce_tick(mut db, 1499) && db.persisted.is_empty()
+    assert bounds_debounce_tick(mut db, 1500) && db.persisted.len() == 1 && db.persisted[0].is_maximized
+    bounds_debounce_schedule(mut db, MainWindowBoundsRecord { x: 40, y: 50, width: 900, height: 700, is_maximized: false }, 2000)
+    assert bounds_debounce_flush_close(mut db) && db.persisted.len() == 2 && !bounds_debounce_flush_close(mut db)
+}
+
+test "desktopAppShell and desktopAppLifecycle settings cache, tray labels, locale races, and credential unseal" {
+    let cache = CommittedSettingsCache {}
+    let first = resolve_committed_settings(mut cache) { => r#"{"locale":"en"}"# }
+    let second = resolve_committed_settings(mut cache) { => r#"{"locale":"fr"}"# }
+    assert first == r#"{"locale":"en"}"# && second == first && cache.reads == 1
+    adopt_committed_settings(mut cache, r#"{"locale":"de"}"#)
+    assert resolve_committed_settings(mut cache) { => "{}" } == r#"{"locale":"de"}"# && cache.reads == 1
+
+    assert desktop_allows_unclaimed_database(false, false)
+    assert !desktop_allows_unclaimed_database(true, false)
+    assert !desktop_allows_unclaimed_database(false, true)
+
+    let valid_labels = r#"{"format":1,"locale":"uk","check":"Check","checking":"Checking","downloading":"Downloading","install":"Install v{version}"}"#
+    assert validate_tray_update_labels(valid_labels, "uk").is_some()
+    assert validate_tray_update_labels(valid_labels, "en").is_none()
+    assert validate_tray_update_labels(valid_labels.replace("{version}", "1.0"), "uk").is_none()
+    assert validate_tray_update_labels(valid_labels.replace("Check", "Check\nNow"), "uk").is_none()
+
+    let race = UpdateLocaleRaceGuard {}
+    let r1 = locale_race_begin(mut race)
+    let r2 = locale_race_begin(mut race)
+    assert !locale_race_commit(mut race, r1, "fr")
+    assert locale_race_commit(mut race, r2, "de") && race.active_locale == "de"
+
+    assert should_unseal_host_credentials(.Healthy)
+    assert !should_unseal_host_credentials(.Unavailable)
+    assert preserve_legacy_safe_storage_identity(false, "darwin")
+    assert !preserve_legacy_safe_storage_identity(true, "darwin")
+    assert !preserve_legacy_safe_storage_identity(false, "win32")
+}
+
+test "desktopAppReady, desktopAppWindows, desktopAppBackendHost, and main single-instance routing" {
+    let q = DesktopWindowsQueue {}
+    assert !queue_thread_command(mut q, "cmd-0")
+    q.main_present = true
+    for i in 0..PENDING_THREAD_COMMAND_LIMIT {
+        assert queue_thread_command(mut q, "cmd-$i")
+    }
+    assert !queue_thread_command(mut q, "overflow") && q.dropped_commands == 1
+    let flushed = flush_thread_commands(mut q)
+    assert flushed.len() == PENDING_THREAD_COMMAND_LIMIT && flushed[0] == "cmd-0" && q.main_ready
+    queue_tray_thread_open(mut q, "thr-9")
+    assert take_tray_thread_open(mut q) == .Some("thr-9") && take_tray_thread_open(mut q).is_none()
+
+    let ready = DesktopReadyUpdateState { blood_frontend_active: true }
+    assert prepare_desktop_update_handoff(mut ready) && ready.is_quitting
+    assert restore_after_failed_install(mut ready) && !ready.is_quitting && ready.electron_window_shown
+    assert project_desktop_update_phase(mut ready, "downloading") && ready.tray_refresh_count == 1
+    assert !project_desktop_update_phase(mut ready, "downloading") && ready.tray_refresh_count == 1
+    assert project_desktop_update_phase(mut ready, "downloaded") && ready.tray_refresh_count == 2
+
+    assert route_desktop_native_request("thread-transfer") == .ThreadTransfer
+    assert route_desktop_native_request("dispatch-thread-command") == .DispatchThreadCommand
+    assert route_desktop_native_request("local-ports") == .LocalPorts
+    assert route_desktop_native_request("bogus") == .Unknown
+    assert extract_deep_link_arg(["poracode", "poracode://thread/abc"]) == .Some("poracode://thread/abc")
+    assert extract_deep_link_arg(["poracode", "--flag"]).is_none()
+    assert windows_srgb_color_switch("win32") == .Some(DesktopSwitch { name: "force-color-profile", value: "srgb" })
+    assert windows_srgb_color_switch("darwin").is_none()
+}

@@ -1,0 +1,84 @@
+namespace shell_desktop
+
+pub const WINDOWS_JOB_START_TIMEOUT_MS: u64 = 30000
+pub const WINDOWS_JOB_DISPOSE_GRACE_MS: u64 = 500
+pub const WINDOWS_NATIVE_JOB_NONCE_HEX_LEN: u64 = 48
+
+@derive(Copy, Eq, Show)
+pub enum NativeJobPhase { Ready, Bound, Prepared, Assigned, Closed }
+
+/// Native Windows `pty-job-owner --pty-job-v1` protocol state machine (`windowsNativeJobObject.ts`).
+pub struct NativeWindowsJobState {
+    pub phase: NativeJobPhase = .Ready
+    pub nonce: str = ""
+    pub assignment_requested: bool = false
+    pub using_bundled_fallback: bool = false
+    pub assigned_pids: Vec<u32> = []
+}
+
+priv fn is_valid_job_nonce(nonce: str) -> bool {
+    if nonce.len() != WINDOWS_NATIVE_JOB_NONCE_HEX_LEN { return false }
+    for i in 0..nonce.len() {
+        let b = nonce.byte(i)
+        let hex = (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
+        if !hex { return false }
+    }
+    true
+}
+
+priv fn is_allowed_native_job_env_key(key: str) -> bool {
+    let low = std.text.ascii_lower_str(key)
+    low == "systemroot" || low == "windir"
+}
+
+priv fn native_job_bind(mut st: NativeWindowsJobState, nonce: str) -> bool {
+    if st.phase != .Ready || !is_valid_job_nonce(nonce) { return false }
+    st.nonce = nonce.clone()
+    st.phase = .Bound
+    true
+}
+
+priv fn native_job_prepare(mut st: NativeWindowsJobState, nonce: str) -> bool {
+    if st.phase != .Bound || nonce != st.nonce { return false }
+    st.phase = .Prepared
+    true
+}
+
+priv fn native_job_begin_assign(mut st: NativeWindowsJobState) -> bool {
+    if st.phase != .Prepared && st.phase != .Assigned { return false }
+    st.assignment_requested = true
+    true
+}
+
+priv fn native_job_confirm_assign(mut st: NativeWindowsJobState, pid: u32, nonce: str) -> bool {
+    if !st.assignment_requested || nonce != st.nonce || pid == 0 { return false }
+    st.phase = .Assigned
+    st.assigned_pids.push(pid)
+    true
+}
+
+/// Fallback from preferred to bundled helper is ONLY allowed before `assign-v1` is written.
+priv fn native_job_can_fallback_to_bundled(st: NativeWindowsJobState) -> bool {
+    !st.assignment_requested && !st.using_bundled_fallback
+}
+
+priv fn native_job_format_close(st: NativeWindowsJobState) -> str {
+    "close-v1 ${st.nonce}\n"
+}
+
+/// PowerShell/C# fallback job object NDJSON line parser (`windowsJobObject.ts`).
+@derive(Copy, Eq, Show)
+pub enum FallbackJobEvent { Ready, Assigned, Error, Unknown }
+
+priv fn parse_fallback_job_line(line: str) -> FallbackJobEvent {
+    let parsed: Option<str> = try {
+        let doc = std.json.Cursor.new(line.trim())
+        doc.field("type")?.as_str()?
+    }
+    match parsed {
+        .Some("ready") => .Ready
+        .Some("assigned") => .Assigned
+        .Some("error") => .Error
+        _ => .Unknown
+    }
+}

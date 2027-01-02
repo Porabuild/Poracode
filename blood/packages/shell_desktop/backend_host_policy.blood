@@ -1,0 +1,146 @@
+namespace shell_desktop
+
+pub const BACKEND_HOST_MAX_PENDING_REQUESTS: u64 = 256
+pub const BACKEND_HOST_MAX_RESPAWNS: u64 = 3
+pub const BACKEND_HOST_INITIALIZATION_DEADLINE_MS: u64 = 20000
+pub const MANAGED_BOOTSTRAP_PREWARM_TTL_MS: u64 = 30000
+
+/// Bounded supervision & retirement state machine matching `src/main/backend/BackendHostClient.ts`.
+pub struct BackendHostSupervisorState {
+    pub generation: u64 = 1
+    pub respawn_count: u64 = 0
+    pub pending_requests: u64 = 0
+    pub disposing: bool = false
+    pub dispose_answered: bool = false
+    pub helper_backend: str = "rust"
+    pub blood_fallback_used: bool = false
+    pub held_native_completions: Vec<u64> = []
+}
+
+priv fn backend_host_admit_request(mut s: BackendHostSupervisorState) -> bool {
+    if s.disposing || s.pending_requests >= BACKEND_HOST_MAX_PENDING_REQUESTS { return false }
+    s.pending_requests += 1
+    true
+}
+
+priv fn backend_host_complete_request(mut s: BackendHostSupervisorState, child_gen: u64) -> bool {
+    if child_gen != s.generation { return false }
+    if s.pending_requests > 0 { s.pending_requests -= 1 }
+    true
+}
+
+/// Native callbacks completing during disposal are held; stale child completions are rejected.
+priv fn backend_host_native_completion(mut s: BackendHostSupervisorState, child_gen: u64, req_id: u64) -> bool {
+    if child_gen != s.generation { return false }
+    if s.disposing {
+        s.held_native_completions.push(req_id)
+        return false
+    }
+    true
+}
+
+/// Reserve forced-kill escalation only after the child answers `dispose` or exceeds budget.
+priv fn backend_host_force_kill_budget(
+    total_timeout_ms: u64,
+    dispose_answered: bool,
+) -> u64 {
+    if dispose_answered {
+        return std.num.min(BACKEND_HOST_FORCE_KILL_GRACE_MS, total_timeout_ms)
+    }
+    if total_timeout_ms <= BACKEND_HOST_DISPOSAL_FORCE_KILL_RESERVE_MS {
+        return total_timeout_ms
+    }
+    total_timeout_ms.saturating_sub(BACKEND_HOST_DISPOSAL_FORCE_KILL_RESERVE_MS)
+}
+
+priv fn backend_host_plan_respawn(mut s: BackendHostSupervisorState) -> bool {
+    if s.disposing || s.respawn_count >= BACKEND_HOST_MAX_RESPAWNS { return false }
+    s.respawn_count += 1
+    s.generation += 1
+    s.pending_requests = 0
+    true
+}
+
+/// One-way Blood-to-Rust fallback retry on initialization or credentials failure.
+priv fn backend_host_fallback_to_rust(mut s: BackendHostSupervisorState, reason: str) -> bool {
+    if s.helper_backend != "blood" || s.blood_fallback_used { return false }
+    if reason != "credentials" && reason != "initialization" { return false }
+    s.helper_backend = "rust"
+    s.blood_fallback_used = true
+    s.generation += 1
+    true
+}
+
+/// One-shot TTL prewarm cache (`managedLoopbackBootstrapPrewarm.ts`).
+pub struct ManagedPrewarmEntry {
+    pub owner_id: str = ""
+    pub pairing_url: str = ""
+    pub created_ms: u64 = 0
+    pub valid: bool = false
+}
+
+priv fn prewarm_store(mut e: ManagedPrewarmEntry, owner_id: str, pairing_url: str, now_ms: u64) {
+    if owner_id.is_empty() || pairing_url.is_empty() {
+        e.valid = false
+        return
+    }
+    e.owner_id = owner_id.clone()
+    e.pairing_url = pairing_url.clone()
+    e.created_ms = now_ms
+    e.valid = true
+}
+
+/// Consume at most once within 30s for the matching owner; always clears after consume.
+priv fn prewarm_consume(mut e: ManagedPrewarmEntry, owner_id: str, now_ms: u64) -> Option<str> {
+    if !e.valid { return .None }
+    let ok = e.owner_id == owner_id && now_ms.saturating_sub(e.created_ms) < MANAGED_BOOTSTRAP_PREWARM_TTL_MS
+    let url = std.mem.replace(mut e.pairing_url, "")
+    e.owner_id = ""
+    e.created_ms = 0
+    e.valid = false
+    if ok { .Some(move url) } else { .None }
+}
+
+/// Helper backend selection & one-way fallback (`desktopHelperBackend.ts`).
+pub struct DesktopHelperBackendState {
+    pub requested: str = "rust"
+    pub active: str = "rust"
+    pub available: bool = false
+    pub env_override: bool = false
+    pub fallback_reason: str = ""
+    pub fallback_callbacks: u64 = 0
+}
+
+priv fn resolve_desktop_helper_backend(
+    pinned_service_v2: bool,
+    env_override_val: str,
+    saved_backend: str,
+    blood_available: bool,
+) -> DesktopHelperBackendState {
+    if pinned_service_v2 {
+        return DesktopHelperBackendState {
+            requested: "rust", active: "rust", available: blood_available, env_override: true
+        }
+    }
+    let trimmed = std.text.ascii_lower_str(env_override_val.trim())
+    let has_env = trimmed == "rust" || trimmed == "blood"
+    let requested = if has_env { trimmed } else if saved_backend == "blood" { "blood" } else { "rust" }
+    let active = if requested == "blood" && blood_available { "blood" } else { "rust" }
+    let fallback_reason = if requested == "blood" && !blood_available { "missing" } else { "" }
+    DesktopHelperBackendState {
+        requested, active, available: blood_available, env_override: has_env, fallback_reason
+    }
+}
+
+priv fn helper_backend_pins_paths(st: DesktopHelperBackendState) -> bool {
+    st.active == "blood"
+}
+
+priv fn helper_backend_trigger_fallback(mut st: DesktopHelperBackendState, reason: str) -> bool {
+    if st.active != "blood" { return false }
+    if reason != "credentials" && reason != "initialization" { return false }
+    st.active = "rust"
+    st.fallback_reason = reason.clone()
+    st.fallback_callbacks += 1
+    true
+}

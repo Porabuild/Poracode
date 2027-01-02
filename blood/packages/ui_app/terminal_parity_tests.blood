@@ -1,0 +1,61 @@
+namespace ui_app
+
+test "Terminal parity covers clickable URL and file links, CSS color parsing, and XTermSurface lifecycle" {
+    let hits = terminal_detect_line_links("See https://poracode.ai and src/main.ts:42 now", "/repo")
+    assert hits.len() == 2
+    assert hits[0] == TerminalLinkHit { kind: "url", target: "https://poracode.ai", line: 0 }
+    assert hits[1] == TerminalLinkHit { kind: "file", target: "src/main.ts", line: 42 }
+
+    assert state.parse_terminal_css_color("").is_none()
+    assert state.parse_terminal_css_color("not-a-color").is_none()
+    assert state.parse_terminal_css_color("#f0a") == .Some(state.TerminalRgbColor { r: 255, g: 0, b: 170, a: 255 })
+    assert state.parse_terminal_css_color("#102030") == .Some(state.TerminalRgbColor { r: 16, g: 32, b: 48, a: 255 })
+    assert state.parse_terminal_css_color("rgba(10, 20, 30, 0.5)") == .Some(state.TerminalRgbColor { r: 10, g: 20, b: 30, a: 128 })
+    assert state.parse_terminal_css_color("oklch(0.7 0.15 180)").is_some()
+    assert state.parse_terminal_css_color("color(srgb 1 0 0.5)").is_some()
+    assert state.parse_terminal_css_color("color-mix(in oklab, #ffffff 50%, #000000)").is_some()
+
+    let surf = TerminalSurfaceController { replies_from_cursor: 10 }
+    assert terminal_surface_apply_palette(mut surf, "#111827") && surf.palette_revision == 1
+    assert !terminal_surface_apply_palette(mut surf, "bad")
+    assert terminal_surface_hot_swap_font(mut surf, "JetBrains Mono", 14) && surf.instance_generation == 1
+    assert !terminal_surface_set_visible(mut surf, false)
+    assert terminal_surface_set_visible(mut surf, true)
+    assert terminal_surface_on_live_output(mut surf, 1000) && surf.activity_count == 1
+    assert !terminal_surface_on_live_output(mut surf, 1100) && surf.activity_count == 1
+    assert !terminal_surface_on_live_output(mut surf, 1300) && surf.activity_count == 2
+
+    surf.touch_scrolling = true
+    assert !terminal_surface_on_tap(mut surf) && !surf.focused
+    surf.touch_scrolling = false
+    assert terminal_surface_on_tap(mut surf) && surf.focused
+
+    terminal_surface_replay_at_geometry(mut surf, 120, 40)
+    assert surf.replay_cols == 120 && surf.replay_rows == 40
+    assert !terminal_surface_should_answer_da1(surf, 9) && terminal_surface_should_answer_da1(surf, 10)
+    assert terminal_surface_write_input(mut surf, "ls\n") == "ws" && surf.ws_writes == 1
+    surf.ws_open = false
+    assert terminal_surface_write_input(mut surf, "ls\n") == "http" && surf.http_fallback_writes == 1
+
+    for main_first in [true, false] {
+        let panel = HomeTerminalPanelState {
+            is_open: true, selected_tab_id: "shell:main-1",
+            tabs: [HomeTerminalTab { id: "shell:main-1" }],
+        }
+        let .Some(split) = home_terminal_split_tab(mut panel, "shell:main-1") else { assert false; return }
+        assert split.starts_with("shell:")
+        home_terminal_on_pty_exited(mut panel, if main_first { "shell:main-1" } else { split.clone() })
+        assert panel.tabs.len() == 1 && panel.is_open
+        assert panel.tabs[0].main_exited == main_first
+        assert (panel.tabs[0].split_id == .Some(split.clone())) == main_first
+        home_terminal_on_pty_exited(mut panel, if main_first { split } else { "shell:main-1" })
+        assert panel.tabs.is_empty() && !panel.is_open
+    }
+    let panel2 = HomeTerminalPanelState {
+        is_open: true, selected_tab_id: "shell:main-2",
+        tabs: [HomeTerminalTab { id: "shell:main-2" }],
+    }
+    let _ = home_terminal_split_tab(mut panel2, "shell:main-2")
+    assert home_terminal_close_split(mut panel2, "shell:main-2")
+    assert panel2.tabs.len() == 1 && panel2.tabs[0].split_id.is_none() && panel2.selected_tab_id == "shell:main-2"
+}

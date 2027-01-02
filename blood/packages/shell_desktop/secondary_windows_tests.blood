@@ -1,0 +1,41 @@
+namespace shell_desktop
+
+test "sideChatWindows enforces GUI source, non-self parent, draft append, transfer, retire, and corrupt-load lock" {
+    let mgr = SideChatWindowsManager {}
+    assert side_chat_open_or_focus(mut mgr, "sc-1", "thr-1", false, "").is_none()
+    assert side_chat_open_or_focus(mut mgr, "sc-1", "sc-1", true, "").is_none()
+    let .Some(wid) = side_chat_open_or_focus(mut mgr, "sc-1", "thr-1", true, "hello") else { assert false; return }
+    assert side_chat_open_or_focus(mut mgr, "sc-1", "thr-1", true, "world") == .Some(wid)
+    assert mgr.records.len() == 1 && mgr.records[0].draft_text == "hello\nworld"
+
+    assert side_chat_sender_authorized(mgr, wid, 99, "sc-1")
+    assert side_chat_sender_authorized(mgr, 99, 99, "sc-1")
+    assert !side_chat_sender_authorized(mgr, 777, 99, "sc-1")
+
+    assert side_chat_transfer_mode(mut mgr, "sc-1", false, "unsent edit")
+    assert !mgr.records[0].detached && mgr.records[0].draft_text == "unsent edit" && !mgr.records[0].auto_start
+    assert side_chat_retire(mut mgr, "sc-1") && mgr.released_ids == ["sc-1"]
+    assert side_chat_open_or_focus(mut mgr, "sc-1", "thr-1", true, "").is_none()
+
+    mgr.corrupt_load = true
+    assert side_chat_open_or_focus(mut mgr, "sc-2", "thr-1", true, "").is_none()
+}
+
+test "threadWindows enforces main-only open, self-only close, dismissal suppression, and quit non-return" {
+    let reg = ThreadWindowsRegistry {}
+    assert thread_window_open(mut reg, false, "thr-1").is_none()
+    let .Some(w1) = thread_window_open(mut reg, true, "thr-1") else { assert false; return }
+    assert thread_window_open(mut reg, true, "thr-1") == .Some(w1) && reg.entries.len() == 1
+
+    assert !thread_window_request_close(mut reg, 999, 1, "thr-1", true)
+    assert thread_window_request_close(mut reg, w1, 1, "thr-1", true)
+    assert thread_window_on_closed(mut reg, w1, false) == .Some("thr-1")
+    assert reg.returned_threads == ["thr-1"]
+
+    let .Some(w2) = thread_window_open(mut reg, true, "thr-2") else { assert false; return }
+    assert thread_window_request_close(mut reg, 1, 1, "thr-2", false)
+    assert thread_window_on_closed(mut reg, w2, false).is_none()
+
+    let .Some(w3) = thread_window_open(mut reg, true, "thr-3") else { assert false; return }
+    assert thread_window_on_closed(mut reg, w3, true).is_none()
+}

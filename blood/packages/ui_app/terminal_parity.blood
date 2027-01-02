@@ -1,0 +1,192 @@
+namespace ui_app
+
+/// Clickable terminal link detection & activation (`TerminalLinkProvider.test.ts#9`).
+@derive(Eq, Show)
+pub struct TerminalLinkHit {
+    pub kind: str
+    pub target: str
+    pub line: u64 = 0
+}
+
+pub fn terminal_detect_line_links(line: str, project_root: str) -> Vec<TerminalLinkHit> {
+    let out: Vec<TerminalLinkHit> = []
+    for raw in line.split(" ") {
+        let tok = raw.trim()
+        if tok.is_empty() { continue }
+        if tok.starts_with("https://") || tok.starts_with("http://") {
+            out.push(TerminalLinkHit { kind: "url", target: tok.clone() })
+            continue
+        }
+        if !project_root.is_empty() && (tok.contains("/") || tok.contains(".ts") || tok.contains(".blood")) {
+            let colon: Option<u64> = try tok.find(":")
+            let (path_part, line_no) = if colon is .Some(pos) && pos > 0 {
+                let tail = tok[pos + 1..tok.len()]
+                let n = 0u64
+                let ok = !tail.is_empty()
+                for i in 0..tail.len() {
+                    let b = tail.byte(i)
+                    if b < 48 || b > 57 { ok = false; break }
+                    n = n * 10 + (b - 48).to_u64()
+                }
+                if ok { (tok[0..pos].clone(), n) } else { (tok.clone(), 0u64) }
+            } else {
+                (tok.clone(), 0u64)
+            }
+            out.push(TerminalLinkHit { kind: "file", target: path_part, line: line_no })
+        }
+    }
+    move out
+}
+
+/// Live terminal surface controller covering `XTermSurface.test.tsx` lifecycle invariants:
+/// bell, title, activity coalescing, touch-scroll focus guard, in-place palette/font
+/// refresh, keep-alive visibility suspend/refit, launch-race first-live-output refit,
+/// geometry snapshot replay, trailing DA1 replies, and WS vs HTTP input fallback.
+pub struct TerminalSurfaceController {
+    pub instance_generation: u64 = 1
+    pub visible: bool = true
+    pub needs_refit_on_show: bool = false
+    pub first_live_output_refit_done: bool = false
+    pub font_family: str = "Geist Mono"
+    pub font_size: u32 = 12
+    pub palette_revision: u64 = 0
+    pub title: str = ""
+    pub bell_count: u64 = 0
+    pub activity_count: u64 = 0
+    pub last_activity_ms: u64 = 0
+    pub touch_scrolling: bool = false
+    pub focused: bool = false
+    pub replay_cols: u32 = 80
+    pub replay_rows: u32 = 24
+    pub replies_from_cursor: u64 = 0
+    pub ws_open: bool = true
+    pub ws_writes: u64 = 0
+    pub http_fallback_writes: u64 = 0
+}
+
+pub fn terminal_surface_apply_palette(mut c: TerminalSurfaceController, css_bg: str) -> bool {
+    if state.parse_terminal_css_color(css_bg).is_none() { return false }
+    c.palette_revision += 1
+    true
+}
+
+pub fn terminal_surface_hot_swap_font(mut c: TerminalSurfaceController, family: str, size: u32) -> bool {
+    if family.is_empty() || size < 8 || size > 32 { return false }
+    c.font_family = family.clone()
+    c.font_size = size
+    // Hot-swap refits in place without incrementing instance_generation.
+    true
+}
+
+pub fn terminal_surface_set_visible(mut c: TerminalSurfaceController, visible: bool) -> bool {
+    if c.visible == visible { return false }
+    c.visible = visible
+    if !visible {
+        c.needs_refit_on_show = true
+        return false
+    }
+    let refit = c.needs_refit_on_show
+    c.needs_refit_on_show = false
+    refit
+}
+
+pub fn terminal_surface_on_live_output(mut c: TerminalSurfaceController, now_ms: u64) -> bool {
+    let did_first_refit = !c.first_live_output_refit_done
+    c.first_live_output_refit_done = true
+    if c.last_activity_ms == 0 || now_ms.saturating_sub(c.last_activity_ms) >= 250 {
+        c.activity_count += 1
+        c.last_activity_ms = now_ms
+    }
+    did_first_refit
+}
+
+pub fn terminal_surface_on_tap(mut c: TerminalSurfaceController) -> bool {
+    if c.touch_scrolling { return false }
+    c.focused = true
+    true
+}
+
+pub fn terminal_surface_replay_at_geometry(mut c: TerminalSurfaceController, cols: u32, rows: u32) {
+    if cols > 0 && rows > 0 {
+        c.replay_cols = cols
+        c.replay_rows = rows
+    }
+}
+
+pub fn terminal_surface_should_answer_da1(c: TerminalSurfaceController, chunk_cursor: u64) -> bool {
+    chunk_cursor >= c.replies_from_cursor
+}
+
+pub fn terminal_surface_write_input(mut c: TerminalSurfaceController, data: str) -> str {
+    if data.is_empty() { return "noop" }
+    if c.ws_open {
+        c.ws_writes += 1
+        return "ws"
+    }
+    c.http_fallback_writes += 1
+    "http"
+}
+
+/// Home terminal split-pane lifecycle (`GlobalTerminalPanel.test.tsx#6, #7` & `globalTerminalStore.test.ts#12-15`).
+@derive(Eq, Show)
+pub struct HomeTerminalTab {
+    pub id: str
+    pub title: str = "~"
+    pub split_id: Option<str> = .None
+    pub split_title: str = ""
+    pub main_exited: bool = false
+}
+
+pub struct HomeTerminalPanelState {
+    pub is_open: bool = true
+    pub selected_tab_id: str = ""
+    pub tabs: Vec<HomeTerminalTab> = []
+    pub next_shell_id: u64 = 1
+}
+
+pub fn home_terminal_split_tab(mut st: HomeTerminalPanelState, tab_id: str) -> Option<str> {
+    let .Some(idx) = (st.tabs.find_index { t => t.id == tab_id }) else { return .None }
+    if st.tabs[idx].split_id.is_some() { return st.tabs[idx].split_id.clone() }
+    let sid = "shell:split-${st.next_shell_id}"
+    st.next_shell_id += 1
+    st.tabs[idx].split_id = .Some(sid.clone())
+    .Some(move sid)
+}
+
+pub fn home_terminal_close_split(mut st: HomeTerminalPanelState, tab_id: str) -> bool {
+    let .Some(idx) = (st.tabs.find_index { t => t.id == tab_id }) else { return false }
+    if st.tabs[idx].split_id.is_none() { return false }
+    st.tabs[idx].split_id = .None
+    st.tabs[idx].split_title = ""
+    if st.tabs[idx].main_exited {
+        let _ = try st.tabs.remove(idx)
+        if st.tabs.is_empty() { st.is_open = false }
+    }
+    true
+}
+
+pub fn home_terminal_on_pty_exited(mut st: HomeTerminalPanelState, shell_id: str) {
+    let i = 0u64
+    while i < st.tabs.len() {
+        let t = st.tabs[i].clone()
+        if t.id == shell_id {
+            if t.split_id.is_some() {
+                st.tabs[i].main_exited = true
+                return
+            }
+            let _ = try st.tabs.remove(i)
+            if st.tabs.is_empty() { st.is_open = false }
+            return
+        }
+        if t.split_id == .Some(shell_id.clone()) {
+            st.tabs[i].split_id = .None
+            st.tabs[i].split_title = ""
+            if t.main_exited {
+                let _ = try st.tabs.remove(i)
+                if st.tabs.is_empty() { st.is_open = false }
+            }
+            return
+        }
+        i += 1
+    }
+}

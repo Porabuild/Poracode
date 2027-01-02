@@ -1,0 +1,198 @@
+namespace shell_desktop
+
+pub const DEFERRED_DEVTOOLS_TIMEOUT_MS: u64 = 15000
+pub const LOGIN_LAUNCH_WINDOW_DELAY_MS: u64 = 60000
+pub const PROMOTION_PROGRESS_THRESHOLD_BYTES: u64 = 10485760
+
+/// Deferred DevTools opening state machine (`src/main/window/deferredDevTools.ts`).
+pub struct DeferredDevToolsState {
+    pub opened: bool = false
+    pub destroyed: bool = false
+    pub deadline_ms: u64 = 0
+}
+
+priv fn deferred_devtools_start(now_ms: u64) -> DeferredDevToolsState {
+    DeferredDevToolsState { deadline_ms: now_ms.saturating_add(DEFERRED_DEVTOOLS_TIMEOUT_MS) }
+}
+
+priv fn deferred_devtools_trigger(mut s: DeferredDevToolsState) -> bool {
+    if s.opened || s.destroyed { return false }
+    s.opened = true
+    true
+}
+
+priv fn deferred_devtools_on_fail_load(mut s: DeferredDevToolsState, is_main_frame: bool, error_code: i64) -> bool {
+    if !is_main_frame || error_code == -3 { return false }
+    deferred_devtools_trigger(mut s)
+}
+
+priv fn deferred_devtools_tick(mut s: DeferredDevToolsState, now_ms: u64) -> bool {
+    if s.opened || s.destroyed || now_ms < s.deadline_ms { return false }
+    s.opened = true
+    true
+}
+
+priv fn deferred_devtools_destroy(mut s: DeferredDevToolsState) {
+    s.destroyed = true
+}
+
+/// Delayed login launch window guard (`src/main/window/loginLaunchWindow.ts`).
+priv fn should_open_login_launch_window(elapsed_ms: u64, is_quitting: bool) -> bool {
+    !is_quitting && elapsed_ms >= LOGIN_LAUNCH_WINDOW_DELAY_MS
+}
+
+/// Windows camera privacy switch (`src/main/windowsCameraAccess.ts`).
+priv fn windows_camera_access_switch(platform: str) -> Option<str> {
+    if platform == "win32" { .Some("video-capture-use-virtual-devices-only") } else { .None }
+}
+
+/// Packaged macOS legacy app-path symlink migration (`src/main/macAppPathMigration.ts`).
+@derive(Eq, Show)
+pub struct LegacyMacAppMigrationPlan {
+    pub legacy_name: str
+    pub target_name: str
+}
+
+priv fn plan_legacy_mac_app_migration(
+    platform: str,
+    is_packaged: bool,
+    bundle_name: str,
+    legacy_exists: bool,
+) -> Option<LegacyMacAppMigrationPlan> {
+    if platform != "darwin" || !is_packaged || legacy_exists { return .None }
+    if bundle_name == "Poracode.app" {
+        return .Some(LegacyMacAppMigrationPlan { legacy_name: "Lightcode.app", target_name: "Poracode.app" })
+    }
+    if bundle_name == "Poracode Nightly.app" {
+        return .Some(LegacyMacAppMigrationPlan { legacy_name: "Lightcode Nightly.app", target_name: "Poracode Nightly.app" })
+    }
+    .None
+}
+
+/// Packaged macOS once-per-version Dock icon refresh (`src/main/macDockIcon.ts`).
+priv fn should_refresh_mac_dock_icon(
+    platform: str,
+    is_packaged: bool,
+    app_version: str,
+    stamped_version: str,
+    icon_non_empty: bool,
+) -> bool {
+    platform == "darwin" && is_packaged && !app_version.is_empty() &&
+        app_version != stamped_version && icon_non_empty
+}
+
+/// Localized promotion progress messages across all 13 shipped locales (`promotionMessages.generated.ts`).
+@derive(Eq, Show)
+pub struct PromotionProgressCopy {
+    pub title: str
+    pub body: str
+}
+
+priv fn promotion_progress_messages(locale: str) -> PromotionProgressCopy {
+    match locale {
+        "es" => PromotionProgressCopy { title: "Actualizando el almacenamiento de Poracode", body: "Preparando tus datos para esta versión..." }
+        "ru" => PromotionProgressCopy { title: "Обновление хранилища Poracode", body: "Подготовка данных для этой версии..." }
+        "uk" => PromotionProgressCopy { title: "Оновлення сховища Poracode", body: "Підготовка даних для цієї версії..." }
+        "zh-CN" => PromotionProgressCopy { title: "正在更新 Poracode 存储", body: "正在为此版本准备您的数据..." }
+        "ja" => PromotionProgressCopy { title: "Poracode ストレージを更新しています", body: "このバージョン向けにデータを準備しています..." }
+        "pt-BR" => PromotionProgressCopy { title: "Atualizando o armazenamento do Poracode", body: "Preparando seus dados para esta versão..." }
+        "de" => PromotionProgressCopy { title: "Poracode-Speicher wird aktualisiert", body: "Ihre Daten werden für diese Version vorbereitet..." }
+        "fr" => PromotionProgressCopy { title: "Mise à jour du stockage Poracode", body: "Préparation de vos données pour cette version..." }
+        "ko" => PromotionProgressCopy { title: "Poracode 저장소 업데이트 중", body: "이 버전에 맞게 데이터를 준비하는 중..." }
+        "pl" => PromotionProgressCopy { title: "Aktualizowanie magazynu Poracode", body: "Przygotowywanie danych dla tej wersji..." }
+        "vi" => PromotionProgressCopy { title: "Đang cập nhật bộ nhớ Poracode", body: "Đang chuẩn bị dữ liệu cho phiên bản này..." }
+        "tr" => PromotionProgressCopy { title: "Poracode depolaması güncelleniyor", body: "Verileriniz bu sürüm için hazırlanıyor..." }
+        _ => PromotionProgressCopy { title: "Updating Poracode storage", body: "Preparing your data for this version..." }
+    }
+}
+
+/// HTML escaping & MiB formatting for the promotion progress sheet (`desktopPromotionProgress.ts`).
+priv fn escape_html_text(raw: str) -> str {
+    let out = ""
+    for i in 0..raw.len() {
+        let ch = raw[i..i + 1]
+        if ch == "&" { out.push("&amp;") }
+        else if ch == "<" { out.push("&lt;") }
+        else if ch == ">" { out.push("&gt;") }
+        else if ch == "\"" { out.push("&quot;") }
+        else if ch == "'" { out.push("&#39;") }
+        else { out.push(ch) }
+    }
+    move out
+}
+
+priv fn format_mib(bytes: u64) -> str {
+    let tenths = (bytes * 10u64 + 524288u64) / 1048576u64
+    let whole = tenths / 10u64
+    let frac = tenths % 10u64
+    "$whole.$frac MiB"
+}
+
+priv fn should_show_promotion_progress(total_bytes: u64) -> bool {
+    total_bytes >= PROMOTION_PROGRESS_THRESHOLD_BYTES
+}
+
+/// Main-process app metrics sampler (`src/main/diagnostics/appMetricsSample.ts`).
+@derive(Copy, Eq, Show)
+pub struct ProcessMetricSample {
+    pub cpu_percent: f64
+    pub cpu_cumulative_seconds: f64
+    pub working_set_kib: u64
+}
+
+priv fn sample_app_metrics(samples: Vec<ProcessMetricSample>) -> Option<ProcessMetricSample> {
+    if samples.is_empty() { return .None }
+    let cpu = 0.0
+    let cum = 0.0
+    let mem = 0u64
+    let valid = 0u64
+    for s in samples {
+        if !s.cpu_percent.is_finite() || !s.cpu_cumulative_seconds.is_finite() { continue }
+        cpu += s.cpu_percent
+        cum += s.cpu_cumulative_seconds
+        mem = mem.saturating_add(s.working_set_kib)
+        valid += 1
+    }
+    if valid == 0 { return .None }
+    .Some(ProcessMetricSample { cpu_percent: cpu, cpu_cumulative_seconds: cum, working_set_kib: mem })
+}
+
+/// Main-process Sentry attachment filter & consent gate (`src/main/diagnostics/sentry.ts`).
+priv fn allow_main_sentry_attachment(
+    event_platform: str,
+    attachment_type: str,
+    native_crash_dumps: bool,
+) -> bool {
+    native_crash_dumps && event_platform == "native" && attachment_type == "event.minidump"
+}
+
+priv fn allow_main_sentry_send(
+    dsn_configured: bool,
+    crash_consent: bool,
+    budget_remaining: u64,
+    ev: MainSentryEvent,
+    platform: str,
+) -> bool {
+    if !dsn_configured || !crash_consent || budget_remaining == 0 { return false }
+    prepare_main_sentry_event(ev, platform).is_some()
+}
+
+/// QA-only smoke native controls authorization (`src/main/testing/smokeNativeControls.ts`).
+pub const SMOKE_NATIVE_VERSION: u64 = 2
+
+priv fn smoke_native_controls_enabled(is_dev: bool, is_packaged: bool, mock_agents: bool) -> bool {
+    is_dev && !is_packaged && mock_agents
+}
+
+priv fn smoke_native_channel_authorized(
+    version: u64,
+    is_main_window: bool,
+    is_main_frame: bool,
+    channel: str,
+) -> bool {
+    if version != SMOKE_NATIVE_VERSION || !is_main_window || !is_main_frame { return false }
+    match channel {
+        "toggleQuickComposer" | "inspectQuickComposer" | "closeMainWindow" | "quitApp" => true
+        _ => false
+    }
+}

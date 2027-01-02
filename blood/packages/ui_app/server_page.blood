@@ -94,6 +94,31 @@ priv fn server_page_project_location(s: Model, id: str) -> str {
     ""
 }
 
+pub fn server_page_scope_label(s: Model, scope: str) -> str {
+    if scope.is_empty() { return state.server_scope_display_label(.None) }
+    let name = state.ServerPage.project_label(s.connection, scope)
+    let target = state.ServerRemoteScopeTarget {
+        project_id: scope.clone(),
+        project_name: move name,
+        host_id: s.connection.host_id.clone(),
+        host_label: s.connection.host_id.clone(),
+        is_remote: s.remote_session,
+    }
+    state.server_scope_display_label(.Some(move target))
+}
+
+pub fn server_page_oauth_host(s: Model, scope: str) -> str {
+    if scope.is_empty() { return s.connection.host_id.clone() }
+    let target = state.ServerRemoteScopeTarget {
+        project_id: scope.clone(),
+        project_name: state.ServerPage.project_label(s.connection, scope),
+        host_id: s.connection.host_id.clone(),
+        host_label: s.connection.host_id.clone(),
+        is_remote: s.remote_session,
+    }
+    state.server_oauth_target_host(s.connection.host_id, .Some(move target))
+}
+
 pub fn Model.server_page_open(mut s: Model) {
     let id = server_page_project_id(s)
     let location = server_page_project_location(s, id)

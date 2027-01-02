@@ -1,0 +1,141 @@
+namespace shell_desktop
+
+/// Side-chat panel and detached window ownership manager (`src/main/window/sideChatWindows.ts`).
+@derive(Eq, Show)
+pub struct SideChatWindowRecord {
+    pub id: str
+    pub parent_thread_id: str
+    pub draft_text: str = ""
+    pub auto_start: bool = false
+    pub detached: bool = false
+    pub window_id: u64 = 0
+}
+
+pub struct SideChatWindowsManager {
+    pub records: Vec<SideChatWindowRecord> = []
+    pub disposing: Set<str> = Set.new<str>()
+    pub corrupt_load: bool = false
+    pub next_window_id: u64 = 1
+    pub released_ids: Vec<str> = []
+    pub checkpoints: u64 = 0
+}
+
+priv fn side_chat_open_or_focus(
+    mut mgr: SideChatWindowsManager,
+    id: str,
+    parent_thread_id: str,
+    is_gui_source: bool,
+    append_text: str,
+) -> Option<u64> {
+    if mgr.corrupt_load || !is_gui_source || id.is_empty() || id == parent_thread_id { return .None }
+    if mgr.disposing.contains(id) { return .None }
+    if (mgr.records.find_index { r => r.id == id }) is .Some(idx) {
+        if !append_text.is_empty() {
+            if !mgr.records[idx].draft_text.is_empty() { mgr.records[idx].draft_text.push("\n") }
+            mgr.records[idx].draft_text.push(append_text)
+        }
+        mgr.checkpoints += 1
+        return .Some(mgr.records[idx].window_id)
+    }
+    let wid = mgr.next_window_id
+    mgr.next_window_id += 1
+    mgr.records.push(SideChatWindowRecord {
+        id: id.clone(), parent_thread_id: parent_thread_id.clone(),
+        draft_text: append_text.clone(), auto_start: false, detached: true, window_id: wid
+    })
+    mgr.checkpoints += 1
+    .Some(wid)
+}
+
+/// Transfer between panel and detached window, preserving unsent draft and forcing `auto_start = false`.
+priv fn side_chat_transfer_mode(
+    mut mgr: SideChatWindowsManager,
+    id: str,
+    to_detached: bool,
+    unsent_draft: str,
+) -> bool {
+    if mgr.corrupt_load || mgr.disposing.contains(id) { return false }
+    let .Some(idx) = (mgr.records.find_index { r => r.id == id }) else { return false }
+    mgr.records[idx].detached = to_detached
+    mgr.records[idx].draft_text = unsent_draft.clone()
+    mgr.records[idx].auto_start = false
+    mgr.checkpoints += 1
+    true
+}
+
+priv fn side_chat_retire(mut mgr: SideChatWindowsManager, id: str) -> bool {
+    if mgr.corrupt_load { return false }
+    let .Some(idx) = (mgr.records.find_index { r => r.id == id }) else { return false }
+    let _ = mgr.disposing.insert(id.clone())
+    let _ = try mgr.records.remove(idx)
+    mgr.released_ids.push(id.clone())
+    mgr.checkpoints += 1
+    true
+}
+
+priv fn side_chat_sender_authorized(mgr: SideChatWindowsManager, sender_window_id: u64, main_window_id: u64, target_id: str) -> bool {
+    if sender_window_id == main_window_id { return true }
+    mgr.records.any { r => r.id == target_id && r.detached && r.window_id == sender_window_id }
+}
+
+/// One-window-per-thread registry (`src/main/window/threadWindows.ts`).
+@derive(Eq, Show)
+pub struct ThreadWindowEntry {
+    pub thread_id: str
+    pub window_id: u64
+    pub dismiss_without_return: bool = false
+}
+
+pub struct ThreadWindowsRegistry {
+    pub entries: Vec<ThreadWindowEntry> = []
+    pub next_window_id: u64 = 100
+    pub returned_threads: Vec<str> = []
+    pub changed_broadcasts: u64 = 0
+}
+
+priv fn thread_window_open(
+    mut reg: ThreadWindowsRegistry,
+    sender_is_main: bool,
+    thread_id: str,
+) -> Option<u64> {
+    if !sender_is_main || thread_id.is_empty() { return .None }
+    if (reg.entries.find_index { e => e.thread_id == thread_id }) is .Some(idx) {
+        return .Some(reg.entries[idx].window_id)
+    }
+    let wid = reg.next_window_id
+    reg.next_window_id += 1
+    reg.entries.push(ThreadWindowEntry { thread_id: thread_id.clone(), window_id: wid })
+    reg.changed_broadcasts += 1
+    .Some(wid)
+}
+
+priv fn thread_window_request_close(
+    mut reg: ThreadWindowsRegistry,
+    sender_window_id: u64,
+    main_window_id: u64,
+    thread_id: str,
+    return_to_main: bool,
+) -> bool {
+    let .Some(idx) = (reg.entries.find_index { e => e.thread_id == thread_id }) else { return false }
+    if sender_window_id != main_window_id && sender_window_id != reg.entries[idx].window_id {
+        return false
+    }
+    if !return_to_main {
+        reg.entries[idx].dismiss_without_return = true
+    }
+    true
+}
+
+/// Return thread to main window only after the detached window actually closes, and never while quitting.
+priv fn thread_window_on_closed(
+    mut reg: ThreadWindowsRegistry,
+    window_id: u64,
+    is_quitting: bool,
+) -> Option<str> {
+    let .Some(idx) = (reg.entries.find_index { e => e.window_id == window_id }) else { return .None }
+    let .Ok(entry) = (try reg.entries.remove(idx)) else { return .None }
+    reg.changed_broadcasts += 1
+    if is_quitting || entry.dismiss_without_return { return .None }
+    reg.returned_threads.push(entry.thread_id.clone())
+    .Some(entry.thread_id)
+}

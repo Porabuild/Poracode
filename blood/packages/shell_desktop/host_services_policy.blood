@@ -1,0 +1,197 @@
+namespace shell_desktop
+
+pub const AGENT_VISION_IDLE_EXPIRY_MS: u64 = 300000
+pub const AGENT_VISION_MAX_ENTRIES: u64 = 32
+pub const AGENT_VISION_FRAME_INTERVAL_MS: u64 = 1000
+pub const REMOTE_BROWSER_SCREENCAST_MAX_SIZE: u64 = 1280
+pub const REMOTE_BROWSER_ATTACH_WAIT_MS: u64 = 6000
+pub const MCP_INGRESS_PROTOCOL_VERSION: str = "2025-03-26"
+pub const MCP_INGRESS_MAX_BODY_BYTES: u64 = 1048576
+
+/// Bounded Agent Vision observation store (`src/main/hostServices/AgentVisionService.ts`).
+@derive(Eq, Show)
+pub struct VisionEntry {
+    pub thread_id: str
+    pub source: str
+    pub active: bool = true
+    pub last_frame: str = ""
+    pub last_capture_ms: u64 = 0
+    pub finished_ms: Option<u64> = .None
+    pub generation: u64 = 1
+}
+
+pub struct AgentVisionStore {
+    pub entries: Vec<VisionEntry> = []
+    pub next_generation: u64 = 1
+}
+
+priv fn vision_begin(mut s: AgentVisionStore, thread_id: str, source: str, now_ms: u64) -> u64 {
+    let carried = ""
+    if (s.entries.find_index { e => e.thread_id == thread_id }) is .Some(idx) {
+        let prev = s.entries[idx]
+        if prev.source == source {
+            if prev.finished_ms is .Some(fin) && now_ms.saturating_sub(fin) < AGENT_VISION_IDLE_EXPIRY_MS {
+                carried = prev.last_frame.clone()
+            } else if prev.active {
+                carried = prev.last_frame.clone()
+            }
+        }
+        let _ = try s.entries.remove(idx)
+    }
+    if s.entries.len() >= AGENT_VISION_MAX_ENTRIES {
+        let _ = try s.entries.remove(0)
+    }
+    let gen = s.next_generation
+    s.next_generation += 1
+    s.entries.push(VisionEntry {
+        thread_id: thread_id.clone(), source: source.clone(), active: true,
+        last_frame: carried, last_capture_ms: 0, finished_ms: .None, generation: gen
+    })
+    gen
+}
+
+priv fn vision_finish(mut s: AgentVisionStore, thread_id: str, now_ms: u64) {
+    if (s.entries.find_index { e => e.thread_id == thread_id }) is .Some(idx) {
+        s.entries[idx].active = false
+        s.entries[idx].finished_ms = .Some(now_ms)
+    }
+}
+
+priv fn vision_stop(mut s: AgentVisionStore, thread_id: str) {
+    if (s.entries.find_index { e => e.thread_id == thread_id }) is .Some(idx) {
+        let _ = try s.entries.remove(idx)
+    }
+}
+
+priv fn vision_stop_all(mut s: AgentVisionStore) {
+    s.entries.clear()
+}
+
+/// Rate-limited frame record & preview-gated read (`preview == false` strips image payload).
+priv fn vision_record_frame(mut s: AgentVisionStore, thread_id: str, gen: u64, frame: str, now_ms: u64) -> bool {
+    let .Some(idx) = (s.entries.find_index { e => e.thread_id == thread_id }) else { return false }
+    if s.entries[idx].generation != gen { return false }
+    if s.entries[idx].last_capture_ms != 0 && now_ms.saturating_sub(s.entries[idx].last_capture_ms) < AGENT_VISION_FRAME_INTERVAL_MS {
+        return false
+    }
+    if s.entries[idx].last_frame == frame { return false }
+    s.entries[idx].last_frame = frame.clone()
+    s.entries[idx].last_capture_ms = now_ms
+    true
+}
+
+priv fn vision_read_image(s: AgentVisionStore, thread_id: str, preview: bool) -> Option<str> {
+    if !preview { return .None }
+    let .Some(idx) = (s.entries.find_index { e => e.thread_id == thread_id }) else { return .None }
+    if s.entries[idx].last_frame.is_empty() { return .None }
+    .Some(s.entries[idx].last_frame.clone())
+}
+
+/// Advertised JSON Schema keyword allowlist (`src/main/hostServices/publishToolInputSchema.ts`).
+priv fn is_advertised_tool_schema_key(key: str) -> bool {
+    match key {
+        "type" | "description" | "properties" | "required" | "items" | "enum" |
+        "additionalProperties" | "minimum" | "maximum" | "minLength" | "maxLength" |
+        "minItems" | "maxItems" | "pattern" | "format" | "default" => true
+        _ => false
+    }
+}
+
+/// Intersect required property sets across flattened discriminated union branches.
+priv fn intersect_required_fields(branches: Vec<Vec<str>>) -> Vec<str> {
+    if branches.is_empty() { return [] }
+    let out: Vec<str> = []
+    for field in branches[0] {
+        let in_all = true
+        for i in 1..branches.len() {
+            if !branches[i].contains(field) { in_all = false; break }
+        }
+        if in_all && !out.contains(field) { out.push(field.clone()) }
+    }
+    move out
+}
+
+/// Serialized Chrome native host registration queue where latest selection wins.
+pub struct ChromeNativeHostQueue {
+    pub in_flight: bool = false
+    pub pending_selection: Option<str> = .None
+    pub applied: Vec<str> = []
+}
+
+priv fn chrome_native_host_request(mut q: ChromeNativeHostQueue, selection: str) -> Option<str> {
+    if q.in_flight {
+        q.pending_selection = .Some(selection.clone())
+        return .None
+    }
+    q.in_flight = true
+    .Some(selection.clone())
+}
+
+priv fn chrome_native_host_complete(mut q: ChromeNativeHostQueue, selection: str) -> Option<str> {
+    q.applied.push(selection.clone())
+    if std.mem.replace(mut q.pending_selection, .None) is .Some(next) {
+        return .Some(move next)
+    }
+    q.in_flight = false
+    .None
+}
+
+/// Host services composition & capability projection (`composeHostServices.ts`, `desktopAppHostServices.ts`).
+@derive(Copy, Eq, Show)
+pub struct HostServicesCapabilities {
+    pub has_native_shell: bool = false
+    pub browser_allowed: bool = false
+    pub chrome_bridge_ready: bool = false
+    pub mcp_ingress_ready: bool = false
+}
+
+priv fn host_services_extra_env(cap: HostServicesCapabilities, mcp_port: u64, token: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if cap.mcp_ingress_ready && mcp_port > 0 && !token.is_empty() {
+        out.push(("PORACODE_MCP_INGRESS_URL", "http://127.0.0.1:$mcp_port/mcp"))
+        out.push(("PORACODE_MCP_INGRESS_TOKEN", token.clone()))
+    }
+    move out
+}
+
+/// RemoteBrowserGateway state filtering (`src/main/hostServices/RemoteBrowserGateway.ts`).
+@derive(Eq, Show)
+pub struct GatewayTab {
+    pub id: str
+    pub url: str
+    pub internal_page: bool = false
+}
+
+priv fn remote_browser_visible_tabs(tabs: Vec<GatewayTab>) -> Vec<GatewayTab> {
+    let out: Vec<GatewayTab> = []
+    for t in tabs {
+        if !t.internal_page { out.push(t.clone()) }
+    }
+    move out
+}
+
+/// Streamable HTTP MCP ingress validation (`src/main/hostServices/StreamableHttpMcpIngress.ts`).
+@derive(Copy, Eq, Show)
+pub enum McpIngressVerdict {
+    Allow
+    Unauthorized
+    PayloadTooLarge
+    UnsupportedMethod
+    ShuttingDown
+}
+
+priv fn validate_mcp_ingress_request(
+    shutting_down: bool,
+    expected_token: str,
+    auth_header: str,
+    body_bytes: u64,
+    rpc_method: str,
+) -> McpIngressVerdict {
+    if shutting_down { return .ShuttingDown }
+    if expected_token.is_empty() || auth_header != "Bearer $expected_token" { return .Unauthorized }
+    if body_bytes > MCP_INGRESS_MAX_BODY_BYTES { return .PayloadTooLarge }
+    match rpc_method {
+        "initialize" | "notifications/initialized" | "tools/list" | "tools/call" | "ping" => .Allow
+        _ => .UnsupportedMethod
+    }
+}

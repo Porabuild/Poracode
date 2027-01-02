@@ -24,6 +24,22 @@ pub fn project_options_dialogs(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Th
             v.scroll("icons", ui.Box { max_h: 260.0, gap: 4.0 }) { mut v =>
                 po_icon_catalog(s,mut v,t)
             }
+            if p.data is .Some(data) && po_icon_tint_visible(data.icon) {
+                let swatches = po_icon_tint_swatches()
+                v.row("tints", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                    if po_apply_icon_tint(data.icon, .None) is .Some(cleared) {
+                        app_button(s, mut v, "clear-tint", s.catalog.text("Default"), t, poraui.Button { variant: .Ghost, size: .Sm }, .ProjectOptions(.PickIcon { value: move cleared, clear: false }))
+                    }
+                    for si in 0..swatches.len() {
+                        let hex = swatches[si]
+                        if po_apply_icon_tint(data.icon, .Some(hex.clone())) is .Some(tinted) {
+                            v.col_at("swatch", si, ui.Box {}) { mut v =>
+                                app_button(s, mut v, "pick", hex, t, poraui.Button { variant: .Ghost, size: .Sm }, .ProjectOptions(.PickIcon { value: move tinted, clear: false }))
+                            }
+                        }
+                    }
+                }
+            }
             v.row("footer", ui.Box { gap: 6.0 }) { mut v =>
                 app_button(s,mut v, "auto", s.catalog.text("Automatic"), t, poraui.Button { variant: .Ghost }, .ProjectOptions(.PickIcon { value: "", clear: true }))
                 if !p.icon_matches.is_empty() {

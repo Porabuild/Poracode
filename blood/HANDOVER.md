@@ -16,6 +16,18 @@ python3 blood/scripts/resume.py --pending suite --match Terminal
 
 Read `AGENTS.md` and `blood/AGENTS.md`. The current checkout, its uncommitted changes and both parity ledgers are authoritative for progress. This note records the last review. The live command prints the actual HEAD, modified and untracked paths, local test locks, kit fingerprint status and exact counts by domain. It also supports `--json`. A partial or planned entry still needs proof. Never restore over newer work or stage someone else's changes.
 
+### Desktop shell & partial views/components parity wave (2027-01-02)
+
+Completed on Blood 0.0.30 + PoraUI v0.5.0 without touching `blood-helpers/`, `blood/parity/kit-results.json`, `src/main/browser*`, `src/main/usageLogin*`, or `native/Cargo.{toml,lock}`:
+
+- **Parity ledgers (`blood/parity/{evidence,feature-ledger,test-parity-ledger}.json`):**
+  - Verified features: `688/821` → **`762/824`** (+74 verified; `9` partial remaining, `0` remaining `catalog:*`, `0` remaining non-browser/non-`usageLogin` `shell:*`).
+  - Verified suites: `651/1518` → **`742/1525`** (+91 verified; `7,745/14,913` declarations).
+  - `catalog:settings:experimental`: promoted to verified (`21/21` catalogs) with `bootstrap.experimentalRuntime` projection for TLS loopback, interactive local `"Restart to apply"` button + `restarting`/error recovery, and full `ExperimentalSettings.test.tsx` coverage.
+  - Non-browser desktop shell (`shell:*`): all 67 remaining non-browser / non-`usageLogin` desktop shell features verified (`113/167` total shell features; only the 54 browser/browser-host/usageLogin features owned by the sibling track remain).
+  - Views & components promoted to verified (`audit_ui_coverage` clean): `view:ProjectSettingsOverlay`, `view:FileEditorOverlay`, `component:crew`, `component:mcp`, `component:plugins`, `component:terminal`; plus incremental partial parity for `view:GitReviewOverlay`, `view:PullRequestsOverlay`, and `component:composer`.
+- **Verification:** `blood load .`, `blood check`, `blood lint` (0 errors, 0 warnings), `reachability.py --evidence --strict` (0 unreachable), `upstream/check.py` (38 reports, 78 sites, 7 patches), guarded tests across `shell_desktop` (180/180), `state` (6,255/6,255), and `ui_app` (1,134/1,134) — **7,569/7,569 passed**, desktop binary (`dist/desktop-blood/Poracode`, `--hello` verified) and web Wasm bundle (`25,808,275` bytes) built cleanly.
+
 ### Blood 0.0.30 and PoraUI 0.5.0 (2027-01-02)
 
 The desktop app, web app and `blood/libs/*` pin Blood 0.0.30 and PoraUI v0.5.0. Every edge that reaches `ui` or `ui.web` needs `allow_ffi: true`.

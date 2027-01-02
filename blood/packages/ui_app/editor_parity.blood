@@ -1,0 +1,177 @@
+namespace ui_app
+
+/// LSP editor binding & completion lifecycle (`useLspSync`, `monacoCompletionLifecycle`, `EditorBody`).
+pub struct EditorLspBridge {
+    pub bound_uri: str = ""
+    pub model_generation: u64 = 0
+    pub completion_request_id: u64 = 0
+    pub completion_active: bool = false
+    pub save_notifications: u64 = 0
+    pub disposed: bool = false
+}
+
+pub fn editor_lsp_rebind(mut b: EditorLspBridge, uri: str) -> u64 {
+    b.bound_uri = uri.clone()
+    b.model_generation += 1
+    b.completion_active = false
+    b.model_generation
+}
+
+pub fn editor_lsp_begin_completion(mut b: EditorLspBridge) -> u64 {
+    if b.disposed || b.bound_uri.is_empty() { return 0 }
+    b.completion_request_id += 1
+    b.completion_active = true
+    b.completion_request_id
+}
+
+pub fn editor_lsp_accept_completion(mut b: EditorLspBridge, req_id: u64, gen: u64) -> bool {
+    if b.disposed || !b.completion_active || req_id != b.completion_request_id || gen != b.model_generation {
+        return false
+    }
+    b.completion_active = false
+    true
+}
+
+pub fn editor_lsp_cancel_completion(mut b: EditorLspBridge) {
+    b.completion_active = false
+}
+
+pub fn editor_lsp_notify_save(mut b: EditorLspBridge) -> bool {
+    if b.disposed || b.bound_uri.is_empty() { return false }
+    b.save_notifications += 1
+    true
+}
+
+/// Audio/video media reload playback preservation (`EditorMediaViews.test.tsx`).
+@derive(Eq, Show)
+pub struct EditorMediaPlayback {
+    pub owner_host: str = ""
+    pub path: str = ""
+    pub position_ms: u64 = 0
+    pub playing: bool = false
+}
+
+pub fn editor_media_prepare_reload(
+    prev: EditorMediaPlayback,
+    next_host: str,
+    next_path: str,
+    new_duration_ms: u64,
+) -> EditorMediaPlayback {
+    if prev.owner_host != next_host || prev.path != next_path {
+        return EditorMediaPlayback { owner_host: next_host.clone(), path: next_path.clone(), position_ms: 0, playing: false }
+    }
+    let clamped = if new_duration_ms == 0 { 0u64 } else { std.num.min(prev.position_ms, new_duration_ms) }
+    EditorMediaPlayback {
+        owner_host: next_host.clone(), path: next_path.clone(), position_ms: clamped, playing: prev.playing
+    }
+}
+
+/// File editor tab strip policy: middle-click close, drag-reorder active handoff,
+/// context menu actions, dirty confirmation, and roving-tabindex navigation.
+@derive(Eq, Show)
+pub struct EditorTabEntry {
+    pub path: str
+    pub pinned: bool = false
+    pub dirty: bool = false
+}
+
+pub struct EditorTabStrip {
+    pub tabs: Vec<EditorTabEntry> = []
+    pub active_index: u64 = 0
+    pub focused_index: u64 = 0
+    pub pending_dirty_confirm: Vec<str> = []
+}
+
+pub fn editor_tab_reorder(mut s: EditorTabStrip, from: u64, to: u64) -> bool {
+    if from >= s.tabs.len() || to >= s.tabs.len() || from == to { return false }
+    let active_path = if s.active_index < s.tabs.len() { s.tabs[s.active_index].path.clone() } else { "" }
+    let .Ok(moved) = (try s.tabs.remove(from)) else { return false }
+    let next: Vec<EditorTabEntry> = []
+    for i in 0..=s.tabs.len() {
+        if i == to { next.push(moved.clone()) }
+        if i < s.tabs.len() { next.push(s.tabs[i].clone()) }
+    }
+    s.tabs = move next
+    if (s.tabs.find_index { t => t.path == active_path }) is .Some(idx) { s.active_index = idx }
+    true
+}
+
+pub fn editor_tab_toggle_pin(mut s: EditorTabStrip, index: u64) -> bool {
+    if index >= s.tabs.len() { return false }
+    s.tabs[index].pinned = !s.tabs[index].pinned
+    true
+}
+
+pub fn editor_tab_close_others(mut s: EditorTabStrip, keep_index: u64, force_dirty: bool) -> bool {
+    if keep_index >= s.tabs.len() { return false }
+    let dirty_list: Vec<str> = []
+    for i in 0..s.tabs.len() {
+        if i != keep_index && !s.tabs[i].pinned && s.tabs[i].dirty {
+            dirty_list.push(s.tabs[i].path.clone())
+        }
+    }
+    if !dirty_list.is_empty() && !force_dirty {
+        s.pending_dirty_confirm = move dirty_list
+        return false
+    }
+    s.pending_dirty_confirm.clear()
+    let keep: Vec<EditorTabEntry> = []
+    for i in 0..s.tabs.len() {
+        if i == keep_index || s.tabs[i].pinned { keep.push(s.tabs[i].clone()) }
+    }
+    let keep_path = s.tabs[keep_index].path.clone()
+    s.tabs = move keep
+    s.active_index = (s.tabs.find_index { t => t.path == keep_path }) ?? 0
+    true
+}
+
+pub fn editor_tab_close_to_right(mut s: EditorTabStrip, index: u64, force_dirty: bool) -> bool {
+    if index >= s.tabs.len() { return false }
+    let dirty_list: Vec<str> = []
+    for i in (index + 1)..s.tabs.len() {
+        if !s.tabs[i].pinned && s.tabs[i].dirty { dirty_list.push(s.tabs[i].path.clone()) }
+    }
+    if !dirty_list.is_empty() && !force_dirty {
+        s.pending_dirty_confirm = move dirty_list
+        return false
+    }
+    s.pending_dirty_confirm.clear()
+    let keep: Vec<EditorTabEntry> = []
+    for i in 0..s.tabs.len() {
+        if i <= index || s.tabs[i].pinned { keep.push(s.tabs[i].clone()) }
+    }
+    s.tabs = move keep
+    if s.active_index >= s.tabs.len() && !s.tabs.is_empty() { s.active_index = s.tabs.len() - 1 }
+    true
+}
+
+pub fn editor_tab_roving_key(mut s: EditorTabStrip, key: str) -> u64 {
+    if s.tabs.is_empty() { return 0 }
+    let last = s.tabs.len() - 1
+    match key {
+        "ArrowRight" => s.focused_index = if s.focused_index >= last { 0 } else { s.focused_index + 1 }
+        "ArrowLeft" => s.focused_index = if s.focused_index == 0 { last } else { s.focused_index - 1 }
+        "Home" => s.focused_index = 0
+        "End" => s.focused_index = last
+        _ => ()
+    }
+    s.focused_index
+}
+
+/// Tree row visual state matching `ProjectTreeView.test.tsx#5` & `#6`.
+@derive(Copy, Eq, Show)
+pub struct TreeRowVisualState {
+    pub foreground_ink: bool
+    pub active_bg: bool
+    pub hover_bg: bool
+    pub show_folder_chevron: bool
+}
+
+pub fn tree_row_visual_state(is_open: bool, is_active: bool, is_dir: bool, compact_mode: bool) -> TreeRowVisualState {
+    TreeRowVisualState {
+        foreground_ink: is_open || is_active,
+        active_bg: is_active,
+        hover_bg: is_open && !is_active,
+        show_folder_chevron: is_dir && !compact_mode,
+    }
+}

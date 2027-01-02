@@ -1,0 +1,24 @@
+namespace shell_desktop
+
+test "RemoteHttpBridgeSupervisor enforces main-frame guard, per-window and global caps, idle retirement, and shutdown fencing" {
+    let st = RemoteHttpBridgeState {}
+    assert remote_http_open(mut st, false, 1, "r0") == .RejectedNotMainFrame
+    for i in 0..REMOTE_HTTP_MAX_ACTIVE_PER_WINDOW {
+        assert remote_http_open(mut st, true, 1, "w1-$i") == .Admitted { generation: 1 }
+    }
+    assert remote_http_open(mut st, true, 1, "w1-over") == .RejectedWindowCap
+    assert remote_http_open(mut st, true, 2, "w2-0") == .Admitted { generation: 1 }
+
+    assert remote_http_cancel_window(mut st, 1, 1000) == REMOTE_HTTP_MAX_ACTIVE_PER_WINDOW
+    assert st.active.len() == 1 && st.last_idle_ms.is_none()
+    assert remote_http_finish(mut st, "w2-0", 2000) && st.last_idle_ms == .Some(2000)
+    assert !remote_http_check_idle_retire(mut st, 2000 + REMOTE_HTTP_IDLE_RETIREMENT_MS - 1)
+    assert remote_http_check_idle_retire(mut st, 2000 + REMOTE_HTTP_IDLE_RETIREMENT_MS) && !st.child_running
+
+    assert remote_http_open(mut st, true, 3, "w3-0") == .Admitted { generation: 2 }
+    bridge_port_enqueue(mut st, "frame-a")
+    bridge_port_enqueue(mut st, "frame-b")
+    assert bridge_port_drain(mut st) == ["frame-a", "frame-b"] && bridge_port_drain(mut st).is_empty()
+    assert remote_http_shutdown(mut st) == 1 && st.shutdown_epoch == 1
+    assert remote_http_open(mut st, true, 3, "w3-1") == .RejectedShutdown
+}

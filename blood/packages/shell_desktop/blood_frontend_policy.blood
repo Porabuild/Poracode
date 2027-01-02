@@ -1,0 +1,189 @@
+namespace shell_desktop
+
+pub const FRONTEND_HANDSHAKE_TIMEOUT_MS: u64 = 5000
+pub const FRONTEND_STABILITY_WINDOW_MS: u64 = 5000
+pub const FRONTEND_MANIFEST_MAX_BYTES: u64 = 1048576
+pub const FRONTEND_STATE_KEY: str = "desktop-frontend-v1"
+
+@derive(Copy, Eq, Show)
+pub enum FrontendSupervisorPhase {
+    Idle
+    Launching
+    Active
+    Fallback
+    ExitedClean
+}
+
+@derive(Eq, Show)
+pub struct FrontendFallbackEvent {
+    pub reason: str
+    pub after_ready: bool
+    pub was_visible: bool
+}
+
+/// Parent-side Blood Frontend lifecycle supervisor (`desktopBloodFrontend.ts`).
+pub struct DesktopFrontendSupervisor {
+    pub phase: FrontendSupervisorPhase = .Idle
+    pub ready_at_ms: Option<u64> = .None
+    pub visible: bool = false
+    pub disposing: bool = false
+    pub fallback: Option<FrontendFallbackEvent> = .None
+}
+
+priv fn frontend_supervisor_launch(mut s: DesktopFrontendSupervisor) -> bool {
+    if s.phase != .Idle { return false }
+    s.phase = .Launching
+    true
+}
+
+priv fn frontend_supervisor_ready(mut s: DesktopFrontendSupervisor, now_ms: u64, start_hidden: bool) -> bool {
+    if s.phase != .Launching { return false }
+    s.phase = .Active
+    s.ready_at_ms = .Some(now_ms)
+    s.visible = !start_hidden
+    true
+}
+
+priv fn frontend_supervisor_exit(mut s: DesktopFrontendSupervisor, code: i64, now_ms: u64) -> Option<FrontendFallbackEvent> {
+    if s.disposing {
+        s.phase = .ExitedClean
+        return .None
+    }
+    if s.phase == .Launching {
+        let ev = FrontendFallbackEvent { reason: "crashed", after_ready: false, was_visible: false }
+        s.phase = .Fallback
+        s.fallback = .Some(ev.clone())
+        return .Some(move ev)
+    }
+    if s.phase == .Active {
+        let alive = match s.ready_at_ms {
+            .Some(t) => now_ms.saturating_sub(t)
+            .None => 0u64
+        }
+        if code == 0 && alive >= FRONTEND_STABILITY_WINDOW_MS {
+            s.phase = .ExitedClean
+            return .None
+        }
+        let ev = FrontendFallbackEvent { reason: "crashed", after_ready: true, was_visible: s.visible }
+        s.phase = .Fallback
+        s.fallback = .Some(ev.clone())
+        return .Some(move ev)
+    }
+    .None
+}
+
+priv fn frontend_supervisor_handshake_timeout(mut s: DesktopFrontendSupervisor) -> Option<FrontendFallbackEvent> {
+    if s.phase != .Launching || s.disposing { return .None }
+    let ev = FrontendFallbackEvent { reason: "timeout", after_ready: false, was_visible: false }
+    s.phase = .Fallback
+    s.fallback = .Some(ev.clone())
+    .Some(move ev)
+}
+
+/// Environment scrubbing & artifact verification rules (`bloodFrontendVerification.ts`).
+priv fn is_scrubbed_frontend_env_key(key: str) -> bool {
+    key == "PORACODE_HOST_OWNER_LEASE" ||
+        key == "PORACODE_OWNER_GENERATION" ||
+        key.starts_with("PORACODE_BLOOD_FRONTEND_")
+}
+
+priv fn spawn_error_to_fallback_reason(code: str) -> str {
+    match code {
+        "ENOENT" => "missing"
+        "EACCES" | "EPERM" => "unavailable"
+        _ => "invalid"
+    }
+}
+
+priv fn validate_frontend_artifact_path(target: str, rel_path: str, bytes: u64, sha256: str) -> bool {
+    if bytes == 0 || bytes > 268435456 || sha256.len() != 64 { return false }
+    let suffix = if target == "win32-x64" { ".exe" } else { "" }
+    let expected = "$target/$BLOOD_FRONTEND_NAME$suffix"
+    if rel_path != expected { return false }
+    for i in 0..64 {
+        let b = sha256.byte(i)
+        let hex = (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
+        if !hex { return false }
+    }
+    true
+}
+
+/// Delegated loopback settings proxy validation (`delegatedDesktopSettings.ts`).
+@derive(Copy, Eq, Show)
+pub enum DelegatedProxyDecision {
+    PassthroughTls
+    RejectForbidden
+    InterceptRead
+    InterceptFrontendSave { enabled: bool }
+    ForwardUpstream
+}
+
+priv fn classify_delegated_settings_request(
+    target_scheme: str,
+    host_header: str,
+    has_origin: bool,
+    method: str,
+    path: str,
+    body: str,
+    env_override: bool,
+) -> DelegatedProxyDecision {
+    if target_scheme != "http" { return .PassthroughTls }
+    let loopback_host = host_header.starts_with("127.0.0.1:") ||
+        host_header.starts_with("localhost:") ||
+        host_header.starts_with("[::1]:")
+    if !loopback_host || has_origin { return .RejectForbidden }
+    if path != "/api/settings" { return .ForwardUpstream }
+    if method == "GET" { return .InterceptRead }
+    if method == "POST" {
+        let doc = std.json.Cursor.new(body)
+        let count = 0u64
+        let frontend_val: Option<bool> = .None
+        let valid: Option<bool> = try {
+            while doc.next_field()? is .Some(f) {
+                count += 1
+                if f.key_str()? == "bloodFrontend" {
+                    frontend_val = .Some(f.value.as_bool()?)
+                }
+            }
+            doc.at_end()
+        }
+        if valid == .Some(true) && count == 1 && frontend_val is .Some(enabled) {
+            if env_override { return .RejectForbidden }
+            return .InterceptFrontendSave { enabled }
+        }
+    }
+    .ForwardUpstream
+}
+
+/// Single-writer desktop frontend preference transaction machine (`desktopFrontendPreference.ts`).
+@derive(Copy, Eq, Show)
+pub enum FrontendPrefMutateOutcome {
+    Committed
+    AuthorityChanged
+    RevisionChanged
+    Overloaded
+    InvalidEdit
+}
+
+pub struct DesktopFrontendPreferenceState {
+    pub enabled: bool = false
+    pub revision: u64 = 0
+    pub authority_id: str = "owner"
+    pub pending: bool = false
+}
+
+priv fn frontend_pref_mutate(
+    mut st: DesktopFrontendPreferenceState,
+    authority_id: str,
+    expected_revision: u64,
+    field: str,
+    next_enabled: bool,
+) -> FrontendPrefMutateOutcome {
+    if st.pending { return .Overloaded }
+    if field != "bloodFrontend" { return .InvalidEdit }
+    if authority_id != st.authority_id { return .AuthorityChanged }
+    if expected_revision != st.revision { return .RevisionChanged }
+    st.enabled = next_enabled
+    st.revision += 1
+    .Committed
+}

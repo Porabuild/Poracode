@@ -1,0 +1,28 @@
+namespace shell_desktop
+
+test "windowsNativeJobObject and windowsJobObject enforce nonce, phase transitions, uncertainty boundary, and fallback protocol" {
+    let good_nonce = "0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert is_valid_job_nonce(good_nonce)
+    assert !is_valid_job_nonce("short")
+    assert is_allowed_native_job_env_key("SystemRoot") && is_allowed_native_job_env_key("WINDIR")
+    assert !is_allowed_native_job_env_key("PATH")
+
+    let st = NativeWindowsJobState {}
+    assert native_job_can_fallback_to_bundled(st)
+    assert !native_job_prepare(mut st, good_nonce)
+    assert native_job_bind(mut st, good_nonce) && st.phase == .Bound
+    assert !native_job_prepare(mut st, "ffffffffffffffffffffffffffffffffffffffffffffffff")
+    assert native_job_prepare(mut st, good_nonce) && st.phase == .Prepared
+    assert native_job_can_fallback_to_bundled(st)
+
+    assert native_job_begin_assign(mut st)
+    assert !native_job_can_fallback_to_bundled(st)
+    assert native_job_confirm_assign(mut st, 4321u32, good_nonce)
+    assert st.phase == .Assigned && st.assigned_pids == [4321u32]
+    assert native_job_format_close(st) == "close-v1 $good_nonce\n"
+
+    assert parse_fallback_job_line(r#"{"type":"ready"}"#) == .Ready
+    assert parse_fallback_job_line(r#"{"type":"assigned","pid":99}"#) == .Assigned
+    assert parse_fallback_job_line(r#"{"type":"error","message":"denied"}"#) == .Error
+    assert parse_fallback_job_line("garbage") == .Unknown
+}

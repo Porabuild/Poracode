@@ -1,0 +1,47 @@
+namespace shell_desktop
+
+test "autoUpdater transient report cooldown, install watchdog rollback, and beforeInstall guard" {
+    let p = AutoUpdaterPolicy { phase: "update_available", staged_version: "2.1.0" }
+    assert updater_should_report_transient(mut p, 1000)
+    assert !updater_should_report_transient(mut p, 1000 + UPDATE_TRANSIENT_REPORT_COOLDOWN_MS - 1)
+    assert updater_should_report_transient(mut p, 1000 + UPDATE_TRANSIENT_REPORT_COOLDOWN_MS)
+
+    assert updater_start_download(mut p) && p.phase == "downloading"
+    assert !updater_start_download(mut p)
+    p.phase = "downloaded"
+    assert !updater_begin_install(mut p, 5000, false)
+    assert p.phase == "error" && p.staged_version.is_empty() && p.periodic_enabled && !p.before_quit_suppressed && p.install_failures == 1
+
+    p.phase = "downloaded"
+    p.staged_version = "2.1.0"
+    assert updater_begin_install(mut p, 10000, true)
+    assert p.phase == "installing" && !p.periodic_enabled && p.before_quit_suppressed
+    assert !updater_check_install_watchdog(mut p, 10000 + UPDATE_INSTALL_WATCHDOG_MS - 1)
+    assert updater_check_install_watchdog(mut p, 10000 + UPDATE_INSTALL_WATCHDOG_MS)
+    assert p.phase == "error" && p.periodic_enabled && !p.before_quit_suppressed && p.install_failures == 2
+}
+
+test "updateDownload stall watch and differential fallback retry always restore differential mode" {
+    let w = DownloadStallWatch {}
+    stall_watch_start(mut w, 1000)
+    assert !stall_watch_tick(mut w, 30999)
+    stall_watch_progress(mut w, 20000)
+    assert w.saw_progress && !stall_watch_tick(mut w, 109999)
+    assert stall_watch_tick(mut w, 110000) && w.stalled && !w.active
+
+    let w2 = DownloadStallWatch {}
+    stall_watch_start(mut w2, 0)
+    stall_watch_stop(mut w2)
+    assert !stall_watch_tick(mut w2, 999999)
+
+    let ok_first = run_download_with_stall_fallback(false, .Succeeded, .Failed)
+    assert ok_first.succeeded && !ok_first.retried_full && ok_first.differential_restored
+    let retry_ok = run_download_with_stall_fallback(false, .Stalled, .Succeeded)
+    assert retry_ok.succeeded && retry_ok.retried_full && retry_ok.differential_restored && !retry_ok.stall_timeout_error
+    let retry_stall = run_download_with_stall_fallback(false, .Stalled, .Stalled)
+    assert !retry_stall.succeeded && retry_stall.retried_full && retry_stall.differential_restored && retry_stall.stall_timeout_error
+    let non_stall = run_download_with_stall_fallback(false, .Failed, .Succeeded)
+    assert !non_stall.succeeded && !non_stall.retried_full && non_stall.differential_restored
+    let already_disabled = run_download_with_stall_fallback(true, .Stalled, .Succeeded)
+    assert !already_disabled.succeeded && !already_disabled.retried_full && already_disabled.stall_timeout_error
+}

@@ -1,0 +1,107 @@
+namespace shell_desktop
+
+pub const DESKTOP_ACTION_ADMISSION_TIMEOUT_MS: u64 = 3000
+pub const PRELOAD_DESKTOP_ACTION_START_EXPIRY_MS: u64 = 5000
+pub const IPC_PROCEDURE_PROTOCOL_VERSION: u64 = 17
+
+@derive(Copy, Eq, Show)
+pub enum ActionBrokerPhase {
+    PendingAttach
+    Attached
+    Accepted
+    Started
+    Completed
+    FailedNotStarted
+    FailedAfterAccept
+}
+
+/// MessageChannelMain request/reply handshake state machine matching
+/// `desktopActionBroker.ts` and `desktopThreadTransferBroker.ts`.
+pub struct DesktopActionBrokerState {
+    pub phase: ActionBrokerPhase = .PendingAttach
+    pub kind: str = ""
+    pub started_ms: u64 = 0
+}
+
+priv fn action_broker_begin(kind: str, now_ms: u64) -> DesktopActionBrokerState {
+    DesktopActionBrokerState { phase: .PendingAttach, kind: kind.clone(), started_ms: now_ms }
+}
+
+priv fn action_broker_step(mut st: DesktopActionBrokerState, event: str) -> bool {
+    match (st.phase, event) {
+        (.PendingAttach, "attached") => { st.phase = .Attached; true }
+        (.Attached, "accepted") => { st.phase = .Accepted; true }
+        (.Accepted, "start") => { st.phase = .Started; true }
+        (.Started, "result") => { st.phase = .Completed; true }
+        (.PendingAttach, "error") | (.Attached, "error") => { st.phase = .FailedNotStarted; true }
+        (.Accepted, "error") | (.Started, "error") => { st.phase = .FailedAfterAccept; true }
+        _ => false
+    }
+}
+
+priv fn action_broker_check_admission_timeout(mut st: DesktopActionBrokerState, now_ms: u64) -> bool {
+    if st.phase != .PendingAttach && st.phase != .Attached { return false }
+    if now_ms.saturating_sub(st.started_ms) < DESKTOP_ACTION_ADMISSION_TIMEOUT_MS { return false }
+    st.phase = .FailedNotStarted
+    true
+}
+
+priv fn is_supported_desktop_broker_action(kind: str) -> bool {
+    match kind {
+        "thread-transfer" | "experiment-workflow" | "memory-sync" |
+        "cross-host-thread-read" | "provider-login" => true
+        _ => false
+    }
+}
+
+/// Hop 17 versioned IPC procedure router (`ipc/registerHandlers.ts`, `ipc/localHandlers.ts`, `desktopAppIpc.ts`).
+@derive(Copy, Eq, Show)
+pub enum IpcProcedureTarget {
+    MainLocal
+    Supervisor
+    Rejected
+}
+
+priv fn route_versioned_ipc_procedure(version: u64, procedure: str) -> IpcProcedureTarget {
+    if version != IPC_PROCEDURE_PROTOCOL_VERSION || procedure.is_empty() { return .Rejected }
+    match procedure {
+        "showAddFilesDialog" | "getKeybindings" | "setKeybindings" |
+        "getSharedSettings" | "settingsTransactionSnapshot" | "settingsTransactionMutate" |
+        "getUpdateStatus" | "checkForUpdate" | "startUpdateDownload" | "installUpdate" |
+        "detectProjectIcon" | "listProjectIconFiles" | "setWindowChrome" | "relaunchApp" |
+        "consumeManagedLoopbackBootstrap" | "installManagedLoopbackCertificatePin" |
+        "getLockedComputerUseStatus" => .MainLocal
+        "listProjects" | "listThreads" | "startThread" | "sendMessage" | "readGitStatus" => .Supervisor
+        _ => .Rejected
+    }
+}
+
+/// Preload bridge argv parser & standalone attach info schema validation (`src/main/preload.ts`).
+priv fn preload_resolve_home_dir(platform: str, home_env: str, userprofile_env: str) -> str {
+    if platform == "win32" {
+        if !userprofile_env.is_empty() { userprofile_env.clone() } else { home_env.clone() }
+    } else {
+        home_env.clone()
+    }
+}
+
+priv fn preload_parse_argv_flag(args: Vec<str>, prefix: str) -> Option<str> {
+    for arg in args {
+        if arg.starts_with(prefix) {
+            return .Some(arg[prefix.len()..arg.len()].clone())
+        }
+    }
+    .None
+}
+
+priv fn preload_validate_standalone_attach_info(raw: str) -> bool {
+    let ok: Option<bool> = try {
+        let doc = std.json.Cursor.new(raw)
+        let url = doc.field("pairingUrl")?.as_str()?
+        let gen = doc.field("ownerGeneration")?.as_str()?
+        let ns = doc.field("profileNamespace")?.as_str()?
+        let _ = loopback_pairing(url)?
+        !gen.is_empty() && !ns.is_empty()
+    }
+    ok == .Some(true)
+}

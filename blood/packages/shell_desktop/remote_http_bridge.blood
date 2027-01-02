@@ -1,0 +1,109 @@
+namespace shell_desktop
+
+pub const REMOTE_HTTP_SPAWN_TIMEOUT_MS: u64 = 10000
+pub const REMOTE_HTTP_STATS_TIMEOUT_MS: u64 = 2000
+pub const REMOTE_HTTP_IDLE_RETIREMENT_MS: u64 = 60000
+pub const REMOTE_HTTP_MAX_ACTIVE_REQUESTS: u64 = 64
+pub const REMOTE_HTTP_MAX_ACTIVE_PER_WINDOW: u64 = 16
+
+@derive(Copy, Eq, Show)
+pub enum BridgeOpenVerdict {
+    Admitted { generation: u64 }
+    RejectedNotMainFrame
+    RejectedShutdown
+    RejectedGlobalCap
+    RejectedWindowCap
+}
+
+@derive(Eq, Show)
+pub struct BridgeActiveRequest {
+    pub request_id: str
+    pub window_id: u64
+    pub generation: u64
+}
+
+/// Remote HTTP Bridge supervisor & IPC policy (`RemoteHttpBridgeSupervisor.ts`,
+/// `RemoteHttpBridgeSupervisorSupport.ts`, `registerRemoteHttpBridgeIpc.ts`, `remoteHttpBridgeTestHarness.ts`).
+pub struct RemoteHttpBridgeState {
+    pub current_generation: u64 = 0
+    pub shutdown_epoch: u64 = 0
+    pub shutting_down: bool = false
+    pub child_running: bool = false
+    pub last_idle_ms: Option<u64> = .None
+    pub active: Vec<BridgeActiveRequest> = []
+    pub queued_messages: Vec<str> = []
+}
+
+priv fn remote_http_open(
+    mut st: RemoteHttpBridgeState,
+    is_main_frame: bool,
+    window_id: u64,
+    request_id: str,
+) -> BridgeOpenVerdict {
+    if !is_main_frame { return .RejectedNotMainFrame }
+    if st.shutting_down { return .RejectedShutdown }
+    if st.active.len() >= REMOTE_HTTP_MAX_ACTIVE_REQUESTS { return .RejectedGlobalCap }
+    let per_win = 0u64
+    for r in st.active {
+        if r.window_id == window_id { per_win += 1 }
+    }
+    if per_win >= REMOTE_HTTP_MAX_ACTIVE_PER_WINDOW { return .RejectedWindowCap }
+    if !st.child_running {
+        st.child_running = true
+        st.current_generation += 1
+    }
+    st.last_idle_ms = .None
+    st.active.push(BridgeActiveRequest {
+        request_id: request_id.clone(), window_id, generation: st.current_generation
+    })
+    .Admitted { generation: st.current_generation }
+}
+
+priv fn remote_http_finish(mut st: RemoteHttpBridgeState, request_id: str, now_ms: u64) -> bool {
+    let .Some(idx) = (st.active.find_index { r => r.request_id == request_id }) else { return false }
+    let _ = try st.active.remove(idx)
+    if st.active.is_empty() && st.child_running {
+        st.last_idle_ms = .Some(now_ms)
+    }
+    true
+}
+
+/// Cancel all active requests owned by a navigated or destroyed renderer window.
+priv fn remote_http_cancel_window(mut st: RemoteHttpBridgeState, window_id: u64, now_ms: u64) -> u64 {
+    let keep: Vec<BridgeActiveRequest> = []
+    let removed = 0u64
+    for r in st.active {
+        if r.window_id == window_id { removed += 1 } else { keep.push(r.clone()) }
+    }
+    st.active = move keep
+    if st.active.is_empty() && st.child_running { st.last_idle_ms = .Some(now_ms) }
+    removed
+}
+
+priv fn remote_http_check_idle_retire(mut st: RemoteHttpBridgeState, now_ms: u64) -> bool {
+    if !st.child_running || !st.active.is_empty() { return false }
+    let .Some(since) = st.last_idle_ms else { return false }
+    if now_ms.saturating_sub(since) < REMOTE_HTTP_IDLE_RETIREMENT_MS { return false }
+    st.child_running = false
+    st.last_idle_ms = .None
+    true
+}
+
+priv fn remote_http_shutdown(mut st: RemoteHttpBridgeState) -> u64 {
+    st.shutting_down = true
+    st.shutdown_epoch += 1
+    let cancelled = st.active.len()
+    st.active.clear()
+    st.child_running = false
+    st.last_idle_ms = .None
+    cancelled
+}
+
+/// In-memory queued port harness helper matching `remoteHttpBridgeTestHarness.ts`.
+priv fn bridge_port_enqueue(mut st: RemoteHttpBridgeState, frame: str) {
+    st.queued_messages.push(frame.clone())
+}
+
+priv fn bridge_port_drain(mut st: RemoteHttpBridgeState) -> Vec<str> {
+    std.mem.replace(mut st.queued_messages, [])
+}

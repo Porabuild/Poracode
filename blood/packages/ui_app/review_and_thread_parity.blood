@@ -1,0 +1,109 @@
+namespace ui_app
+
+/// Multi-repository Git panel controller (`GitReviewOverlay`: `MultiRepositoryGitPanel`).
+@derive(Eq, Show)
+pub struct MultiRepoGitSection {
+    pub repo_id: str
+    pub name: str
+    pub hidden: bool = false
+    pub missing: bool = false
+    pub read_error: str = ""
+    pub collapsed: bool = false
+    pub staged_count: u64 = 0
+    pub unstaged_count: u64 = 0
+}
+
+pub fn git_visible_multi_repos(repos: Vec<MultiRepoGitSection>) -> Vec<MultiRepoGitSection> {
+    let out: Vec<MultiRepoGitSection> = []
+    for r in repos {
+        if r.hidden || r.missing { continue }
+        out.push(r.clone())
+    }
+    move out
+}
+
+pub fn git_merge_commit_template(existing_draft: str, merge_template: str) -> str {
+    if !existing_draft.trim().is_empty() { return existing_draft.clone() }
+    merge_template.clone()
+}
+
+/// Pull Requests commit-scoped Changes selector & multi-machine deduplication
+/// (`PullRequestsOverlay`: `ChangesTab.commitScope`, `usePullRequestListData`).
+@derive(Eq, Show)
+pub struct PrCommitScopeState {
+    pub head_sha: str = ""
+    pub selected_commit_sha: Option<str> = .None
+    pub cached_commits: Vec<str> = []
+}
+
+pub fn pr_commit_scope_select(mut st: PrCommitScopeState, sha: Option<str>) {
+    st.selected_commit_sha = sha.clone()
+    if sha is .Some(s) && !st.cached_commits.contains(s) {
+        st.cached_commits.push(s.clone())
+    }
+}
+
+pub fn pr_commit_scope_on_head_move(mut st: PrCommitScopeState, next_head: str) -> bool {
+    if st.head_sha == next_head { return false }
+    st.head_sha = next_head.clone()
+    st.cached_commits.clear()
+    true
+}
+
+pub fn pr_commit_scope_allows_annotations(st: PrCommitScopeState) -> bool {
+    st.selected_commit_sha.is_none()
+}
+
+@derive(Eq, Show)
+pub struct PrProjectSource {
+    pub pr_url: str
+    pub is_local: bool
+    pub host_online: bool
+    pub registered: bool
+}
+
+/// Prefer local copy over mirrored copy and skip disconnected or unregistered hosts.
+pub fn pr_dedupe_multi_machine_sources(sources: Vec<PrProjectSource>) -> Vec<PrProjectSource> {
+    let out: Vec<PrProjectSource> = []
+    for src in sources {
+        if !src.host_online || !src.registered { continue }
+        if (out.find_index { e => e.pr_url == src.pr_url }) is .Some(idx) {
+            if src.is_local && !out[idx].is_local { out[idx] = src.clone() }
+        } else {
+            out.push(src.clone())
+        }
+    }
+    move out
+}
+
+/// Composer MentionInput undo/redo stack & ContinueInProvider / AgentDiscovery helpers.
+pub struct MentionUndoStack {
+    pub past: Vec<str> = []
+    pub current: str = ""
+    pub future: Vec<str> = []
+}
+
+pub fn mention_undo_push(mut st: MentionUndoStack, next: str) {
+    if next == st.current { return }
+    st.past.push(st.current.clone())
+    st.current = next.clone()
+    st.future.clear()
+}
+
+pub fn mention_undo(mut st: MentionUndoStack) -> bool {
+    if st.past.is_empty() { return false }
+    let idx = st.past.len() - 1
+    let .Ok(prev) = (try st.past.remove(idx)) else { return false }
+    st.future.push(st.current.clone())
+    st.current = move prev
+    true
+}
+
+pub fn mention_redo(mut st: MentionUndoStack) -> bool {
+    if st.future.is_empty() { return false }
+    let idx = st.future.len() - 1
+    let .Ok(next) = (try st.future.remove(idx)) else { return false }
+    st.past.push(st.current.clone())
+    st.current = move next
+    true
+}

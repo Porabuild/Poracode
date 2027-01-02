@@ -1,0 +1,291 @@
+namespace ui_app
+
+pub const CREW_ROSTER_MAX_ROLES: u64 = 8
+pub const CREW_COMPACT_MIN_ROW_HEIGHT: f32 = 44.0
+pub const CREW_DESKTOP_LINE_HEIGHT: f32 = 16.0
+
+/// Layout metrics for `CrewMemberRow` matching `CrewMemberRow.test.tsx` & `.chromium.test.tsx`.
+@derive(Copy, Eq, Show)
+pub struct CrewMemberRowMetrics {
+    pub two_line_stacked: bool
+    pub row_height: f32
+    pub line_height: f32
+    pub trailing_aligned: bool
+    pub controls_on_first_line: bool
+    pub edited_dot_after_model: bool
+    pub leading_dot_column: bool
+    pub vertically_centered: bool
+    pub add_role_wrapper_height: f32
+}
+
+pub fn crew_member_row_metrics(compact_mode: bool, has_reasoning: bool) -> CrewMemberRowMetrics {
+    if compact_mode {
+        return CrewMemberRowMetrics {
+            two_line_stacked: has_reasoning,
+            row_height: if has_reasoning { 56.0 } else { CREW_COMPACT_MIN_ROW_HEIGHT },
+            line_height: 18.0,
+            trailing_aligned: true,
+            controls_on_first_line: true,
+            edited_dot_after_model: true,
+            leading_dot_column: false,
+            vertically_centered: !has_reasoning,
+            add_role_wrapper_height: CREW_COMPACT_MIN_ROW_HEIGHT,
+        }
+    }
+    CrewMemberRowMetrics {
+        two_line_stacked: true,
+        row_height: 40.0,
+        line_height: CREW_DESKTOP_LINE_HEIGHT,
+        trailing_aligned: true,
+        controls_on_first_line: false,
+        edited_dot_after_model: true,
+        leading_dot_column: false,
+        vertically_centered: true,
+        add_role_wrapper_height: 32.0,
+    }
+}
+
+/// Derive a non-redundant subprovider label, suppressing repeats of parent provider,
+/// model name, or projected family members.
+pub fn crew_subprovider_label(
+    explicit_subprovider: str,
+    model_id: str,
+    parent_provider_label: str,
+    model_display_name: str,
+    projected_family: bool,
+) -> Option<str> {
+    if projected_family { return .None }
+    let slash_pos: Option<u64> = try model_id.find("/")
+    let raw = if !explicit_subprovider.trim().is_empty() {
+        explicit_subprovider.trim().clone()
+    } else if slash_pos is .Some(slash) && slash > 0 {
+        model_id[0..slash].trim().clone()
+    } else {
+        ""
+    }
+    if raw.is_empty() { return .None }
+    let low = std.text.ascii_lower_str(raw)
+    if low == std.text.ascii_lower_str(parent_provider_label.trim()) { return .None }
+    if std.text.ascii_lower_str(model_display_name).contains(low) { return .None }
+    .Some(move raw)
+}
+
+@derive(Eq, Show)
+pub struct CrewRosterTemplate {
+    pub id: str
+    pub label: str
+    pub brief: str
+    pub no_edits: bool = false
+}
+
+@derive(Eq, Show)
+pub struct CrewRosterRole {
+    pub id: str
+    pub template_id: str = ""
+    pub label: str
+    pub brief: str = ""
+    pub no_edits: bool = false
+    pub agent_kind: str
+    pub model: str
+    pub effort: Option<str> = .None
+    pub fast: bool = false
+    pub parallel: u64 = 1
+}
+
+/// Composer Crew Roster popover state machine matching `CrewRosterPanel.test.tsx`.
+pub struct CrewRosterPanelState {
+    pub open: bool = false
+    pub settings_open: bool = false
+    pub policy_enabled: bool = true
+    pub saved_lead_kind: str = ""
+    pub saved_lead_model: str = ""
+    pub saved_lead_fast: bool = false
+    pub lead_kind: str = ""
+    pub lead_model: str = ""
+    pub lead_effort: Option<str> = .None
+    pub lead_fast: bool = false
+    pub lead_fast_available: bool = false
+    pub lead_fast_dispatches: u64 = 0
+    pub active_thread: bool = false
+    pub has_helper_options: bool = true
+    pub roles: Vec<CrewRosterRole> = []
+    pub saved_roles: Vec<CrewRosterRole> = []
+    pub expanded_role_id: Option<str> = .None
+    pub next_id: u64 = 1
+}
+
+pub fn crew_roster_can_add_role(st: CrewRosterPanelState) -> bool {
+    st.policy_enabled && st.has_helper_options && st.roles.len() < CREW_ROSTER_MAX_ROLES
+}
+
+pub fn crew_roster_unused_templates(
+    st: CrewRosterPanelState,
+    templates: Vec<CrewRosterTemplate>,
+) -> Vec<CrewRosterTemplate> {
+    let used = Set.new<str>()
+    for r in st.roles {
+        if !r.template_id.is_empty() { let _ = used.insert(r.template_id.clone()) }
+    }
+    let out: Vec<CrewRosterTemplate> = []
+    for t in templates {
+        if !used.contains(t.id) { out.push(t.clone()) }
+    }
+    move out
+}
+
+pub fn crew_roster_add_next_role(
+    mut st: CrewRosterPanelState,
+    templates: Vec<CrewRosterTemplate>,
+    default_kind: str,
+    default_model: str,
+) -> Option<str> {
+    if !crew_roster_can_add_role(st) { return .None }
+    let unused = crew_roster_unused_templates(st, templates)
+    let id = "role-${st.next_id}"
+    st.next_id += 1
+    let role = if !unused.is_empty() {
+        let tpl = unused[0]
+        CrewRosterRole {
+            id: id.clone(), template_id: tpl.id.clone(), label: tpl.label.clone(),
+            brief: tpl.brief.clone(), no_edits: tpl.no_edits,
+            agent_kind: default_kind.clone(), model: default_model.clone(),
+        }
+    } else {
+        CrewRosterRole {
+            id: id.clone(), label: "Helper", agent_kind: default_kind.clone(), model: default_model.clone(),
+        }
+    }
+    st.roles.push(move role)
+    st.expanded_role_id = .Some(id.clone())
+    .Some(move id)
+}
+
+/// Apply predefined template onto an existing role while keeping its profile and parallel count.
+pub fn crew_roster_apply_template(
+    mut st: CrewRosterPanelState,
+    role_id: str,
+    tpl: CrewRosterTemplate,
+) -> bool {
+    let .Some(idx) = (st.roles.find_index { r => r.id == role_id }) else { return false }
+    st.roles[idx].template_id = tpl.id.clone()
+    st.roles[idx].label = tpl.label.clone()
+    st.roles[idx].brief = tpl.brief.clone()
+    st.roles[idx].no_edits = tpl.no_edits
+    true
+}
+
+/// Quick model picker preserves existing effort if supported by the newly chosen model.
+pub fn crew_roster_pick_role_model(
+    mut st: CrewRosterPanelState,
+    role_id: str,
+    new_model: str,
+    supported_efforts: Vec<str>,
+) -> bool {
+    let .Some(idx) = (st.roles.find_index { r => r.id == role_id }) else { return false }
+    st.roles[idx].model = new_model.clone()
+    if st.roles[idx].effort is .Some(eff) && !supported_efforts.contains(eff) {
+        st.roles[idx].effort = .None
+    }
+    true
+}
+
+pub fn crew_roster_toggle_lead_fast(mut st: CrewRosterPanelState) -> bool {
+    if !st.lead_fast_available { return false }
+    st.lead_fast = !st.lead_fast
+    st.lead_fast_dispatches += 1
+    true
+}
+
+pub fn crew_roster_toggle_helper_fast(mut st: CrewRosterPanelState, role_id: str) -> bool {
+    let .Some(idx) = (st.roles.find_index { r => r.id == role_id }) else { return false }
+    st.roles[idx].fast = !st.roles[idx].fast
+    true
+}
+
+/// Active-thread lead provider move closes the roster menu.
+pub fn crew_roster_move_lead(mut st: CrewRosterPanelState, new_kind: str, new_model: str) {
+    st.lead_kind = new_kind.clone()
+    st.lead_model = new_model.clone()
+    if st.active_thread { st.open = false }
+}
+
+/// Opening Crews settings closes the roster popover and vice versa.
+pub fn crew_roster_open_settings(mut st: CrewRosterPanelState) {
+    st.open = false
+    st.settings_open = true
+}
+
+pub fn crew_roster_on_settings_opened_elsewhere(mut st: CrewRosterPanelState) {
+    st.open = false
+    st.settings_open = true
+}
+
+/// Lead changed-dot compares effective lead kind, model, and fast state against saved crew.
+pub fn crew_roster_lead_changed(st: CrewRosterPanelState) -> bool {
+    if st.saved_lead_kind.is_empty() { return false }
+    st.lead_kind != st.saved_lead_kind ||
+        st.lead_model != st.saved_lead_model ||
+        (st.lead_fast_available && st.lead_fast != st.saved_lead_fast)
+}
+
+pub fn crew_roster_role_changed(st: CrewRosterPanelState, role_id: str) -> bool {
+    let .Some(idx) = (st.roles.find_index { r => r.id == role_id }) else { return false }
+    let cur = st.roles[idx]
+    let .Some(sidx) = (st.saved_roles.find_index { r => r.id == role_id }) else { return true }
+    cur != st.saved_roles[sidx]
+}
+
+/// Start an unsaved crew from a template while preserving the user's current lead.
+pub fn crew_roster_start_unsaved_from_template(
+    mut st: CrewRosterPanelState,
+    tpl: CrewRosterTemplate,
+    helper_kind: str,
+    helper_model: str,
+) {
+    st.saved_lead_kind = ""
+    st.saved_lead_model = ""
+    st.saved_roles.clear()
+    st.roles.clear()
+    st.roles.push(CrewRosterRole {
+        id: "role-${st.next_id}", template_id: tpl.id.clone(), label: tpl.label.clone(),
+        brief: tpl.brief.clone(), no_edits: tpl.no_edits,
+        agent_kind: helper_kind.clone(), model: helper_model.clone(),
+    })
+    st.next_id += 1
+}
+
+/// Render a `CrewMemberRow` with trailing controls & optional edited dot.
+pub fn crew_member_row_view(
+    s: Model,
+    mut v: ui.View<Msg>,
+    key: str,
+    role_label: str,
+    model_label: str,
+    subprovider: Option<str>,
+    reasoning: Option<str>,
+    edited: bool,
+    compact_mode: bool,
+    t: poraui.theme.Theme,
+) {
+    let m = crew_member_row_metrics(compact_mode, reasoning.is_some())
+    v.row(key, ui.Box { w: .Fill, min_h: m.row_height, align: if m.vertically_centered { .Center } else { .Start }, gap: 8.0 }) { mut v =>
+        v.col("identity", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.row("line1", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                poraui.text(mut v, "model", model_label, t, poraui.Text { size: 13.0, line_height: m.line_height, face: ui.FACE_MEDIUM })
+                if edited {
+                    poraui.text(mut v, "edited", "•", t, poraui.Text { size: 12.0, color: .Some(t.accent) })
+                }
+                if subprovider is .Some(sub) {
+                    poraui.text(mut v, "subprovider", sub, t, poraui.Text { size: 11.0, muted: true })
+                }
+            }
+            if reasoning is .Some(eff) {
+                poraui.text(mut v, "reasoning", eff, t, poraui.Text { size: 11.0, line_height: m.line_height, muted: true })
+            }
+        }
+        v.row("trailing", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            poraui.text(mut v, "role", role_label, t, poraui.Text { size: 11.0, muted: true })
+            let _ = s.catalog.locale
+        }
+    }
+}

@@ -431,6 +431,8 @@ priv fn pump(updates:std.sync.Channel<str>,poll_updates:bool,mut sh: ui.Window, 
             ready_sent = true
         }
         let update_changed=update_tick(mut model.updates,mut update_due,std.sys.Clock.now()/1000000,updates,delegated,ready_sent,dry)
+        let relaunch=attempt_runtime_relaunch(mut model,delegated,dry)
+        if relaunch==2 { return UPDATE_RESTART } else if relaunch==1 { scene.invalidate() }
         if update_changed {scene.invalidate()}
         if model.managed && model.connection.phase==.Live && sandbox_epoch!=model.connection.epoch {
             sandbox_epoch=model.connection.epoch

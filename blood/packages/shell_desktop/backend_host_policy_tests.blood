@@ -1,0 +1,55 @@
+namespace shell_desktop
+
+test "BackendHostClient bounds pending requests, holds disposal completions, rejects stale children, and falls back once" {
+    let s = BackendHostSupervisorState { helper_backend: "blood" }
+    for _i in 0..BACKEND_HOST_MAX_PENDING_REQUESTS {
+        assert backend_host_admit_request(mut s)
+    }
+    assert !backend_host_admit_request(mut s)
+    assert !backend_host_complete_request(mut s, 999)
+    assert backend_host_complete_request(mut s, 1) && s.pending_requests == BACKEND_HOST_MAX_PENDING_REQUESTS - 1
+
+    assert backend_host_native_completion(mut s, 1, 42)
+    assert !backend_host_native_completion(mut s, 2, 43)
+    s.disposing = true
+    assert !backend_host_native_completion(mut s, 1, 44) && s.held_native_completions == [44]
+    assert !backend_host_admit_request(mut s)
+    assert backend_host_force_kill_budget(8000, false) == 4000
+    assert backend_host_force_kill_budget(8000, true) == BACKEND_HOST_FORCE_KILL_GRACE_MS
+
+    s.disposing = false
+    for _r in 0..BACKEND_HOST_MAX_RESPAWNS { assert backend_host_plan_respawn(mut s) }
+    assert !backend_host_plan_respawn(mut s)
+
+    assert backend_host_fallback_to_rust(mut s, "credentials")
+    assert s.helper_backend == "rust" && s.blood_fallback_used
+    assert !backend_host_fallback_to_rust(mut s, "initialization")
+}
+
+test "managedLoopbackBootstrapPrewarm is one-shot, owner-scoped, and expires after 30 seconds" {
+    let entry = ManagedPrewarmEntry {}
+    prewarm_store(mut entry, "owner-1", "http://127.0.0.1:4555/#token=tok", 1000)
+    assert prewarm_consume(mut entry, "owner-1", 1000 + MANAGED_BOOTSTRAP_PREWARM_TTL_MS - 1) == .Some("http://127.0.0.1:4555/#token=tok")
+    assert prewarm_consume(mut entry, "owner-1", 1001).is_none()
+
+    prewarm_store(mut entry, "owner-1", "http://127.0.0.1:4555/#token=tok2", 2000)
+    assert prewarm_consume(mut entry, "owner-2", 2100).is_none()
+    assert prewarm_consume(mut entry, "owner-1", 2100).is_none()
+
+    prewarm_store(mut entry, "owner-1", "http://127.0.0.1:4555/#token=tok3", 5000)
+    assert prewarm_consume(mut entry, "owner-1", 5000 + MANAGED_BOOTSTRAP_PREWARM_TTL_MS).is_none()
+}
+
+test "desktopHelperBackend honors pinned v2, env override precedence, and one-way fallback" {
+    let pinned = resolve_desktop_helper_backend(true, "blood", "blood", true)
+    assert pinned.active == "rust" && pinned.env_override && !helper_backend_pins_paths(pinned)
+
+    let blood = resolve_desktop_helper_backend(false, "", "blood", true)
+    assert blood.active == "blood" && !blood.env_override && helper_backend_pins_paths(blood)
+    assert helper_backend_trigger_fallback(mut blood, "initialization")
+    assert blood.active == "rust" && blood.fallback_reason == "initialization" && blood.fallback_callbacks == 1
+    assert !helper_backend_trigger_fallback(mut blood, "credentials") && blood.fallback_callbacks == 1
+
+    let missing = resolve_desktop_helper_backend(false, "blood", "rust", false)
+    assert missing.active == "rust" && missing.env_override && missing.fallback_reason == "missing"
+}

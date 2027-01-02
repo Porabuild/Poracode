@@ -272,6 +272,9 @@ test "managed updates project v1 bootstrap and live status without leaking the p
         assert managed_action(action)=="{\"type\":\"updateAction\",\"action\":\"$action\"}\n"
     }
     assert managed_action("quit").is_empty()
+    let .Some(rt)=parse_managed_bootstrap_runtime(r#"{"type":"bootstrap","experimentalRuntime":{"frontendAvailable":true,"activeFrontend":"blood","requestedFrontend":"blood","frontendEnvironmentOverride":false,"frontendVersion":"0.9.10"}}"#) else {assert false;return}
+    assert rt.available && rt.active_blood && rt.requested_blood && !rt.forced && rt.version=="0.9.10"
+    assert parse_managed_bootstrap_runtime(r#"{"type":"bootstrap","experimentalRuntime":{"frontendAvailable":false,"activeFrontend":"electron"}}"#).is_none()
 }
 
 test "managed settings stay queued until ready and dispatch once even with a full device queue" {

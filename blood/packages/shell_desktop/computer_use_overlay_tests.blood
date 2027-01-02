@@ -1,0 +1,54 @@
+namespace shell_desktop
+
+test "ComputerUseActivityTracker and ComputerUseDesktopOverlay track levels, escape suppression, grace release, and geometry" {
+    let t = ComputerUseActivityTracker {}
+    assert cu_tracker_level(t) == .Hidden && !cu_tracker_escape_enabled(t)
+
+    cu_tracker_begin(mut t, "thr-1", false, "screenshot", "Safari")
+    assert cu_tracker_level(t) == .Badge && !cu_tracker_escape_enabled(t) && t.badge_target == "Safari"
+
+    cu_tracker_begin(mut t, "thr-1", true, "press_key", "")
+    assert cu_tracker_level(t) == .Takeover && !cu_tracker_escape_enabled(t)
+    cu_tracker_end(mut t, "thr-1", true, "press_key", 1000)
+    cu_tracker_begin(mut t, "thr-1", true, "click", "")
+    assert cu_tracker_level(t) == .Takeover && cu_tracker_escape_enabled(t)
+
+    cu_tracker_end(mut t, "thr-1", true, "click", 2000)
+    cu_tracker_end(mut t, "thr-1", false, "screenshot", 2000)
+    cu_tracker_tick(mut t, 2000 + COMPUTER_USE_OVERLAY_RELEASE_DELAY_MS - 1)
+    assert cu_tracker_level(t) == .Takeover
+    cu_tracker_tick(mut t, 2000 + COMPUTER_USE_OVERLAY_RELEASE_DELAY_MS)
+    assert cu_tracker_level(t) == .Hidden
+
+    cu_tracker_begin(mut t, "thr-2", true, "click", "<App>")
+    let url = create_badge_overlay_url(t.badge_target)
+    assert url.contains("&lt;App&gt;") && url.contains(OVERLAY_EXIT_URL)
+    let exited = cu_tracker_clear(mut t)
+    assert exited == ["thr-2"] && cu_tracker_level(t) == .Hidden
+
+    let bounds = compute_overlay_badge_bounds(WindowRect { x: 100, y: 20, width: 1440, height: 900 })
+    assert bounds == WindowRect { x: 600, y: 36, width: 440, height: 34 }
+}
+
+test "adminCommand and lockedUseAdmin quote safely, map exit codes, and enforce preflight guards" {
+    assert quote_shell_arg("a'b") == .Some("'a'\\''b'")
+    assert quote_shell_arg("bad\0arg").is_none()
+    assert quote_applescript_string("a\"b\\c") == "\"a\\\"b\\\\c\""
+
+    assert map_locked_use_installer_failure(0, false).is_none()
+    assert map_locked_use_installer_failure(-128, false) == .Some("cancelled")
+    assert map_locked_use_installer_failure(2, false) == .Some("usage")
+    assert map_locked_use_installer_failure(3, false) == .Some("unsupported_rule")
+    assert map_locked_use_installer_failure(4, false) == .Some("verification_failed")
+    assert map_locked_use_installer_failure(5, false) == .Some("not_root")
+    assert map_locked_use_installer_failure(6, false) == .Some("failed")
+    assert map_locked_use_installer_failure(6, true).is_none()
+
+    let st = LockedUseAdminState {}
+    assert locked_use_admin_preflight(st, "linux", true, true, true, false) == .Some("unsupported_platform")
+    assert locked_use_admin_preflight(st, "darwin", true, false, true, false) == .Some("unsigned_build")
+    assert locked_use_admin_preflight(st, "darwin", true, false, true, true).is_none()
+    assert locked_use_admin_preflight(st, "darwin", true, true, false, false) == .Some("installer_missing")
+    st.running = true
+    assert locked_use_admin_preflight(st, "darwin", true, true, true, false) == .Some("busy")
+}

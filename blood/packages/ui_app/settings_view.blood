@@ -15,6 +15,7 @@ pub enum OptionsAction {
     Expand
     Plugin {action:PluginAction}
     Runtime {frontend:bool,revision:u64,epoch:u64}
+    RestartRuntime {revision:u64,epoch:u64}
     FollowPanel {selected:bool}
     Privacy {field:str,revision:u64}
     Host, PrivacyPolicy, TelemetryDoc, ReloadPrivacy, Support
@@ -185,6 +186,7 @@ pub fn Model.options_action(mut s:Model, action:OptionsAction) {
         }
         .Plugin(event)=>s.plugin_action(event)
         .Runtime {frontend,revision,epoch}=>s.toggle_runtime(frontend,revision,epoch)
+        .RestartRuntime {revision,epoch}=>s.restart_runtime(revision,epoch)
         .FollowPanel(selected)=>if s.directory.active=="general" {
             if state.pane_focus_set_right_panel_follows_thread(mut s.terminal_hub.panel,selected) {
                 s.side_changed()

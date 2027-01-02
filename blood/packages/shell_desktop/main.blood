@@ -92,6 +92,7 @@ priv fn launch() -> u8
         let boot = managed_bootstrap(cfg.parent_pid)?
         let link = parse_managed_bootstrap(boot.line)?
         managed_updates(mut model.updates,boot.line,cfg.channel)?
+        model.form.bootstrap_runtime = parse_managed_bootstrap_runtime(boot.line)
         model.managed = true
         model.remote_session = false
         apply_local_home_location(mut model, platform)

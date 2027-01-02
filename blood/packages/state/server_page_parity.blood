@@ -1,0 +1,238 @@
+namespace state
+
+/// Remote/paired project scope target for workspace OAuth and qualified labels
+/// (`McpServersManager.test.tsx#9, #33`).
+@derive(Eq, Show)
+pub struct ServerRemoteScopeTarget {
+    pub project_id: str
+    pub project_name: str
+    pub host_id: str
+    pub host_label: str
+    pub is_remote: bool = false
+}
+
+pub fn server_scope_display_label(target: Option<ServerRemoteScopeTarget>) -> str {
+    let .Some(t) = target else { return "Global" }
+    if t.is_remote && !t.host_label.is_empty() {
+        return "${t.project_name} (${t.host_label})"
+    }
+    t.project_name.clone()
+}
+
+pub fn server_oauth_target_host(
+    active_host_id: str,
+    target: Option<ServerRemoteScopeTarget>,
+) -> str {
+    if target is .Some(t) && t.is_remote && !t.host_id.is_empty() {
+        return t.host_id.clone()
+    }
+    active_host_id.clone()
+}
+
+/// Two-phase authoritative MCP move transaction (`McpServersManager.test.tsx#18-21, #23, #30-31`).
+/// Requires both authoritative reads before writing; saves destination first and
+/// removes source ONLY after destination save confirms, keeping concurrently added
+/// source servers intact.
+@derive(Copy, Eq, Show)
+pub enum ServerMovePhase {
+    Idle
+    ReadingAuthoritative
+    SavingDestination
+    RemovingSource
+    RefreshingPostMove
+    Completed
+    Aborted
+}
+
+pub struct ServerMoveTransaction {
+    pub phase: ServerMovePhase = .Idle
+    pub server_id: str = ""
+    pub source_scope: str = ""
+    pub dest_scope: str = ""
+    pub source_servers: Vec<protocol.McpServer> = []
+    pub dest_servers: Vec<protocol.McpServer> = []
+    pub source_read_ok: bool = false
+    pub dest_read_ok: bool = false
+    pub dest_confirmed: bool = false
+    pub source_removed: bool = false
+    pub error: str = ""
+}
+
+pub fn server_move_begin(server_id: str, source_scope: str, dest_scope: str) -> ServerMoveTransaction {
+    if server_id.is_empty() || source_scope == dest_scope {
+        return ServerMoveTransaction { phase: .Aborted, error: "invalid-move" }
+    }
+    ServerMoveTransaction {
+        phase: .ReadingAuthoritative,
+        server_id: server_id.clone(),
+        source_scope: source_scope.clone(),
+        dest_scope: dest_scope.clone(),
+    }
+}
+
+pub fn server_move_accept_source_read(
+    mut tx: ServerMoveTransaction,
+    ok: bool,
+    servers: Vec<protocol.McpServer>,
+) -> bool {
+    if tx.phase != .ReadingAuthoritative { return false }
+    if !ok {
+        tx.phase = .Aborted
+        tx.error = "source-read-refused"
+        return false
+    }
+    if !(servers.any { s => s.id == tx.server_id }) {
+        tx.phase = .Aborted
+        tx.error = "source-missing"
+        return false
+    }
+    tx.source_servers = servers.clone()
+    tx.source_read_ok = true
+    if tx.dest_read_ok { tx.phase = .SavingDestination }
+    true
+}
+
+pub fn server_move_accept_dest_read(
+    mut tx: ServerMoveTransaction,
+    ok: bool,
+    servers: Vec<protocol.McpServer>,
+) -> bool {
+    if tx.phase != .ReadingAuthoritative { return false }
+    if !ok {
+        tx.phase = .Aborted
+        tx.error = "dest-read-refused"
+        return false
+    }
+    tx.dest_servers = servers.clone()
+    tx.dest_read_ok = true
+    if tx.source_read_ok { tx.phase = .SavingDestination }
+    true
+}
+
+pub fn server_move_confirm_dest_save(mut tx: ServerMoveTransaction, ok: bool) -> bool {
+    if tx.phase != .SavingDestination { return false }
+    if !ok {
+        tx.phase = .Aborted
+        tx.error = "dest-save-failed"
+        return false
+    }
+    tx.dest_confirmed = true
+    tx.phase = .RemovingSource
+    true
+}
+
+/// Remove ONLY the moved `server_id` from the freshest source list, preserving any
+/// server added concurrently to source while destination save was in flight.
+pub fn server_move_apply_source_removal(
+    mut tx: ServerMoveTransaction,
+    fresh_source_servers: Vec<protocol.McpServer>,
+    removal_ok: bool,
+) -> Vec<protocol.McpServer> {
+    if tx.phase != .RemovingSource { return fresh_source_servers.clone() }
+    if !removal_ok {
+        tx.phase = .Aborted
+        tx.error = "source-remove-failed"
+        return fresh_source_servers.clone()
+    }
+    let remaining: Vec<protocol.McpServer> = []
+    for item in fresh_source_servers {
+        if item.id != tx.server_id { remaining.push(item.clone()) }
+    }
+    tx.source_servers = remaining.clone()
+    tx.source_removed = true
+    tx.phase = .RefreshingPostMove
+    move remaining
+}
+
+pub fn server_move_finish_refresh(mut tx: ServerMoveTransaction, refresh_ok: bool) -> bool {
+    if tx.phase != .RefreshingPostMove { return false }
+    if !refresh_ok {
+        tx.phase = .Aborted
+        tx.error = "post-move-refresh-failed"
+        return false
+    }
+    tx.phase = .Completed
+    true
+}
+
+/// Hydration-gated persistence & layered optimistic edits with independent undo
+/// closures matching `mcpServersMutation.test.ts#9, #10, #12, #13, #14`.
+@derive(Eq, Show)
+pub struct OptimisticEditLayer {
+    pub ticket: u64
+    pub snapshot: Vec<str>
+    pub undone: bool = false
+}
+
+pub struct ServerOptimisticLedger {
+    pub hydrated: bool = false
+    pub authoritative: Vec<str> = []
+    pub displayed: Vec<str> = []
+    pub layers: Vec<OptimisticEditLayer> = []
+    pub next_ticket: u64 = 1
+    pub pending_loads: u64 = 0
+    pub pending_saves: u64 = 0
+}
+
+pub fn ledger_request_load(mut l: ServerOptimisticLedger) -> bool {
+    if !l.hydrated {
+        l.pending_loads += 1
+        return false
+    }
+    true
+}
+
+pub fn ledger_request_save(mut l: ServerOptimisticLedger) -> bool {
+    if !l.hydrated {
+        l.pending_saves += 1
+        return false
+    }
+    true
+}
+
+pub fn ledger_mark_hydrated(mut l: ServerOptimisticLedger, initial: Vec<str>) -> (u64, u64) {
+    l.hydrated = true
+    l.authoritative = initial.clone()
+    if l.layers.is_empty() { l.displayed = initial.clone() }
+    let loads = l.pending_loads
+    let saves = l.pending_saves
+    l.pending_loads = 0
+    l.pending_saves = 0
+    (loads, saves)
+}
+
+/// Apply an optimistic list immediately and return an independent undo ticket.
+pub fn ledger_apply_optimistic(mut l: ServerOptimisticLedger, next_list: Vec<str>) -> u64 {
+    let ticket = l.next_ticket
+    l.next_ticket += 1
+    l.layers.push(OptimisticEditLayer { ticket, snapshot: next_list.clone() })
+    l.displayed = next_list.clone()
+    ticket
+}
+
+/// Undo a specific optimistic edit: spares any newer un-undone layer, and restores
+/// the authoritative base only once all optimistic edits have been undone.
+pub fn ledger_undo_optimistic(mut l: ServerOptimisticLedger, ticket: u64) -> bool {
+    let .Some(idx) = (l.layers.find_index { e => e.ticket == ticket }) else { return false }
+    if l.layers[idx].undone { return false }
+    l.layers[idx].undone = true
+    let active_snapshot: Option<Vec<str>> = .None
+    for e in l.layers {
+        if !e.undone { active_snapshot = .Some(e.snapshot.clone()) }
+    }
+    match active_snapshot {
+        .Some(snap) => { l.displayed = move snap }
+        .None => {
+            l.displayed = l.authoritative.clone()
+            l.layers.clear()
+        }
+    }
+    true
+}
+
+/// Commit a new authoritative list (spares it from older undo calls).
+pub fn ledger_commit_authoritative(mut l: ServerOptimisticLedger, next_list: Vec<str>) {
+    l.authoritative = next_list.clone()
+    l.displayed = next_list.clone()
+    l.layers.clear()
+}

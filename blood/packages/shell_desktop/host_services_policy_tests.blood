@@ -1,0 +1,57 @@
+namespace shell_desktop
+
+test "AgentVisionService bounds LRU entries, carries frames across short idle, fences stale captures, and gates preview" {
+    let store = AgentVisionStore {}
+    let g1 = vision_begin(mut store, "thr-1", "browser", 1000)
+    assert vision_record_frame(mut store, "thr-1", g1, "frame-1", 1000)
+    assert !vision_record_frame(mut store, "thr-1", g1, "frame-2", 1500)
+    assert !vision_record_frame(mut store, "thr-1", g1, "frame-1", 2500)
+    assert vision_record_frame(mut store, "thr-1", g1, "frame-2", 2500)
+    assert vision_read_image(store, "thr-1", true) == .Some("frame-2")
+    assert vision_read_image(store, "thr-1", false).is_none()
+
+    vision_finish(mut store, "thr-1", 3000)
+    let g2 = vision_begin(mut store, "thr-1", "browser", 3000 + AGENT_VISION_IDLE_EXPIRY_MS - 1)
+    assert vision_read_image(store, "thr-1", true) == .Some("frame-2")
+    assert !vision_record_frame(mut store, "thr-1", g1, "stale", 400000)
+    assert g2 != g1
+
+    vision_stop(mut store, "thr-1")
+    assert vision_read_image(store, "thr-1", true).is_none()
+
+    for i in 0..40 {
+        let _ = vision_begin(mut store, "t-$i", "src", 5000 + i)
+    }
+    assert store.entries.len() == AGENT_VISION_MAX_ENTRIES
+    vision_stop_all(mut store)
+    assert store.entries.is_empty()
+}
+
+test "publishToolInputSchema, chromeNativeHostRegistration, composeHostServices, RemoteBrowserGateway, and StreamableHttpMcpIngress" {
+    assert is_advertised_tool_schema_key("properties") && is_advertised_tool_schema_key("enum")
+    assert !is_advertised_tool_schema_key("$$schema") && !is_advertised_tool_schema_key("oneOf")
+    assert intersect_required_fields([["kind", "url", "id"], ["kind", "id", "text"]]) == ["kind", "id"]
+
+    let q = ChromeNativeHostQueue {}
+    assert chrome_native_host_request(mut q, "chrome") == .Some("chrome")
+    assert chrome_native_host_request(mut q, "brave").is_none()
+    assert chrome_native_host_request(mut q, "arc").is_none()
+    assert chrome_native_host_complete(mut q, "chrome") == .Some("arc")
+    assert chrome_native_host_complete(mut q, "arc").is_none()
+    assert q.applied == ["chrome", "arc"] && !q.in_flight
+
+    let env = host_services_extra_env(HostServicesCapabilities { mcp_ingress_ready: true }, 9123, "sec")
+    assert env.len() == 2 && env[0] == ("PORACODE_MCP_INGRESS_URL", "http://127.0.0.1:9123/mcp")
+
+    let vis = remote_browser_visible_tabs([
+        GatewayTab { id: "1", url: "https://example.com", internal_page: false }
+        GatewayTab { id: "2", url: "poracode://internal", internal_page: true }
+    ])
+    assert vis.len() == 1 && vis[0].id == "1"
+
+    assert validate_mcp_ingress_request(false, "tok", "Bearer tok", 512, "tools/call") == .Allow
+    assert validate_mcp_ingress_request(true, "tok", "Bearer tok", 512, "tools/call") == .ShuttingDown
+    assert validate_mcp_ingress_request(false, "tok", "Bearer bad", 512, "tools/call") == .Unauthorized
+    assert validate_mcp_ingress_request(false, "tok", "Bearer tok", MCP_INGRESS_MAX_BODY_BYTES + 1, "tools/call") == .PayloadTooLarge
+    assert validate_mcp_ingress_request(false, "tok", "Bearer tok", 512, "unknown/method") == .UnsupportedMethod
+}
