@@ -146,30 +146,28 @@ priv fn add_profile_models(mut caps: hostdb.J, configured: hostdb.J) {
     let .Some(items) = configured.as_array() else { return }
     let seen: Set<str> = Set.new()
     let long_context: Vec<str> = []
-    let models = if caps.array_at("models").is_some() { caps.copy_at("models") } else { hostdb.J.array() }
+    let models: Vec<hostdb.J> = []
+    for existing in caps.array_at("models") ?? [] {
+        models.push(existing.clone())
+    }
     for model in items {
         let raw_id = (model.owned_at("id") ?? "").trim()
         if raw_id.is_empty() || !seen.insert(raw_id.clone()) { continue }
         let raw_label = (model.owned_at("label") ?? "").trim()
         let label = if raw_label.is_empty() { raw_id.clone() } else { raw_label }
         let option = hostdb.record([("id", .string(raw_id)), ("label", .string(label))])
-        let replaced = false
-        let next_models = hostdb.J.array()
-        for existing in models.as_array() ?? [] {
-            if !replaced && existing.is_text("id", raw_id) {
-                next_models.push(option.clone())
-                replaced = true
-            } else {
-                next_models.push(existing.clone())
+        let replaced = for i in 0..models.len() {
+            if models[i].is_text("id", raw_id) {
+                models[i] = option.clone()
+                break true
             }
-        }
-        if !replaced { next_models.push(move option) }
-        models = move next_models
+        } else { false }
+        if !replaced { models.push(move option) }
         if claude_context_managed_model_id(raw_id).is_none() && is_external_long_context_model(raw_id) {
             long_context.push(raw_id)
         }
     }
-    caps.set("models", move models)
+    caps.set("models", .Arr(move models))
     if long_context.is_empty() { return }
     let sizes = if caps.object_at("modelContextSizes").is_some() {
         caps.copy_at("modelContextSizes")
@@ -186,25 +184,23 @@ priv fn add_profile_models(mut caps: hostdb.J, configured: hostdb.J) {
 
 priv fn set_profile_model_efforts(mut caps: hostdb.J, per_model: hostdb.J, known: Vec<str>) {
     let workflow = string_list(caps.copy_at("workflowModels"))
-    for model in per_model.keys() {
-        let list = string_list(per_model.copy_at(model))
-        let offers = list.contains(ULTRACODE)
-        let filtered: Vec<str> = []
-        for listed in workflow {
-            if listed != model { filtered.push(listed.clone()) }
-        }
-        if offers { filtered.push(model.clone()) }
-        workflow = move filtered
-    }
-    caps.set("workflowModels", .strings(workflow))
     let current = if caps.object_at("modelEfforts").is_some() {
         caps.copy_at("modelEfforts")
     } else {
         hostdb.J.object()
     }
     for model in per_model.keys() {
-        current.set(model, keep_allowed(per_model.copy_at(model), known))
+        let raw_list = per_model.copy_at(model)
+        let offers = string_list(raw_list).contains(ULTRACODE)
+        let filtered: Vec<str> = []
+        for listed in workflow {
+            if listed != model { filtered.push(listed.clone()) }
+        }
+        if offers { filtered.push(model.clone()) }
+        workflow = move filtered
+        current.set(model, keep_allowed(raw_list, known))
     }
+    caps.set("workflowModels", .strings(workflow))
     caps.set("modelEfforts", move current)
 }
 

@@ -118,27 +118,27 @@
     "upstream.posix.short_executor_reconnect_and_retirement": 1,
     "upstream.posix.v6_retire_orphan_stops_live_pipe_orphan_immediately_and_reconcile_scope_replies": 1
   },
-  "source": "e2502a5db03f5297e8b669b7abf9e2f46ccbdd413405aed4f9964852ee401573",
+  "source": "682986f81abaf5e0000994ba7f8ee01c4f17942f58750eeec3e62c5fcf1fc898",
   "reference": "fc18192443c3763797f24b31fad2f80c2d7136cf8facc01168a64983acc6a3bc",
-  "rust": "152f706f2bc70ee19436a353ece543e00f7b0c6637d39c2d2eced88e96b6ba22",
-  "blood": "13b60e09e94a0b96e485453d378044459aaff162e97d209d25f323483a86310d",
-  "hostd": "b094877e5d09e9d22ba45422e694f9c8a1689f44cae31994b76a498ec9dad392",
+  "rust": "cf547f6dec728b8d5a15eae15c00cf8b7a6507bea2d508a6872bfbe8ab9cc6fd",
+  "blood": "e7f942dad14a6634a29a33cd442c3f0a1e51450cb928c5fe5c74e8acf8c56eb2",
+  "hostd": "6675aa852b3274aacef61d17ce5095bc6467577f91b46c1a56593ecf0010c047",
   "stack": {
     "rust": {
-      "credstore": "0b2066cdb8252876a18fef44114119291e61d2388f18d9305296e3aba2695f27",
-      "usage-scanner": "28b5758255fb2d471600653d6aa69239f2887d060a2620199a6f1a8df5aa70b2",
-      "relay-server": "00265f69f2a97019f34dd4f6e213ece25ef1b46e23da1fa1eb7ffde8b9e63b8c",
-      "git-helper": "f7d22c9bfa253c450ba8cdf0a965ca598023584e36cad2f36bf3e2125ae1644a",
-      "mcp-relay": "c3f37f338d8c44360cb899972b7fdd72ea6b6062fb12e24098cec58c6c779c5c",
-      "execd": "152f706f2bc70ee19436a353ece543e00f7b0c6637d39c2d2eced88e96b6ba22"
+      "credstore": "13d0025b7ce0a252131e312bc1de378f6ccc35daf9d99bcd407cdf17281a38dc",
+      "usage-scanner": "a214856d65f87d1c3166d10e411a9dd77e3b5b06a001d328dccb5deaa00cf187",
+      "relay-server": "956594492f2ccefeec2fefe7149cc4b8296a360dbe9c4bb7b8bd0974dcad7463",
+      "git-helper": "10082d7852a6872fff39dc597ab7eeb363059210900079984f63a13810c85233",
+      "mcp-relay": "6e948dca86ab26785ab238039d976e5953065d68f0cab76e672f71487abd6daa",
+      "execd": "cf547f6dec728b8d5a15eae15c00cf8b7a6507bea2d508a6872bfbe8ab9cc6fd"
     },
     "blood": {
       "credstore": "4c6b129bfc2619bd7e06b88ccd265ba68d94433e9e25a277aeb891cbbfdf261f",
       "usage-scanner": "047258d1b59614bbcbbfd25305ddc21c60cf830fdae61a76201db25cd284b106",
-      "relay-server": "8211f37f71e797ccc788a4fee78cc29fb8d6fe19bedc6b7177d961feea2917d9",
+      "relay-server": "d2fe435e6d7d49bbcc8d51f23c977a825ab01e6110a058b3c5023d22c87c2adf",
       "git-helper": "5c8c04da8e266e3abe876b85bbbc69b93e9d3574e9c7614540d0a7f81e4bc9ac",
       "mcp-relay": "1f0afb12980a0f49543d0569008a27c5234c9f955da1850c76646c33c5f729ab",
-      "execd": "13b60e09e94a0b96e485453d378044459aaff162e97d209d25f323483a86310d"
+      "execd": "e7f942dad14a6634a29a33cd442c3f0a1e51450cb928c5fe5c74e8acf8c56eb2"
     }
   },
   "inventoryHello": {
