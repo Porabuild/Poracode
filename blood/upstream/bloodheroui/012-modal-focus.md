@@ -20,7 +20,6 @@ Expose a panel option that admits initial focus immediately and preserves the ba
 
 <!-- sites -->
 
-- [`packages/ui_app/command_palette.blood`](../../packages/ui_app/command_palette.blood) — the modal's own entrance is off, so the palette times one.
 - [`packages/ui_app/modals.blood`](../../packages/ui_app/modals.blood) — the fading layer rejects field focus on the opening frame.
 
 <!-- /sites -->

@@ -20,9 +20,7 @@ Offer a preference, or define `Reduced`, so that opacity and color fades and exi
 
 <!-- sites -->
 
-- [`packages/app_web/bridge.blood`](../../packages/app_web/bridge.blood) — a live change snaps every channel, as on open.
-- [`packages/app_web/surface.blood`](../../packages/app_web/surface.blood) — snap every channel, because ui.web maps the preference to .Reduced.
-- [`packages/shell_desktop/desktop_policy.blood`](../../packages/shell_desktop/desktop_policy.blood) — use .Instant on both windows, since .Reduced still fades and ghosts exits.
+- [`packages/ui_app/app.blood`](../../packages/ui_app/app.blood) — snap every channel, since .Reduced still fades and ghosts exits.
 
 <!-- /sites -->
 

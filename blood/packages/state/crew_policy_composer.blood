@@ -260,19 +260,10 @@ pub fn crew_policy_menu_meta(crew: protocol.CrewPolicySaved, lead_label: str, he
 }
 
 pub fn crew_policy_effort_label(value: str, catalog: Catalog) -> str {
-    let canonical = protocol.crew_policy_effort_canonical(value)
-    match canonical {
-        "auto" => catalog.text("Auto").to_owned()
-        "none" => catalog.text("None").to_owned()
-        "minimal" => catalog.text("Minimal").to_owned()
-        "low" => catalog.text("Low").to_owned()
-        "medium" => catalog.text("Medium").to_owned()
-        "high" => catalog.text("High").to_owned()
-        "xhigh" => catalog.text("Extra High").to_owned()
-        "max" => catalog.text("Max").to_owned()
-        "ultracode" => "Ultracode"
-        _ => protocol.capitalize(value)
-    }
+    let label = known_effort_label(catalog, value)
+    if !label.is_empty() {return label.to_owned()}
+    if std.text.eq_ignore_ascii_case(value.trim_view(), "ultracode") {return "Ultracode"}
+    protocol.capitalize(value)
 }
 
 fn cp_member_line(label: str, selection: protocol.CrewPolicySelection, catalog: Catalog) -> str {

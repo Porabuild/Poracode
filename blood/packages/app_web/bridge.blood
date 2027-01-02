@@ -366,8 +366,7 @@ pub fn appearance(handle: u64, bits: u32) -> bool {
     if size < 8.0 || size > 20.0 { return false }
     let changed_motion = s.model.reduced_motion != reduced
     if changed_motion {
-        // UPSTREAM(blood/reduced-motion-fades): a live change snaps every channel, as on open.
-        s.surface.win.prefer(if reduced { .Instant } else { .Full })
+        s.surface.win.prefer(ui_app.motion_pref(reduced))
         s.model.set_reduced_motion(reduced)
     }
     let had_wrap = s.model.code_wrap

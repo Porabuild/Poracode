@@ -79,13 +79,26 @@ fn danger_confirmation(s:Model,mut v:ui.View<Msg>,key:str,title:view str,body:vi
 }
 
 // UPSTREAM(bloodheroui/modal-focus): the fading layer rejects field focus on the opening frame.
-fn immediate_modal_input(mut v:ui.View<Msg>,key:str) {
+fn immediate_modal_input(mut v:ui.View<Msg>,key:str,entered:f32=1.0) {
     // A zero-opacity layer cannot accept input on its first frame. Keep the
     // scrim transition, but make the query a live field on the opening frame.
-    if v.decl.find(v.scope_id().child(key)) is .Some(index) {
-        let i=index.to_u64()
-        let style=v.decl.styles[v.decl.style[i].to_u64()]
+    // With the modal's own entrance off, a caller may time one with `entered`:
+    // the React palette settles from 105% while it fades in, so the fade starts
+    // just above zero. The caller's spring already times these values; `.Snap`
+    // keeps the layers' own curves from easing them a second time.
+    let layer=v.scope_id().child(key)
+    patch_style(mut v,layer) {mut style=>
         style.fade_enter=false
-        v.decl.style[i]=v.decl.intern_style(index,style)
+        if entered<1.0 {
+            style.opacity=0.02+0.98*entered
+            style.group_opacity=true
+            style.transition=.Snap
+        }
+    }
+    if entered<1.0 {
+        patch_style(mut v,layer.child("place").child("panel")) {mut style=>
+            style.scale=1.05-0.05*entered
+            style.transition=.Snap
+        }
     }
 }

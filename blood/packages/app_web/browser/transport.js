@@ -1384,6 +1384,8 @@ export async function transport(port, redraw, options) {
   pointer.addEventListener("change", appearance);
   hover.addEventListener("change", appearance);
   reducedMotion.addEventListener("change", appearance);
+  // A preference can change during the startup fetches, before anything listened.
+  appearance();
   document.addEventListener("visibilitychange", visibility);
   window.addEventListener("keydown", keydown, true);
   window.addEventListener("paste", paste);

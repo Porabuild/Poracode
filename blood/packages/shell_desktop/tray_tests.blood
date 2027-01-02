@@ -247,6 +247,7 @@ test "desktop tray delegated shortcut recording never registers or rejects the E
     model.key_store=state.key_catalog_store_loaded("keybindings.json",model.keys.file)
     let host=KeybindingsHost {external:true}
     let hotkeys=QuickKeys {}
+    model.page=.Settings
     model.shortcut_settings_enter()
     let cmds=ui.Cmds.new<ui_app.Msg>()
     let .Some(row)=protocol.key_catalog_find(model.shortcut_settings.all_rows,"quick-composer.toggle") else {

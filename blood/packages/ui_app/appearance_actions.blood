@@ -1,6 +1,7 @@
 namespace ui_app
 
 pub fn Model.appearance_action(mut s:Model, action:AppearanceAction, mut cmds:ui.Cmds<Msg>) {
+    if s.page!=.Settings {return}
     match action {
         .Mode { value }=>{
             if value!="system" && value!="light" && value!="dark" {return}

@@ -158,6 +158,9 @@ test "begin_import polls batch to completion, drains panel and action notices, a
     model.connection.workspace.index_threads()
     si_ui_dispatch(mut model, .OpenThread { thread_id: "thread-imported" })
     assert model.page == .Conversation
+    // The Import page keeps its rows while it fades out.
+    assert model.settings_closing && model.session_import.view().panel.bound
+    model.finish_settings_close()
     assert !model.session_import.view().panel.bound
 }
 

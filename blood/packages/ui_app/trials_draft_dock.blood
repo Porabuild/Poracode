@@ -2,20 +2,10 @@
 /// labels, Crew helper capacity warnings, and Add/Cancel/Remove actions.
 namespace ui_app
 
-priv fn trial_effort_label(s: Model, effort: str) -> view str from { s } {
-    match effort {
-        "low" => s.catalog.text("Low")
-        "medium" => s.catalog.text("Medium")
-        "high" => s.catalog.text("High")
-        "max" => s.catalog.text("Max")
-        _ => ""
-    }
-}
-
 priv fn trial_candidate_primary(s: Model, c: TrialDraftCandidate) -> str {
     if !c.crew_name.is_empty() { return c.crew_name.clone() }
     let base = if !c.model_label.is_empty() { c.model_label.clone() } else { c.model_id.clone() }
-    let effort = trial_effort_label(s, c.effort)
+    let effort = state.known_effort_label(s.catalog, c.effort)
     let out = if !effort.is_empty() { "$base · $effort" } else { base }
     if c.fast {
         let fast = s.catalog.text("Fast")

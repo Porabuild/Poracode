@@ -7,7 +7,44 @@ priv fn reduced_in(handle: u64) -> bool {
     reduced
 }
 
-test "app_web keeps the browser's reduced-motion preference across configure and follows its changes" {
+// A live workspace with release notes to open.
+priv fn show_workspace(handle: u64) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { assert false; return }
+    s.model.connection.phase = .Live
+    s.model.releases.boot("2.4.0", r#"{"version":1,"seen":"2.3.0","acknowledged":"2.3.0","hidden":false}"#)
+    assert s.model.releases.replace(r#"{"releases":[{"version":"2.4.0","date":"2026-10-15","title":"Autumn release",
+        "summary":"Faster navigation.","changes":[{"kind":"added","label":"Changelog","text":"Release history."}]}]}"#)
+    invalidate_frame(mut s)
+    std.hot.box_put<State>(handle, move s)
+}
+
+priv fn release(handle: u64, event: ui_app.ReleaseAction) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { assert false; return }
+    s.model.release_action(event)
+    invalidate_frame(mut s)
+    std.hot.box_put<State>(handle, move s)
+}
+
+// Steps the surface until it is idle. Returns the frames taken and the clock.
+// Only a test may call an export, so each one passes `step_surface` in.
+@inline
+priv fn owed_frames(handle: u64, start: u64, step: u64 -> ()) -> (u64, u64) {
+    let clock = start
+    let frames = 0u64
+    loop {
+        clock += 16000000u64
+        step(clock)
+        frames += 1u64
+        let .Some(s) = std.hot.try_box_take<State>(handle) else { assert false; return (frames, clock) }
+        let more = s.surface.win.wants_frame()
+        std.hot.box_put<State>(handle, move s)
+        if !more { break () }
+        assert frames < 120u64
+    }
+    (frames, clock)
+}
+
+test "app_web snaps or animates with the browser's reduced-motion preference, on open and on change" {
     let size = 14u32 << 8u32
     for initial in [false, true] {
         let handle = open_surface(1280.0, 800.0, initial)
@@ -15,10 +52,67 @@ test "app_web keeps the browser's reduced-motion preference across configure and
         let seed = "0123456789abcdef0123456789abcdef"
         assert configure(handle, 1u32 | 2u32, std.bytes.of_str(seed).view_of())
         assert reduced_in(handle) == initial
-        for reduced in [!initial, initial] {
-            assert appearance(handle, size | (if reduced { 16u32 } else { 0u32 }))
-            assert reduced_in(handle) == reduced
+        show_workspace(handle)
+        let clock = 0u64
+        // The preference at open, then two live changes.
+        for round in 0..3u64 {
+            let reduced = if round == 1u64 { !initial } else { initial }
+            if round > 0u64 {
+                let bits = size | (if reduced { 16u32 } else { 0u32 })
+                assert appearance(handle, bits)
+                assert !appearance(handle, bits)
+                assert reduced_in(handle) == reduced
+            }
+            let (_, settled) = owed_frames(handle, clock) {now =>
+                let header = [0u32; 256]
+                let _ = step_surface(handle, now, 0, 0, 0, 0, mut header)
+            }
+            clock = settled
+            // The dialog's fade is the part `.Reduced` would still animate.
+            for open in [true, false] {
+                release(handle, if open { ui_app.ReleaseAction.Open } else { ui_app.ReleaseAction.Dismiss })
+                let (frames, next) = owed_frames(handle, clock) {now =>
+                    let header = [0u32; 256]
+                    let _ = step_surface(handle, now, 0, 0, 0, 0, mut header)
+                }
+                clock = next
+                if reduced { assert frames <= 2u64 } else { assert frames > 3u64 }
+            }
         }
+        assert close_surface(handle)
+    }
+}
+
+test "app_web releases a section closed by browser Back once its fade is over" {
+    for section in ["profile", "skills", "shortcuts"] {
+        let handle = open_surface(390.0, 844.0, false)
+        let seed = "0123456789abcdef0123456789abcdef"
+        // Flag 2 would mount the chat sidebar, which keeps no browser history.
+        assert configure(handle, 1u32, std.bytes.of_str(seed).view_of())
+        let .Some(s) = std.hot.try_box_take<State>(handle) else { assert false; return }
+        s.model.connection.phase = .Live
+        s.model.open_options(section, true)
+        s.model.mobile_history_after_route()
+        let generation = s.model.history_generation
+        invalidate_frame(mut s)
+        std.hot.box_put<State>(handle, move s)
+        // A loading page may never go idle, so step a fixed number of frames.
+        let header = [0u32; 256]
+        for i in 1u64..5u64 { let _ = step_surface(handle, i * 16000000u64, 0, 0, 0, 0, mut header) }
+
+        // Back goes straight to the model, so no release timer is queued.
+        assert history_pop(handle, generation, false, 0u64, 0u64)
+        for i in 5u64..7u64 { let _ = step_surface(handle, i * 16000000u64, 0, 0, 0, 0, mut header) }
+        let .Some(fading) = std.hot.try_box_take<State>(handle) else { assert false; return }
+        assert fading.model.page != .Settings && fading.model.settings_closing
+        std.hot.box_put<State>(handle, move fading)
+
+        for i in 7u64..40u64 { let _ = step_surface(handle, i * 16000000u64, 0, 0, 0, 0, mut header) }
+        let .Some(done) = std.hot.try_box_take<State>(handle) else { assert false; return }
+        assert !done.model.settings_closing
+        assert !done.model.profile.open && !done.model.skill_page.active
+        assert done.model.shortcut_settings.all_rows.is_empty()
+        std.hot.box_put<State>(handle, move done)
         assert close_surface(handle)
     }
 }

@@ -58,7 +58,7 @@ static int apply_setting(Message *m,const char *group,const char *name) {
     } else if (!strcmp(group,APPEARANCE) && !strcmp(name,MOTION)) {
         if (!read_setting(m,"u",&value)) return 0;
         portal_motion=value==1;
-    } else if (!strcmp(group,GNOME) && !strcmp(name,ANIMATIONS)) {
+    } else if (portal_motion<0 && !strcmp(group,GNOME) && !strcmp(name,ANIMATIONS)) {
         if (!read_setting(m,"b",&flag)) return 0;
         gnome_animations=flag!=0;
     } else return 0;
@@ -99,7 +99,7 @@ static void bus_start(void) {
     bus.match_signal(session,NULL,PORTAL,"SettingChanged",changed,NULL);
     read_portal(APPEARANCE,SCHEME);
     read_portal(APPEARANCE,MOTION);
-    read_portal(GNOME,ANIMATIONS);
+    if (portal_motion<0) read_portal(GNOME,ANIMATIONS);
 }
 void pc_tray_badge(uint32_t count,uint32_t alert) {
     if (!session) return;

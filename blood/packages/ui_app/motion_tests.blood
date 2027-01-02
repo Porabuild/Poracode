@@ -28,7 +28,7 @@ priv fn motion_frames(mut h: poraui.scene.Harness<Model, Msg>) -> u64 {
 }
 
 priv fn motion_ready(mut h: poraui.scene.Harness<Model, Msg>, still: bool) {
-    if still { h.scene.prefer(.Instant); h.model.set_reduced_motion(true) }
+    if still { h.scene.prefer(motion_pref(true)); h.model.set_reduced_motion(true) }
     h.redraw()
     assert h.settle(300)
 }
@@ -151,13 +151,39 @@ test "the Git panel tabs settle at once under reduced motion" {
     }
 }
 
-test "reduced motion reaches news, the image viewer and survives a platform change" {
-    let m = provide { std.sys.Host } { motion_model()? }
-    assert !m.reduced_motion && !m.news_world().reduced_motion
-    m.set_reduced_motion(true)
-    assert m.image_viewer.motion.reduced_motion && m.news_world().reduced_motion
-    m.set_reduced_motion(false)
-    assert !m.image_viewer.motion.reduced_motion && !m.news_world().reduced_motion
+// A thread with one chat image to open.
+priv fn motion_image_model() -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = motion_model()?
+    m.page = .Conversation
+    m.connection.timeline = state.Timeline.new("thread-fixture-001", "seed")
+    m.connection.timeline.append(state.Item {
+        id: "img", kind: "image_view", status: "completed"
+        payload: "{\"images\":[\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=\"]}"
+    })?
+    m.reconcile()
+    let _ = m.connection.take()
+    move m
+}
+
+test "reduced motion reaches the news and an image viewer opened while it is on" {
+    for still in [false, true] {
+        let model = provide { std.sys.Host } { motion_image_model()? }
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+        h.model.set_reduced_motion(still)
+        assert h.model.news_world().reduced_motion == still
+        h.redraw()
+        assert h.click("surface/workspace/body/timeline/transcript/item/#0/images/image-card/#0/open")
+        h.redraw()
+        prepare_frame(mut h.model, mut h.scene)
+        h.redraw()
+        assert h.model.image_viewer.open && h.model.image_viewer.slides.len() == 1
+        assert h.model.image_viewer.motion.reduced_motion == still
+        // A live change reaches the open viewer and the news too.
+        h.model.set_reduced_motion(!still)
+        assert h.model.image_viewer.motion.reduced_motion == !still
+        assert h.model.news_world().reduced_motion == !still
+    }
 }
 
 test "every effort label reads camel-case xHigh as Extra High" {
@@ -166,6 +192,162 @@ test "every effort label reads camel-case xHigh as Extra High" {
         assert effort_name(m, value) == "Extra High"
         assert automation_effort_label(m, value) == "Extra High"
         assert state.exp_effort_label(m.catalog, value) == "Extra High"
+        assert state.crew_policy_effort_label(value, m.catalog) == "Extra High"
+    }
+    assert effort_name(m, "MAX") == "Max" && effort_name(m, "") == "Default" && effort_name(m, "turbo") == "turbo"
+    assert state.crew_policy_effort_label("turbo", m.catalog) == "Turbo"
+}
+
+// Settings open on Shortcuts, filtered to the sidebar command.
+priv const SHORTCUTS_PAGE: str = "surface/settings/detail/page/shortcuts"
+
+priv fn open_shortcuts(mut h: poraui.scene.Harness<Model, Msg>) {
+    h.model.open_options("shortcuts", false)
+    h.redraw()
+    assert h.settle(300)
+    assert !h.model.shortcut_settings.all_rows.is_empty()
+}
+
+priv fn start_recording(mut h: poraui.scene.Harness<Model, Msg>) {
+    let cmds = ui.Cmds.new<Msg>()
+    h.model.shortcut_settings_action(.StartReplace { row_id: "sidebar.toggle", binding_index: 0 }, mut cmds)
+    assert h.model.keys.capturing
+}
+
+priv fn past_release(mut h: poraui.scene.Harness<Model, Msg>) {
+    for _ in 0..20 { let _ = h.frame(16000000) }
+}
+
+test "the fading Settings layer takes no input, focus or semantics from the workspace" {
+    let model = provide { std.sys.Host } { motion_model()? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    motion_ready(mut h, false)
+    open_shortcuts(mut h)
+    let search = "$SHORTCUTS_PAGE/search/search-input/edit"
+    h.input(.Focus(poraui.scene.id(search)))
+    h.input(.Commit { text: "Toggle sidebar" })
+    h.redraw()
+    let change = "$SHORTCUTS_PAGE/body/list/general/group/sidebar.toggle/controls/binding/#0/change/action"
+    let .Some(former) = h.find(change) else { assert false; return }
+
+    ui.dispatch(mut h.scene, mut h.model, .Options(.Close))
+    h.redraw()
+    let _ = h.frame(16000000)
+    let .Some(layer) = h.scene.slab.v.decl.find(poraui.scene.id("surface/settings")) else { assert false; return }
+    let end = h.scene.slab.v.decl.end[layer.to_u64()]
+    let keys = h.scene.slab.v.decl.keys.len()
+
+    // The hits the next pointer event is tested against.
+    assert !h.scene.slab.out.hits.is_empty()
+    for hit in h.scene.slab.out.hits { assert hit.node < layer || hit.node >= end }
+    for path in [search.clone(), change.clone(), "surface/settings/sidebar/back/action"] {
+        assert h.scene.a11y.node(poraui.scene.id(path)).is_none()
+    }
+    assert h.scene.focused() != poraui.scene.id(search)
+
+    // A click where a Shortcuts control was records nothing.
+    let x = former.x + former.w * 0.5
+    let y = former.y + former.h * 0.5
+    h.input(.Move { x, y })
+    h.input(.Down { x, y })
+    h.input(.Up { x, y })
+    h.redraw()
+    assert !h.model.keys.capturing && h.model.shortcut_settings.recording.is_none()
+    assert h.model.take_keybindings_save().is_none()
+
+    let button = "surface/workspace/sidebar/settings-row/settings/action"
+    assert h.find("surface/settings").is_some()
+    assert h.scene.a11y.node(poraui.scene.id(button)).is_some()
+    h.input(.Focus(poraui.scene.id(button)))
+    assert h.scene.focused() == poraui.scene.id(button)
+    assert h.click(button)
+    h.redraw()
+    assert h.model.page == .Settings
+
+    assert h.click("surface/settings/sidebar/back/action")
+    h.redraw()
+    past_release(mut h)
+    // The leaving layer added no key bindings of its own.
+    assert h.find("surface/settings").is_none() && h.scene.slab.v.decl.keys.len() == keys
+}
+
+test "switching hosts releases the Settings section the old host was showing" {
+    for closed in [false, true] {
+        let model = provide { std.sys.Host } { motion_model()? }
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+        motion_ready(mut h, false)
+        open_shortcuts(mut h)
+        start_recording(mut h)
+        if closed {
+            assert h.click("surface/settings/sidebar/back/action")
+            h.redraw()
+            assert h.model.settings_closing
+        }
+
+        h.model.connection.host_id = "host-b"
+        h.model.reconcile()
+        assert h.model.page != .Settings && !h.model.settings_closing && !h.model.keys.capturing
+        assert h.model.shortcut_settings.all_rows.is_empty()
+
+        // A timer the old host queued leaves the new host's section alone.
+        h.model.open_options("shortcuts", false)
+        h.redraw()
+        past_release(mut h)
+        assert h.model.page == .Settings && !h.model.shortcut_settings.all_rows.is_empty()
+    }
+}
+
+test "leaving Settings by another route stops recording and releases the section after the fade" {
+    for route in [Msg.NewThread, Msg.Options(.OpenThread { index: 0 })] {
+        let model = provide { std.sys.Host } { motion_model()? }
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+        motion_ready(mut h, false)
+        open_shortcuts(mut h)
+        start_recording(mut h)
+        ui.dispatch(mut h.scene, mut h.model, route.clone())
+        assert h.model.page != .Settings && !h.model.keys.capturing
+        h.redraw()
+        assert h.model.settings_closing && !h.model.shortcut_settings.all_rows.is_empty()
+        past_release(mut h)
+        assert !h.model.settings_closing && h.model.shortcut_settings.all_rows.is_empty()
+    }
+}
+
+test "reduced motion turned on during the close fade releases the section at once" {
+    let model = provide { std.sys.Host } { motion_model()? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    motion_ready(mut h, false)
+    open_shortcuts(mut h)
+    assert h.click("surface/settings/sidebar/back/action")
+    h.redraw()
+    assert h.model.settings_closing
+    h.model.set_reduced_motion(true)
+    assert !h.model.settings_closing && h.model.shortcut_settings.all_rows.is_empty()
+}
+
+test "a maximized right panel follows the sliding sidebar" {
+    let model = provide { std.sys.Host } { motion_model()? }
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    motion_ready(mut h, false)
+    h.model.git.visible = true
+    h.model.git.maximized = true
+    h.redraw()
+    assert h.settle(300)
+    let sidebar = "surface/workspace/sidebar"
+    let panel = "surface/workspace/git"
+    for expanded in [false, true] {
+        h.model.sidebar = expanded
+        h.redraw()
+        for _ in 0..3 {
+            let _ = h.frame(16000000)
+            let width = motion_width(h, sidebar)
+            assert width > RAIL_WIDTH && width < SIDE_WIDTH
+            assert h.find("surface/workspace/body").is_none()
+            assert std.f32.abs(width + motion_width(h, panel) - 1280.0) < 0.5
+        }
+        let _ = motion_frames(mut h)
+        assert motion_width(h, sidebar) == (if expanded { SIDE_WIDTH } else { RAIL_WIDTH })
+        assert std.f32.abs(motion_width(h, sidebar) + motion_width(h, panel) - 1280.0) < 0.5
     }
 }
 

@@ -14,13 +14,21 @@ pub fn for_platform(surface: Surface, dark: bool, platform: str) -> Model {
         keys:ShortcutMap.defaults(platform),platform:platform.clone(),appearance_ui}
 }
 
+/// The scene preference for the OS or browser setting. React runs no
+/// transitions at all under reduced motion.
+// UPSTREAM(blood/reduced-motion-fades): snap every channel, since .Reduced still fades and ghosts exits.
+pub fn motion_pref(reduced: bool) -> ui.MotionPref {
+    if reduced { .Instant } else { .Full }
+}
+
 /// Shells call this with the OS or browser preference, together with
-/// `scene.prefer(.Instant)`. This covers state that runs its own motion.
+/// `scene.prefer(motion_pref(reduced))`. This covers state that runs its own motion.
 pub fn Model.set_reduced_motion(mut s: Model, reduced: bool) {
     if s.reduced_motion == reduced { return }
     s.reduced_motion = reduced
     s.image_viewer.motion.reduced_motion = reduced
     s.news.dirty = true
+    if reduced { s.finish_settings_close() }
 }
 
 pub fn compact(surface: Surface, width: f32) -> bool { surface == .Browser && width < 768.0 }
@@ -90,6 +98,11 @@ impl ui.App<Msg> for Model {
     fn on(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         let closes = s.settings_closes
         s.respond(msg, mut cmds)
+        // Many actions leave Settings without closing it. The quick window
+        // swaps `page` while it draws, so its messages do not count.
+        if !s.quick_drawing && s.page != .Settings && s.settings_held && !s.settings_closing {
+            s.close_section()
+        }
         if s.settings_closes != closes && s.settings_closing {
             cmds.after(SETTINGS_RELEASE, .SettingsClosed(s.settings_closes))
         }

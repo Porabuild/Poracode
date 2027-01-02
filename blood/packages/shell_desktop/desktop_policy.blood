@@ -116,9 +116,8 @@ priv fn desktop_motion(mut m:ui_app.Model,flags:u32) -> bool {
     true
 }
 
-// UPSTREAM(blood/reduced-motion-fades): use .Instant on both windows, since .Reduced still fades and ghosts exits.
 priv fn desktop_prefer_motion<Msg>(mut window:ui.Scene<Msg>,mut quick:ui.Scene<Msg>,reduced:bool) {
-    let pref:ui.MotionPref=if reduced {.Instant} else {.Full}
+    let pref=ui_app.motion_pref(reduced)
     window.prefer(pref)
     quick.prefer(pref)
 }

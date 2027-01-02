@@ -64,6 +64,7 @@ test "desktop keybindings host suspends around recording, saves atomically and r
         assert !idle.changed && idle.write.is_none()
 
         // Entering shortcuts settings and starting capture suspends global shortcuts.
+        model.page = .Settings
         model.shortcut_settings_enter()
         let cmds = ui.Cmds.new<ui_app.Msg>()
         let .Some(row) = protocol.key_catalog_find(model.shortcut_settings.all_rows, "quick-composer.toggle") else {

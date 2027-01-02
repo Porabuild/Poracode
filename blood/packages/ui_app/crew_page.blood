@@ -144,6 +144,7 @@ pub fn Model.update_crew_page_routing(mut s: Model) {
 }
 
 pub fn Model.crew_page_action(mut s: Model, action: CrewPageAction) {
+    if s.page != .Settings { return }
     let now = crew_page_now(s)
     match action {
         .NewMenuToggle => {

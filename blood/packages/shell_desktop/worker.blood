@@ -374,6 +374,7 @@ priv fn pump(updates:std.sync.Channel<str>,poll_updates:bool,mut sh: ui.Window, 
         ui_app.prepare_frame(mut model,mut scene)
         let frame = scene.step_host(model, mut sh)
         if settle_welcome(mut model,base) {scene.invalidate()}
+        if model.settle_settings_close(scene) {scene.invalidate()}
         if !edit_focus.is_none() && scene.rect_of(edit_focus).is_some() {
             if model.edit_menu_open() {scene.input(mut model,.Focus(edit_focus))}
             edit_focus=ui.Id.none()

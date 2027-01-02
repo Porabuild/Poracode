@@ -206,6 +206,8 @@ pub struct Model {
     pub reduced_motion: bool = false
     /// Settings is closed but its section still feeds the fading page.
     pub settings_closing: bool = false
+    /// A Settings section holds reads or drafts that have not been released.
+    settings_held: bool = false
     pub settings_closes: u64 = 0
     pub hover_capable:bool=false
     pub hovered_answer:ui.Id=ui.Id.none()

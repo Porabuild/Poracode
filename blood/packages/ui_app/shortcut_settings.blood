@@ -394,6 +394,7 @@ priv fn shortcut_remove_once(list: Vec<protocol.Shortcut>, target: protocol.Shor
 }
 
 pub fn Model.shortcut_settings_action(mut s: Model, action: ShortcutSettingsAction, mut cmds: ui.Cmds<Msg>) {
+    if s.page != .Settings { return }
     match action {
         .Search { edit } => {
             edit.focus(mut cmds)

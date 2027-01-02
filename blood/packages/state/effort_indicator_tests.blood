@@ -30,4 +30,6 @@ test "effort bars light the same stroke however the provider spells the level" {
         }
     }
     assert effort_indicator(["NONE","none","high"],"none").lit==0
+    assert effort_indicator(["none","low","high"],"NONE").lit==0
+    assert effort_indicator(["NONE","high"],"high")==EffortIndicator {bars:1,lit:1}
 }

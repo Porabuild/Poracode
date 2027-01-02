@@ -393,7 +393,8 @@ priv fn Model.poll_palette(mut s:Model,mut cmds:ui.Cmds<Msg>) {
 
 priv const PALETTE_ENTER: motion.Token = motion.Token {
     enter: motion.Spring { duration: 0.25, bounce: 0.0 },
-    exit: motion.Spring { duration: 0.15, bounce: 0.0 }
+    // The palette unmounts at once on close, so nothing reads an exit.
+    exit: motion.Spring { duration: 0.0, bounce: 0.0 }
 }
 
 fn search_palette(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,entered:f32) {
@@ -495,30 +496,5 @@ fn search_palette(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,entered:f32) {
     if !compact_view && v.decl.find(v.scope_id().child("navigate").child("place")) is .Some(i) {
         v.decl.pad[i.to_u64()]=ui.Insets {top:top+dy,bottom:std.f32.max(0.0,v.height()-height-top-dy)}
     }
-    immediate_modal_input(mut v,"navigate")
-    if entered<1.0 {palette_entrance(mut v,entered)}
-}
-
-/// The React palette settles from 105% while it fades in. The query must be a
-/// live field on the opening frame, so the fade starts just above zero. The
-/// spring already times these values; `.Snap` keeps the layers' own curves from
-/// easing them a second time.
-priv fn palette_entrance(mut v:ui.View<Msg>,entered:f32) {
-    // UPSTREAM(bloodheroui/modal-focus): the modal's own entrance is off, so the palette times one.
-    let layer=v.scope_id().child("navigate")
-    if v.decl.find(layer) is .Some(index) {
-        let i=index.to_u64()
-        let style=v.decl.styles[v.decl.style[i].to_u64()]
-        style.opacity=0.02+0.98*entered
-        style.group_opacity=true
-        style.transition=.Snap
-        v.decl.style[i]=v.decl.intern_style(index,style)
-    }
-    if v.decl.find(layer.child("place").child("panel")) is .Some(index) {
-        let i=index.to_u64()
-        let style=v.decl.styles[v.decl.style[i].to_u64()]
-        style.scale=1.05-0.05*entered
-        style.transition=.Snap
-        v.decl.style[i]=v.decl.intern_style(index,style)
-    }
+    immediate_modal_input(mut v,"navigate",entered)
 }

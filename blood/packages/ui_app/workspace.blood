@@ -200,6 +200,12 @@ priv fn workspace_content(s: Model, mut v: ui.View<Msg>) {
         if right_terminal {
             panel=std.f32.min(std.f32.max(1.0,v.width()-docked),if panel>0.0 {panel} else {380.0})
         }
+        // A panel that takes everything beside the sidebar follows its slide,
+        // and no panel paints past the window while the sidebar moves.
+        if panel>0.0 {
+            let room=std.f32.max(0.0,v.width()-sidebar)
+            panel=if panel>=v.width()-docked-0.5 {room} else {std.f32.min(panel,room)}
+        }
         let content = v.width() - sidebar - panel
         let mobile = small && !s.terminal_open && (s.page == .Draft || s.page == .Home || s.page == .Start)
         let bg = if small { phone_theme(s).background } else { t.background }

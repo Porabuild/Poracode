@@ -12,6 +12,7 @@ test "shortcut settings rolls back optimistic update when native registration fa
     m.keys = ShortcutMap.compile("win32", [
         protocol.Shortcut { command: "settings.open", key: "Ctrl+," }
     ])
+    m.page=.Settings
     m.shortcut_settings_enter()
     let cmds = ui.Cmds.new<Msg>()
     m.shortcut_settings_action(.StartAdd { row_id: QUICK_COMPOSER_COMMAND_ID }, mut cmds)
