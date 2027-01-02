@@ -1,0 +1,187 @@
+/// Companion Chrome MCP tool specs, alias normalization, native CDP keyboard
+/// dispatch, session lifecycle, and AgentVision cross-thread isolation matching
+/// `chromeTools.ts` and `ChromeMcpIngress.ts`.
+namespace shell_desktop
+
+priv fn advertised_chrome_tool_names() -> Vec<str> {
+    [
+        "api", "status", "enable", "disable", "list_tabs", "open", "navigate",
+        "screenshot", "snapshot", "find", "click", "fill", "type", "press",
+        "scroll", "wait", "perform", "eval"
+    ]
+}
+
+priv fn normalize_chrome_tool_name(raw: str) -> str {
+    let trimmed = raw.trim()
+    let stripped = if trimmed.starts_with("chrome_") {
+        trimmed[7..trimmed.len()].clone()
+    } else {
+        trimmed.clone()
+    }
+    normalize_browser_tool_name(stripped)
+}
+
+priv fn advertised_chrome_tool_specs() -> Vec<McpToolSpec> {
+    let out: Vec<McpToolSpec> = []
+    for name in advertised_chrome_tool_names() {
+        out.push(McpToolSpec {
+            name: name.clone()
+            description: "Poracode Chrome control tool: $name"
+            annotations: browser_tool_annotations(name)
+        })
+    }
+    move out
+}
+
+priv fn chrome_mcp_instructions() -> str {
+    "Use the Chrome MCP tools to control the user's real Chrome browser via the companion extension. Start with `api` or `status`, batch actions with `perform`, and call `disable` when done."
+}
+
+/// Build native CDP key event commands (`Input.dispatchKeyEvent` or `Input.insertText`)
+/// matching `chromeTools.ts`. Returns `.Err("unsupported key: ...")` on unknown keys.
+priv fn chrome_cdp_key_commands(key: str, shift: bool) -> Result<Vec<(str, str)>, str> {
+    let mods = if shift { 8u64 } else { 0u64 }
+    let (dom_key, code, vk, txt): (str, str, u64, str) = match key {
+        "Enter" => ("Enter", "Enter", 13, "\r")
+        "Tab" => ("Tab", "Tab", 9, "")
+        "Escape" | "Esc" => ("Escape", "Escape", 27, "")
+        "Delete" => ("Delete", "Delete", 46, "")
+        "Backspace" => ("Backspace", "Backspace", 8, "")
+        "Space" | " " => (" ", "Space", 32, " ")
+        "ArrowUp" => ("ArrowUp", "ArrowUp", 38, "")
+        "ArrowDown" => ("ArrowDown", "ArrowDown", 40, "")
+        "ArrowLeft" => ("ArrowLeft", "ArrowLeft", 37, "")
+        "ArrowRight" => ("ArrowRight", "ArrowRight", 39, "")
+        _ => {
+            if key.len() == 1 {
+                return .Ok([("Input.insertText", "{\"text\":${std.json.encode(key)}}")])
+            }
+            return .Err("unsupported key: $key")
+        }
+    }
+    let down_type = if txt.is_empty() { "rawKeyDown" } else { "keyDown" }
+    let text_part = if txt.is_empty() { "" } else { ",\"text\":${std.json.encode(txt)}" }
+    let down = "{\"type\":\"$down_type\",\"key\":${std.json.encode(dom_key)},\"code\":${std.json.encode(code)},\"windowsVirtualKeyCode\":$vk,\"modifiers\":$mods$text_part}"
+    let up = "{\"type\":\"keyUp\",\"key\":${std.json.encode(dom_key)},\"code\":${std.json.encode(code)},\"windowsVirtualKeyCode\":$vk,\"modifiers\":$mods}"
+    .Ok([("Input.dispatchKeyEvent", move down), ("Input.dispatchKeyEvent", move up)])
+}
+
+/// Check pre-attach policy blocks so disallowed tools (`cookies`, `storage`,
+/// `eval`, `wait_for_js`) reject BEFORE adopting or attaching any Chrome tab.
+priv fn chrome_pre_attach_policy_error(
+    raw_name: str,
+    args_json: str,
+    allow_eval: bool,
+    allow_data_access: bool,
+) -> Option<str> {
+    let name = normalize_chrome_tool_name(raw_name)
+    if !allow_data_access && (name == "cookies" || name == "storage") {
+        return .Some("Browser data access (cookies/storage) is disabled by Poracode.")
+    }
+    if !allow_eval && (name == "eval" || name == "wait_for_js") {
+        return .Some("JavaScript eval is disabled by Poracode.")
+    }
+    if !allow_eval && name == "wait" {
+        let cur = std.json.Cursor.new(args_json)
+        if (try cur.get_field("js")) is .Ok(.Some(_)) {
+            return .Some("JavaScript eval is disabled by Poracode.")
+        }
+    }
+    .None
+}
+
+/// Chrome MCP session & AgentVision coordinator ensuring:
+/// - `enable` without `tabId` defers tab adoption/creation
+/// - `disable` only hides cursor & detaches if last active session and tab unchanged
+/// - cross-thread AgentVision isolation never leaks another thread's tab
+pub struct ChromeSessionCoordinator {
+    pub active_sessions: Vec<str> = []
+    pub vision_stopped_threads: Vec<str> = []
+    pub vision_targets: Vec<(str, str)> = []
+}
+
+fn ChromeSessionCoordinator.set_session_active(
+    mut s: ChromeSessionCoordinator,
+    thread_id: str,
+    active: bool,
+) -> bool {
+    if active {
+        if !s.active_sessions.contains(thread_id) { s.active_sessions.push(thread_id.clone()) }
+        return false
+    }
+    let next: Vec<str> = []
+    for t in s.active_sessions {
+        if t != thread_id { next.push(t.clone()) }
+    }
+    let was_non_empty = !s.active_sessions.is_empty()
+    s.active_sessions = move next
+    was_non_empty && s.active_sessions.is_empty()
+}
+
+fn ChromeSessionCoordinator.is_any_active(s: ChromeSessionCoordinator) -> bool {
+    !s.active_sessions.is_empty()
+}
+
+fn ChromeSessionCoordinator.should_wrap_vision(raw_name: str) -> bool {
+    let name = normalize_chrome_tool_name(raw_name)
+    name != "api" && name != "status" && name != "list_tabs" && name != "disable"
+}
+
+/// Verify that the currently attached Chrome tab belongs to `thread_id` before
+/// capturing or emitting an AgentVision preview (prevents cross-thread leaks).
+fn ChromeSessionCoordinator.can_capture_vision(
+    conn: ExternalChromeConnection,
+    thread_id: Option<str>,
+    tool_name: str,
+    cursor_hidden: bool,
+) -> bool {
+    if cursor_hidden { return false }
+    if normalize_chrome_tool_name(tool_name) == "screenshot" { return false }
+    conn.is_attached_for(thread_id)
+}
+
+fn ChromeSessionCoordinator.record_vision_target(mut s: ChromeSessionCoordinator, thread_id: str, url: str) {
+    let next: Vec<(str, str)> = []
+    for (tid, u) in s.vision_targets {
+        if tid != thread_id { next.push((tid.clone(), u.clone())) }
+    }
+    next.push((thread_id.clone(), url.clone()))
+    s.vision_targets = move next
+}
+
+/// Safe `disable` flow: marks thread inactive, captures `expected_tab_id`,
+/// checks whether another thread re-activated during cursor hide, and only then
+/// sends `detach(expected_tab_id)`.
+fn ChromeSessionCoordinator.disable_thread(
+    mut s: ChromeSessionCoordinator,
+    mut conn: ExternalChromeConnection,
+    thread_id: str,
+    concurrent_reactivate: bool,
+) -> Option<u64> {
+    s.vision_stopped_threads.push(thread_id.clone())
+    let last_ended = s.set_session_active(thread_id, false)
+    if !last_ended { return .None }
+    let expected = conn.attached_tab_id
+    if concurrent_reactivate {
+        let _ = s.set_session_active("other-thread", true)
+    }
+    if s.is_any_active() { return .None }
+    conn.request_detach(expected)
+}
+
+/// Format Chrome MCP tool result matching `formatChromeToolResult` in `chromeTools.ts`.
+priv fn format_chrome_tool_result(
+    tool_name: str,
+    result_json: str,
+    image_base64: Option<str>,
+    image_mime: str,
+) -> McpToolResult {
+    if image_base64 is .Some(b64) && !b64.is_empty() {
+        let mime = if image_mime.is_empty() { "image/jpeg" } else { image_mime.clone() }
+        return McpToolResult {
+            content: [McpContentItem { kind: "image", data: b64.clone(), mime_type: move mime }]
+            is_error: false
+        }
+    }
+    format_browser_tool_result(normalize_chrome_tool_name(tool_name), result_json, .None, "")
+}

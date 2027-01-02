@@ -1,0 +1,86 @@
+namespace shell_desktop
+
+test "tabScreencast shares one cast, resizes, paces acks, and recovers from detach or restart failure" {
+    let cdp = CdpSessionState {}
+    let _ = cdp.attach(false)
+    let cast = TabScreencast {}
+
+    // First watcher starts cast at 960; pushed frame replays synchronously to second same-size watcher.
+    let (w1, r1) = cast.subscribe(mut cdp, 960, 67, true)
+    assert w1 == .Some(1) && r1.is_none() && cast.running_size == 960
+    let ack1 = cast.on_frame(mut cdp, ScreencastFrame { data: "img1", session_id: 1 }, 1000)
+    assert ack1 == 1000
+    let ack2 = cast.on_frame(mut cdp, ScreencastFrame { data: "img2", session_id: 2 }, 1010)
+    assert ack2 == 1067 // spaced by 67ms minIntervalMs
+
+    let (w2, r2) = cast.subscribe(mut cdp, 960, 0, true)
+    assert w2 == .Some(2) && r2 is .Some(f) && f.data == "img2"
+    // Unlimited watcher (minIntervalMs=0) removes ack pacing.
+    assert cast.ack_interval_ms() == 0
+
+    // Larger watcher (1280) stops and restarts at 1280; leaving shrinks back to 960.
+    let (w3, _) = cast.subscribe(mut cdp, 1280, 0, true)
+    assert w3 == .Some(3) && cast.running_size == 1280
+    cast.unsubscribe(mut cdp, 3, true)
+    assert cast.running_size == 960
+
+    // Failed shrink/join notifies remaining watchers via ended_notifications.
+    let (w4, _) = cast.subscribe(mut cdp, 1440, 0, false)
+    assert w4.is_none() && cast.running_size == 0 && cast.ended_notifications.contains(1) && cast.ended_notifications.contains(2)
+
+    // Inspector.detached resets cast and notifies active watchers.
+    let (w5, _) = cast.subscribe(mut cdp, 960, 0, true)
+    assert w5.is_some()
+    let _ = cdp.detach()
+    cast.on_detached()
+    assert cast.running_size == 0 && cast.watchers.is_empty()
+}
+
+test "cursorOverlay ref-counts screenshot hides with repaint window, and agentVisionFeed adapts safely" {
+    let overlay = CursorOverlayState {}
+    assert cursor_overlay_hide_css().contains(CURSOR_ELEMENT_ID)
+    assert cursor_glide_expr("#btn", GLIDE_MS).contains("document.hidden")
+    assert cursor_screenshot_hide_expr(true).contains(SCREENSHOT_OVERLAY_STYLE_ID)
+    assert overlay.set_session_visible(false).contains(SESSION_OVERLAY_STYLE_ID) && !overlay.session_visible
+    assert overlay.set_session_visible(true).contains("remove()") && overlay.session_visible
+
+    // Nested hide stays hidden until outer completes + 100ms repaint window.
+    assert overlay.begin_hide() == 1
+    assert overlay.begin_hide() == 2
+    assert overlay.is_hidden(1000)
+    assert overlay.end_hide(1000) == 1
+    assert overlay.is_hidden(1050)
+    assert overlay.end_hide(1100) == 0
+    assert overlay.is_hidden(1150) // inside 100ms repaint window
+    assert !overlay.is_hidden(1200) // repaint window elapsed
+
+    // AgentVisionFeed: slow reads use single screenshots without starting screencast.
+    let cdp = CdpSessionState {}
+    let _ = cdp.attach(false)
+    let cast = TabScreencast {}
+    let feed = AgentVisionFeed {}
+    let captures = 0u64
+    let v1 = feed.read(mut cast, mut cdp, false, 1000, true, { vp => captures += 1; assert !vp; .Some("shot-1") })
+    assert v1 == .Some("shot-1") && feed.subscription_id.is_none()
+    let v2 = feed.read(mut cast, mut cdp, false, 1600, true, { vp => captures += 1; assert !vp; .Some("shot-2") })
+    assert v2 == .Some("shot-2") && feed.subscription_id.is_none() && captures == 2
+
+    // Rapid read (<500ms gap) upgrades to shared screencast, serves pushed frames, and skips cursor-hidden frames.
+    let v3 = feed.read(mut cast, mut cdp, false, 1700, true, { _ => captures += 1; .Some("shot-3") })
+    assert v3 == .Some("shot-2") && feed.subscription_id.is_some()
+    let gen = feed.generation
+    feed.on_pushed_frame(gen, "RAWB64", false, 1750)
+    let v4 = feed.read(mut cast, mut cdp, false, 1800, true, { _ => captures += 1; .Some("confirm") })
+    assert v4 == .Some("data:image/jpeg;base64,RAWB64")
+    // Cursor-hidden read returns None; pushed frame while cursor hidden does not overwrite image.
+    feed.on_pushed_frame(gen, "HIDDEN", true, 1820)
+    assert feed.read(mut cast, mut cdp, true, 1830, true, { _ => .Some("no") }).is_none()
+    // After 250ms settle, confirms via capture(viewportOnly=true).
+    let confirmed_vp = false
+    let v5 = feed.read(mut cast, mut cdp, false, 2050, true, { vp => confirmed_vp = vp; .Some("settled") })
+    assert confirmed_vp && v5 == .Some("settled")
+
+    // Idle >3s releases screencast and clears cached image.
+    assert feed.check_idle(mut cast, mut cdp, 6000)
+    assert feed.subscription_id.is_none() && feed.image.is_none()
+}

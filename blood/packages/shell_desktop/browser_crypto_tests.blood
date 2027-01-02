@@ -1,0 +1,39 @@
+namespace shell_desktop
+
+test "browserCrypto seals and opens lc-safe:v1 secrets, computes HMAC-SHA256, and writes private files" {
+    provide { std.sys.Host, transport_native.Network, BrowserCrypto } {
+        let key = [0u8; 32]
+        for i in 0..32 { key[i] = (i + 7).to_u8() }
+
+        let sealed = seal_safe_secret(key, "s3cr3t-value") ?? ""
+        assert is_encrypted_secret(sealed)
+        assert !sealed.contains("s3cr3t-value")
+        assert open_safe_secret(key, sealed) == .Some("s3cr3t-value")
+
+        // Tampered ciphertext or wrong key must fail authentication.
+        let wrong_key = [1u8; 32]
+        assert open_safe_secret(wrong_key, sealed).is_none()
+        let tampered = "${sealed}A"
+        assert open_safe_secret(key, tampered).is_none()
+
+        // Empty plaintext round-trips cleanly.
+        let empty_sealed = seal_safe_secret(key, "") ?? ""
+        assert is_encrypted_secret(empty_sealed)
+        assert open_safe_secret(key, empty_sealed) == .Some("")
+
+        // HMAC-SHA256 with a 48-byte hex key (Chrome bridge token length) & constant-time compare.
+        let token = "0123456789abcdef0123456789abcdef0123456789abcdef"
+        let mac1 = hmac_sha256_hex(token, "poracode-chrome-bridge/client-proof/v1\n47820\nnonce") ?? ""
+        let mac2 = hmac_sha256_hex(token, "poracode-chrome-bridge/client-proof/v1\n47820\nnonce") ?? ""
+        let mac3 = hmac_sha256_hex(token, "poracode-chrome-bridge/client-proof/v1\n47821\nnonce") ?? ""
+        assert mac1.len() == 64
+        assert constant_time_str_equal(mac1, mac2)
+        assert !constant_time_str_equal(mac1, mac3)
+        assert !constant_time_str_equal(mac1, "short")
+
+        // PBKDF2-SHA1 key derivation matches Chromium's macOS/Linux parameters.
+        let derived = [0u8; 16]
+        assert BrowserCrypto.pbkdf2_sha1("peanuts", "saltysalt", 1, mut derived) == 1
+        assert std.enc.hex_str(derived) == "fd621fe5a2b402539dfa147ca9272778"
+    }
+}

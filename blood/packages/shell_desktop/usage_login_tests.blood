@@ -1,0 +1,168 @@
+namespace shell_desktop
+
+test "usageLoginBalance parses strict USD and GCP credits, validates billing URLs, and guards reloadBalance teardown" {
+    // Strict USD cents parsing.
+    assert parse_balance_usd_cents(.Some("$12.34")) == .Some("1234")
+    assert parse_balance_usd_cents(.Some("$0.00")) == .Some("0")
+    assert parse_balance_usd_cents(.Some("$1,234.56")) == .Some("123456")
+    assert parse_balance_usd_cents(.Some("$29.4")).is_none()
+    assert parse_balance_usd_cents(.Some("€29.40")).is_none()
+    assert parse_balance_usd_cents(.Some("$12.34 of $30.00")).is_none()
+    assert parse_balance_usd_cents(.Some("$1,23.00")).is_none()
+    assert parse_balance_usd_cents(.Some("$999999999999999999.00")).is_none()
+    assert parse_balance_usd_cents(.None).is_none()
+
+    // Eligible GCP credits parsing.
+    let suf = "eligible GCP credits"
+    assert parse_balance_gcp_credits_cents(.Some("$12.3 eligible GCP credits"), suf) == .Some("1230")
+    assert parse_balance_gcp_credits_cents(.Some("$0 eligible GCP credits"), suf) == .Some("0")
+    assert parse_balance_gcp_credits_cents(.Some("$1,234.56 eligible GCP credits"), suf) == .Some("123456")
+    assert parse_balance_gcp_credits_cents(.Some("$12.345 eligible GCP credits"), suf).is_none()
+    assert parse_balance_gcp_credits_cents(.Some("$12.34 credits"), suf).is_none()
+    assert parse_balance_gcp_credits_cents(.Some("$12.34 of $20.00 eligible GCP credits"), suf).is_none()
+    assert parse_balance_gcp_credits_cents(.None, suf).is_none()
+
+    // Billing URL & payment iframe origin/account validation.
+    let url_rule = BalanceUrlRule { origin: "https://billing.example.com", path_suffix: "/billing", user_prefix: "/u/", account_param: "billing", account_format: "hex-6-6-6" }
+    assert parse_balance_billing_url("https://billing.example.com/billing?billing=012345-6789AB-CDEF01", url_rule) == .Some("012345-6789AB-CDEF01")
+    assert parse_balance_billing_url("https://billing.example.com/u/2/billing/?billing=012345-6789ab-cdef01", url_rule) == .Some("012345-6789ab-cdef01")
+    assert parse_balance_billing_url("https://billing.example.com.evil.test/billing?billing=012345-6789AB-CDEF01", url_rule).is_none()
+    assert parse_balance_billing_url("http://billing.example.com/billing?billing=012345-6789AB-CDEF01", url_rule).is_none()
+    assert parse_balance_billing_url("https://billing.example.com/billing", url_rule).is_none()
+    assert parse_balance_billing_url("https://billing.example.com/billing?billing=012345-6789AB-CDEF01&billing=012345-6789AB-CDEF02", url_rule).is_none()
+
+    let frame_rule = BalanceFrameRule { frame_name: "payments-widget-containerIframe", origin: "https://payments.example.com", path_prefix: "/payments/", path_suffix: "/embedded_landing_page" }
+    assert matches_balance_payment_frame("payments-widget-containerIframe", "https://payments.example.com/payments/u/0/embedded_landing_page", frame_rule)
+    assert !matches_balance_payment_frame("wrong", "https://payments.example.com/payments/embedded_landing_page", frame_rule)
+
+    // reloadBalance: delayed widget retry resolves on 2nd attempt with 0 listeners & 0 timers left.
+    let rb = ReloadBalanceState {}
+    assert rb.start(false, false, false, "https://billing.example.com/billing?billing=012345-6789AB-CDEF01")
+    assert rb.reload_called == 1 && rb.listeners_active == 5 && rb.timeout_active
+    assert !rb.attempt_read(false, rb.initial_url, rb.initial_url, .None) && rb.retry_active
+    assert rb.attempt_read(false, rb.initial_url, rb.initial_url, .Some("1234"))
+    assert rb.done && rb.result == .Some("1234") && rb.listeners_active == 0 && !rb.timeout_active && !rb.retry_active
+
+    // reloadBalance: all 6 failure paths (abort, destroyed, main redirect, navigate, timeout, main fail) clean up without reading.
+    let r_redir = ReloadBalanceState {}
+    assert r_redir.start(false, false, false, "https://billing.example.com/billing")
+    // Subframe redirect is ignored without preventDefault.
+    r_redir.on_will_redirect(false)
+    assert !r_redir.done && r_redir.prevent_default_calls == 0
+    // Main-frame redirect calls preventDefault once and finishes with None.
+    r_redir.on_will_redirect(true)
+    assert r_redir.done && r_redir.prevent_default_calls == 1 && r_redir.listeners_active == 0 && r_redir.read_calls == 0
+    // Late did-finish-load after abort never calls read.
+    assert !r_redir.attempt_read(false, r_redir.initial_url, r_redir.initial_url, .Some("late")) && r_redir.read_calls == 0
+
+    let r_nav = ReloadBalanceState {}
+    assert r_nav.start(false, false, false, "https://billing.example.com/billing")
+    r_nav.on_will_navigate()
+    assert r_nav.done && r_nav.prevent_default_calls == 1 && r_nav.listeners_active == 0
+
+    let r_fail = ReloadBalanceState {}
+    assert r_fail.start(false, false, false, "https://billing.example.com/billing")
+    r_fail.on_did_fail_load(false)
+    assert !r_fail.done
+    r_fail.on_did_fail_load(true)
+    assert r_fail.done && r_fail.listeners_active == 0
+
+    let r_abort = ReloadBalanceState {}
+    assert r_abort.start(false, false, false, "https://billing.example.com/billing")
+    r_abort.on_abort()
+    assert r_abort.done && r_abort.listeners_active == 0
+
+    let r_dest = ReloadBalanceState {}
+    assert r_dest.start(false, false, false, "https://billing.example.com/billing")
+    r_dest.on_destroyed()
+    assert r_dest.done && r_dest.listeners_active == 0
+
+    let r_to = ReloadBalanceState {}
+    assert r_to.start(false, false, false, "https://billing.example.com/billing")
+    r_to.on_timeout()
+    assert r_to.done && r_to.listeners_active == 0
+}
+
+test "usageLoginManager, CookieMirror, Probes, and VisibleBalance enforce all 5 login flows without provider literals" {
+    provide { std.sys.Host, transport_native.Network, BrowserCrypto } {
+        let key = [0u8; 32]
+        for i in 0..32 { key[i] = (i + 31).to_u8() }
+        let store = UsageSecretStore.new(key)
+
+        // Synthetic data-driven catalog covering all 5 mechanisms (zero provider literals in Blood!).
+        let catalog_json = "[{\"id\":\"acct-cookie\",\"label\":\"Acct Cookie\",\"kind\":\"cookie\",\"loginUrl\":\"https://c.test/\",\"cookieUrl\":\"https://c.test/\",\"authCookieMatcher\":{\"mode\":\"exact_ci\",\"tokens\":[\"sso\",\"sso-rw\"]}},{\"id\":\"acct-hybrid\",\"label\":\"Acct Hybrid\",\"apiKeyFallback\":true,\"kind\":\"cookie\",\"loginUrl\":\"https://h.test/\",\"cookieUrl\":\"https://h.test/\",\"authCookieMatcher\":{\"mode\":\"exact_ci\",\"tokens\":[\"ticket\",\"acct_pk\"]},\"sessionProbe\":{\"kind\":\"cookie_set\",\"requiredAll\":[\"ticket\"],\"requiredAny\":[\"acct_pk\"]}},{\"id\":\"acct-device\",\"label\":\"Acct Device\",\"kind\":\"github-device\",\"host\":\"auth.test\",\"clientId\":\"cid1\",\"scope\":\"read:user\",\"secretKey\":\"token\"},{\"id\":\"acct-key\",\"label\":\"Acct Key\",\"kind\":\"api-key\"},{\"id\":\"acct-bal\",\"label\":\"Acct Bal\",\"kind\":\"balance\",\"loginUrl\":\"https://b.test/billing\",\"secretKey\":\"prepay\"}]"
+        let configs = load_usage_login_catalog(catalog_json) ?? []
+        assert configs.len() == 5 && cookie_login_targets(configs.view_of()).len() == 2
+
+        let mgr = UsageLoginManager { configs: configs.clone() }
+        // API-key flow: accepts api-key and hybrid cookie fallback, rejects empty and non-fallback cookie.
+        assert mgr.submit_api_key(mut store, "acct-key", "  sk-test-123  ").ok
+        assert store.get_secret("acct-key", "apiKey") == .Some("sk-test-123")
+        assert mgr.submit_api_key(mut store, "acct-hybrid", "sk-hybrid").ok
+        assert !mgr.submit_api_key(mut store, "acct-key", "   ").ok
+        assert !mgr.submit_api_key(mut store, "acct-cookie", "sk-nope").ok
+        assert !mgr.preflight_start("acct-key", true).ok
+        assert !mgr.preflight_start("acct-cookie", false).ok
+        assert mgr.preflight_start("acct-cookie", true).ok
+
+        // Cookie-set, server-fn, and status-2xx probes + header normalization.
+        let cs_probe = configs[1].session_probe ?? SessionProbeSpec { kind: "" }
+        assert !evaluate_cookie_set_probe("ticket=1", cs_probe)
+        assert evaluate_cookie_set_probe("ticket=1; acct_pk=2", cs_probe)
+        assert filter_cookie_header("a=1; auth=tok; __Host-auth=tok2", ["auth", "__Host-auth"]) == "auth=tok; __Host-auth=tok2"
+        let sfn = SessionProbeSpec { kind: "http_server_fn", signed_out_markers: ["sign in", "public"], id_prefix: "wrk_" }
+        assert evaluate_server_fn_probe_response(200, "{\"id\":\"wrk_123\"}", sfn)
+        assert !evaluate_server_fn_probe_response(200, "please sign in wrk_123", sfn)
+        let s2xx = SessionProbeSpec { kind: "http_status_2xx", retryable_statuses: [429], retryable_min_status: 500 }
+        assert evaluate_status_2xx_probe_response(200, s2xx) == .Some(true)
+        assert evaluate_status_2xx_probe_response(401, s2xx) == .Some(false)
+        assert evaluate_status_2xx_probe_response(429, s2xx).is_none()
+        assert evaluate_status_2xx_probe_response(503, s2xx).is_none()
+        let hdrs = normalize_http_headers([("Content-Type", " application/json ")])
+        assert hdrs[0].0 == "content-type" && hdrs[0].1 == "application/json"
+
+        // Device poll state transitions: authorization_pending, slow_down (+5s), timeout, access_token.
+        assert evaluate_device_poll_response("{\"error\":\"authorization_pending\"}", 5000, 1000, 90000) == .Continue { next_interval_ms: 5000 }
+        assert evaluate_device_poll_response("{\"error\":\"slow_down\"}", 5000, 2000, 90000) == .Continue { next_interval_ms: 10000 }
+        assert evaluate_device_poll_response("{\"error\":\"authorization_pending\"}", 5000, 95000, 90000) == .TimedOut
+        assert evaluate_device_poll_response("{\"access_token\":\"gho_123\"}", 5000, 3000, 90000) == .Success { access_token: "gho_123" }
+
+        // Consent-gated cookie mirror (all 6 cases).
+        let mirror = UsageLoginCookieMirror { targets: cookie_login_targets(configs.view_of()) }
+        let jar_calls = 0u64
+        // Unsigned-in provider: never queries jar.
+        assert mirror.on_cookie_changed("sso", false) == ["acct-cookie"]
+        assert !mirror.flush_provider(mut store, "acct-cookie", { _ => jar_calls += 1; [CookiePair { name: "sso", value: "v1" }] })
+        assert jar_calls == 0
+        // Sign in provider, then mirror refreshes cookie on matching change; ignores removed=true and non-auth cookies.
+        assert store.set_secret("acct-cookie", "cookie", "sso=v1")
+        assert mirror.on_cookie_changed("_ga", false).is_empty()
+        assert mirror.on_cookie_changed("sso", true).is_empty()
+        assert mirror.flush_provider(mut store, "acct-cookie", { _ => jar_calls += 1; [CookiePair { name: "sso", value: "v2" }] })
+        assert store.get_secret("acct-cookie", "cookie") == .Some("sso=v2")
+        // Unrelated host jar lacking auth cookie does NOT overwrite stored secret.
+        assert !mirror.flush_provider(mut store, "acct-cookie", { _ => [CookiePair { name: "other", value: "x" }] })
+        assert store.get_secret("acct-cookie", "cookie") == .Some("sso=v2")
+        // Stop prevents further mirroring.
+        mirror.stop()
+        assert mirror.on_cookie_changed("sso", false).is_empty()
+
+        // Visible balance observer: accountTag SHA-256, owned focus guard, passive unchanged-DOM guard, concurrent clear.
+        let tag = usage_account_tag("012345-6789AB-CDEF01") ?? ""
+        assert tag.len() == 64 && !tag.contains("012345")
+        let watch = VisibleBalanceWatch {}
+        assert watch.retain_owned("acct-bal", "tab-7", "https://b.test/billing", 1000) == "usage:tab-7"
+        assert VisibleBalanceWatch.should_skip_owned_reload(true, .Some(true))
+        assert !VisibleBalanceWatch.should_skip_owned_reload(true, .Some(false))
+        let saved_bal = SavedBalanceSnapshot { account_tag: tag.clone(), cents: "1234", gcp_cents: "500", captured_at: 1000 }
+        assert !should_commit_visible_balance(.Some(saved_bal.clone()), true, 15, false, true, tag, "1234", "500") // unchanged background
+        assert should_commit_visible_balance(.Some(saved_bal.clone()), true, 15, false, true, tag, "1200", "500") // changed background
+        assert !should_commit_visible_balance(.Some(saved_bal.clone()), false, 15, true, false, tag, "1200", "500") // concurrent clearLogin
+        assert !should_commit_visible_balance(.Some(saved_bal.clone()), true, 0, true, false, tag, "1200", "500") // disabled interval=0
+
+        // clearLogin clears stored secret and invokes cookie clear for cookie providers.
+        let cleared_url = ""
+        assert mgr.clear_login(mut store, "acct-cookie", { url, _ => cleared_url = url.clone(); true }).ok
+        assert !store.has_secret("acct-cookie") && cleared_url == "https://c.test/"
+    }
+}

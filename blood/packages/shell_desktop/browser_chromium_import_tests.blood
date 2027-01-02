@@ -1,0 +1,74 @@
+namespace shell_desktop
+
+test "chromiumImportSources, Crypto, and Service cover roots, PBKDF2/CBC/GCM, cookies, v20 skip, and discovery" {
+    provide { std.sys.Host, transport_native.Network, BrowserCrypto } {
+        let browsers = chromium_import_browsers()
+        assert browsers.len() == 4
+        let chrome = browsers[0]
+        let chromium = browsers[3]
+
+        // Profile roots across win32, darwin, and linux (including flatpak + snap for chromium).
+        assert chromium_profile_roots(chrome, "win32", "/h", .Some("C:/Users/u/AppData/Local"), "/cfg").len() == 1
+        assert chromium_profile_roots(chrome, "win32", "/h", .None, "/cfg").is_empty()
+        assert chromium_profile_roots(chrome, "darwin", "/Users/u", .None, "/cfg")[0] == "/Users/u/Library/Application Support/Google/Chrome"
+        let linux_chrome = chromium_profile_roots(chrome, "linux", "/home/u", .None, "/home/u/.config")
+        assert linux_chrome.len() == 2
+        let linux_chromium = chromium_profile_roots(chromium, "linux", "/home/u", .None, "/home/u/.config")
+        assert linux_chromium.len() == 3 && linux_chromium[2].contains("/snap/chromium/")
+
+        // PBKDF2-SHA1 + AES-128-CBC + Linux empty-password fallback.
+        let mac_key = derive_chromium_cbc_key("my-pass", "darwin") ?? []
+        let lin_key = derive_chromium_cbc_key("peanuts", "linux") ?? []
+        assert mac_key.len() == 16 && lin_key.len() == 16
+        assert std.enc.hex_str(lin_key) == "fd621fe5a2b402539dfa147ca9272778"
+        // Reject malformed CBC payload lengths.
+        assert decrypt_chromium_cbc([1u8, 2u8, 3u8], lin_key).is_none()
+        assert decrypt_chromium_linux_cbc([1u8, 2u8], .None).is_none()
+
+        // AES-256-GCM decrypt round-trip (Chromium iv(12) || ct || tag(16)).
+        let gcm_key = [0u8; 32]
+        for i in 0..32 { gcm_key[i] = (i + 3).to_u8() }
+        let iv = [5u8; 12]
+        let pt = std.bytes.of_str("cookie-secret")
+        let ct = Vec.filled<u8>(pt.len(), 0)
+        let tag = [0u8; 16]
+        assert BrowserCrypto.aes256gcm_seal(gcm_key, iv, pt, mut ct, mut tag) == 1
+        let combined: Vec<u8> = []
+        for b in iv { combined.push(b) }
+        for b in ct { combined.push(b) }
+        for b in tag { combined.push(b) }
+        let opened = decrypt_chromium_gcm(combined.view_of(), gcm_key) ?? []
+        assert (try std.text.from_utf8(opened)) == .Ok("cookie-secret")
+        assert decrypt_chromium_gcm([0u8; 10], gcm_key).is_none()
+
+        // Blob version classification (v10, v11, v20 App-Bound, raw).
+        assert chromium_blob_version(std.bytes.of_str("v10abc")) == "v10"
+        assert chromium_blob_version(std.bytes.of_str("v11abc")) == "v11"
+        assert chromium_blob_version(std.bytes.of_str("v20abc")) == "v20"
+        assert chromium_blob_version(std.bytes.of_str("raw")) == "raw"
+
+        // Cookie host SHA-256 integrity prefix verification (Chromium v24+).
+        let digest_hex = transport_native.sha256(".example.com") catch { _ => { assert false; return } }
+        let digest_bytes = std.enc.hex_decode_vec(digest_hex) catch { _ => { assert false; return } }
+        let pref_val = digest_bytes.clone()
+        for b in std.bytes.of_str("tok123") { pref_val.push(b) }
+        assert strip_chromium_cookie_host_digest(pref_val.view_of(), ".example.com", true) == .Some("tok123")
+        assert strip_chromium_cookie_host_digest(pref_val.view_of(), ".other.com", true).is_none()
+
+        // Cookie builder: skips partitioned cookies, normalizes domain/scheme/samesite/Windows epoch.
+        assert build_chromium_cookie(".example.com", "sid", "v", "/", 0, true, true, 1, "https://top.test").is_none()
+        let ck = build_chromium_cookie(".example.com", "sid", "v", "app", WINDOWS_EPOCH_OFFSET_US + 1700000000000000, true, true, 2, "")
+        assert ck is .Some(c) && c.url == "https://example.com/app" && c.domain == ".example.com" &&
+            c.same_site == "strict" && c.expiration_date == .Some(1700000000)
+
+        // Local State parser detects encrypted_key and app_bound_encrypted_key.
+        let (ek, ab) = parse_chromium_local_state("{\"os_crypt\":{\"encrypted_key\":\"RFBBUEk=\",\"app_bound_encrypted_key\":\"v20\"}}")
+        assert ek == .Some("RFBBUEk=") && ab
+
+        // Keychain / keyring command builders and hostdb-writer stdio request.
+        assert chromium_keychain_args("Chrome Safe Storage").len() == 4
+        assert chromium_secret_tool_args("chrome").len() == 3
+        assert chromium_kwallet_args("Chrome Safe Storage", "Chrome Keys", "kdewallet").len() == 5
+        assert chromium_import_writer_request("/tmp/Login Data", "passwords").contains("\"chromium-import\"")
+    }
+}

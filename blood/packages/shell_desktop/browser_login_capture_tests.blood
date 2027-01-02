@@ -1,0 +1,55 @@
+namespace shell_desktop
+
+test "browserLoginCaptureCoordinator enforces pre-attach cancel, validateSession caching, change reload, tabUrl gate, and revalidate" {
+    let coord = BrowserLoginCaptureCoordinator {}
+    let matcher = CookieMatcher { mode: "exact_ci", tokens: ["sso", "sso-rw"] }
+
+    // Pre-attach cancel safety: cancelling token 1 before attach does NOT clobber replacement token 2.
+    let tok1 = coord.begin_login()
+    let tok2 = coord.begin_login()
+    assert coord.is_cancelled(tok1) && !coord.is_cancelled(tok2)
+    assert !coord.attach_login_tab(tok1, "tab-old")
+    assert coord.attach_login_tab(tok2, "tab-new")
+
+    // Cookie capture + validateSession=false caches invalid header; true prompts; "change" ignores header & reloads.
+    let probe_calls = 0u64
+    let cookies_stale = [CookiePair { name: "sso", value: "old" }]
+    let r1 = coord.poll_cookies(cookies_stale, "https://acct.test/", matcher, false, false, true, { _ => probe_calls += 1; .Some(false) })
+    assert r1 == .KeepPolling && probe_calls == 1
+    // Second poll with same stale header hits invalid_headers cache without re-probing.
+    let r2 = coord.poll_cookies(cookies_stale, "https://acct.test/", matcher, false, false, true, { _ => probe_calls += 1; .Some(false) })
+    assert r2 == .KeepPolling && probe_calls == 1
+
+    // Transient error (None) does NOT poison invalid_headers cache.
+    let cookies_fresh = [CookiePair { name: "sso", value: "live" }]
+    let r_err = coord.poll_cookies(cookies_fresh, "https://acct.test/", matcher, false, false, true, { _ => probe_calls += 1; .None })
+    assert r_err == .KeepPolling && probe_calls == 2
+    let r_ok = coord.poll_cookies(cookies_fresh, "https://acct.test/", matcher, false, false, true, { _ => probe_calls += 1; .Some(true) })
+    assert r_ok == .Prompt { cookie_header: "sso=live", tab_url: "https://acct.test/" } && probe_calls == 3
+
+    // "Change" action adds header to ignored_headers and requests reload.
+    let chg = coord.resolve_cookie_action(.Change, true, "sso=live", "https://acct.test/")
+    assert chg == .ChangeAndReload
+    let r_ign = coord.poll_cookies(cookies_fresh, "https://acct.test/", matcher, false, false, false, { _ => .Some(true) })
+    assert r_ign == .KeepPolling
+
+    // "Use" action accepts when host window exists; cancels without host window.
+    assert coord.resolve_cookie_action(.Use, false, "sso=v2", "https://acct.test/") == .Cancelled
+    assert coord.resolve_cookie_action(.Use, true, "sso=v2", "https://acct.test/") == .Accepted {
+        cookie_header: "sso=v2", tab_url: "https://acct.test/"
+    }
+
+    // Tab-URL gate requires non-empty cookie jar AND valid tab URL.
+    let empty_jar: Vec<CookiePair> = []
+    assert coord.poll_cookies(empty_jar.view_of(), "https://team.test/usage?team_id=t1", matcher, true, true, false, { _ => .Some(true) }) == .KeepPolling
+    let any_cookie = [CookiePair { name: "sid", value: "abc" }]
+    assert coord.poll_cookies(any_cookie, "https://team.test/login", matcher, true, false, false, { _ => .Some(true) }) == .KeepPolling
+    let url_ok = coord.poll_cookies(any_cookie, "https://team.test/usage?team_id=t1", matcher, true, true, false, { _ => .Some(true) })
+    assert url_ok == .Prompt { cookie_header: "sid=abc", tab_url: "https://team.test/usage?team_id=t1" }
+
+    // Values confirmation: normal Use closes tab even with retain_cb; UseAndReload keeps tab iff retain_ok; revalidate rejects drifted values.
+    assert evaluate_values_confirmation(.Use, true, true, true, "sig1", .Some("sig1"), true) == .Accepted { retain_tab: false }
+    assert evaluate_values_confirmation(.UseAndReload, true, true, true, "sig1", .Some("sig1"), true) == .Accepted { retain_tab: true }
+    assert evaluate_values_confirmation(.UseAndReload, true, true, true, "sig1", .Some("sig1"), false) == .Accepted { retain_tab: false }
+    assert evaluate_values_confirmation(.Use, true, true, true, "sig1", .Some("sig2"), true) == .RevalidateMismatchKeepPolling
+}

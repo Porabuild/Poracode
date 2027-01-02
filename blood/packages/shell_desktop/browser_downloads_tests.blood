@@ -1,0 +1,56 @@
+namespace shell_desktop
+
+test "browserDownloadManager enforces opaque IDs, live controls, restart custody, 500-cap eviction, and v2 preservation" {
+    let mgr = BrowserDownloadManager.open("")
+    let d1 = mgr.begin("report.pdf", "https://example.com/report.pdf", "/tmp/secret-user-path/report.pdf", 1024, "application/pdf", 1000)
+    // Renderer projection omits savePath entirely.
+    let wire = std.json.encode(d1)
+    assert !wire.contains("savePath") && !wire.contains("secret-user-path")
+    assert mgr.completed_save_path(d1.id).is_none()
+
+    // Pause, resume, progress, and complete by opaque ID.
+    assert mgr.pause(d1.id)
+    assert !mgr.pause(d1.id)
+    assert mgr.resume(d1.id)
+    assert mgr.update_progress(d1.id, "progressing", 512, 1024, "", true).is_some()
+    let done = mgr.finish(d1.id, "completed", 1024, "/tmp/secret-user-path/report.pdf", 2000)
+    assert done is .Some(info) && info.state == "completed" && !info.can_resume
+    assert mgr.completed_save_path(d1.id) == .Some("/tmp/secret-user-path/report.pdf")
+
+    // Cancel a live download and verify terminal-only remove.
+    let d2 = mgr.begin("big.zip", "https://example.com/big.zip", "/tmp/big.zip", 9999, "application/zip", 2100)
+    assert !mgr.remove(d2.id)
+    assert mgr.cancel(d2.id, 2200)
+    assert mgr.completed_save_path(d2.id).is_none()
+    assert mgr.remove(d2.id)
+
+    // Restart marks stale in-flight downloads interrupted with canResume=false.
+    let d3 = mgr.begin("live.iso", "https://example.com/live.iso", "/tmp/live.iso", 5000, "application/octet-stream", 2300)
+    let saved = mgr.serialize_if_writable() ?? ""
+    let restarted = BrowserDownloadManager.open(saved)
+    let rows = restarted.list()
+    assert rows.len() == 2 && rows[0].id == d3.id && rows[0].state == "interrupted" && !rows[0].can_resume
+    assert rows[1].id == d1.id && rows[1].state == "completed"
+
+    // 500-cap eviction drops oldest non-live records and emits Removed events.
+    let cap_mgr = BrowserDownloadManager.open("")
+    for i in 0..502 {
+        let info = cap_mgr.begin("f-$i.bin", "https://example.com/$i", "/tmp/$i", 10, "application/octet-stream", i + 1)
+        let _ = cap_mgr.finish(info.id, "completed", 10, "/tmp/$i", i + 2)
+    }
+    let evs = cap_mgr.take_events()
+    let removed_count = 0u64
+    for ev in evs {
+        if ev is .Removed { .. } { removed_count += 1 }
+    }
+    assert cap_mgr.list().len() == BROWSER_DOWNLOADS_MAX && removed_count == 2
+
+    // Future v2 envelope and malformed JSON stay read-only and never overwrite persisted bytes.
+    let v2 = BrowserDownloadManager.open("{\"version\":2,\"downloads\":[]}")
+    assert !v2.writable && v2.serialize_if_writable().is_none()
+    let _ = v2.begin("x.txt", "https://example.com/x", "/tmp/x", 1, "text/plain", 1)
+    assert v2.serialize_if_writable().is_none()
+
+    let bad = BrowserDownloadManager.open("{not-valid-json")
+    assert !bad.writable && bad.serialize_if_writable().is_none()
+}

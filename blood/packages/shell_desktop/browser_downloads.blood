@@ -1,0 +1,315 @@
+/// Browser download history and opaque-ID controller matching
+/// `BrowserDownloadManager.ts` (never exposes filesystem savePath to renderers).
+namespace shell_desktop
+
+pub const BROWSER_DOWNLOADS_KEY: str = "browser-downloads-v1"
+pub const BROWSER_DOWNLOADS_VERSION: u64 = 1
+pub const BROWSER_DOWNLOADS_MAX: u64 = 500
+
+@derive(std.Json, Eq)
+pub struct BrowserDownloadRecord {
+    pub id: str
+    pub filename: str
+    pub url: str
+    @std.Json(rename: "savePath") pub save_path: str = ""
+    pub state: str = "progressing"
+    @std.Json(rename: "receivedBytes") pub received_bytes: u64 = 0
+    @std.Json(rename: "totalBytes") pub total_bytes: u64 = 0
+    @std.Json(rename: "startTime") pub start_time: u64 = 0
+    @std.Json(rename: "endTime") pub end_time: u64 = 0
+    @std.Json(rename: "canResume") pub can_resume: bool = false
+    @std.Json(rename: "mimeType") pub mime_type: str = ""
+}
+
+/// Renderer-safe download projection: omits `savePath` by construction.
+@derive(std.Json, Eq)
+pub struct BrowserDownloadInfo {
+    pub id: str
+    pub filename: str
+    pub url: str
+    pub state: str
+    @std.Json(rename: "receivedBytes") pub received_bytes: u64
+    @std.Json(rename: "totalBytes") pub total_bytes: u64
+    @std.Json(rename: "startTime") pub start_time: u64
+    @std.Json(rename: "endTime") pub end_time: u64
+    @std.Json(rename: "canResume") pub can_resume: bool
+    @std.Json(rename: "mimeType") pub mime_type: str
+}
+
+@derive(Eq)
+pub enum BrowserDownloadEvent {
+    Updated { info: BrowserDownloadInfo }
+    Removed { download_id: str }
+}
+
+@derive(std.Json)
+priv struct BrowserDownloadsEnvelope {
+    pub version: u64 = 1
+    pub downloads: Vec<BrowserDownloadRecord> = []
+}
+
+priv fn download_to_info(r: BrowserDownloadRecord) -> BrowserDownloadInfo {
+    BrowserDownloadInfo {
+        id: r.id.clone(), filename: r.filename.clone(), url: r.url.clone()
+        state: r.state.clone(), received_bytes: r.received_bytes, total_bytes: r.total_bytes
+        start_time: r.start_time, end_time: r.end_time, can_resume: r.can_resume
+        mime_type: r.mime_type.clone()
+    }
+}
+
+priv fn is_terminal_download_state(state: str) -> bool {
+    state == "completed" || state == "cancelled" || state == "interrupted"
+}
+
+pub struct BrowserDownloadManager {
+    priv records: Vec<BrowserDownloadRecord> = []
+    priv live_ids: Vec<str> = []
+    priv next_seq: u64 = 1
+    pub writable: bool = true
+    pub dirty: bool = false
+    pub events: Vec<BrowserDownloadEvent> = []
+}
+
+fn BrowserDownloadManager.open(raw: str) -> BrowserDownloadManager {
+    let mgr = BrowserDownloadManager {}
+    if raw.trim().is_empty() { return move mgr }
+    let root = std.json.Cursor.new(raw)
+    if (try root.get_field("version")) is .Ok(.Some(v_field)) {
+        let .Ok(ver) = try v_field.as_u64() else {
+            mgr.writable = false
+            return move mgr
+        }
+        if ver != BROWSER_DOWNLOADS_VERSION {
+            mgr.writable = false
+            return move mgr
+        }
+    }
+    let .Ok(env) = try std.json.decode<BrowserDownloadsEnvelope>(raw) else {
+        mgr.writable = false
+        return move mgr
+    }
+    for row in env.downloads {
+        let fixed = row.clone()
+        // Stale in-flight downloads from a prior app session can never be resumed.
+        if fixed.state == "progressing" || fixed.state == "paused" {
+            fixed.state = "interrupted"
+            fixed.can_resume = false
+        }
+        mgr.records.push(move fixed)
+    }
+    move mgr
+}
+
+fn BrowserDownloadManager.list(m: BrowserDownloadManager) -> Vec<BrowserDownloadInfo> {
+    let out: Vec<BrowserDownloadInfo> = []
+    for row in m.records { out.push(download_to_info(row)) }
+    for i in 1..out.len() {
+        let j = i
+        while j > 0 && out[j].start_time > out[j - 1].start_time {
+            let tmp = out[j].clone()
+            out[j] = out[j - 1].clone()
+            out[j - 1] = move tmp
+            j -= 1
+        }
+    }
+    move out
+}
+
+fn BrowserDownloadManager.take_events(mut m: BrowserDownloadManager) -> Vec<BrowserDownloadEvent> {
+    std.mem.replace(mut m.events, [])
+}
+
+priv fn BrowserDownloadManager.is_live(m: BrowserDownloadManager, id: str) -> bool {
+    m.live_ids.contains(id)
+}
+
+priv fn BrowserDownloadManager.drop_live(mut m: BrowserDownloadManager, id: str) {
+    let next: Vec<str> = []
+    for existing in m.live_ids {
+        if existing != id { next.push(existing.clone()) }
+    }
+    m.live_ids = move next
+}
+
+priv fn BrowserDownloadManager.evict_excess(mut m: BrowserDownloadManager) {
+    while m.records.len() > BROWSER_DOWNLOADS_MAX {
+        let victim: Option<u64> = .None
+        for i in 0..m.records.len() {
+            if m.is_live(m.records[i].id) { continue }
+            if victim is .Some(best) {
+                if m.records[i].start_time < m.records[best].start_time { victim = .Some(i) }
+            } else {
+                victim = .Some(i)
+            }
+        }
+        let .Some(idx) = victim else { break }
+        let removed_id = m.records[idx].id.clone()
+        let next: Vec<BrowserDownloadRecord> = []
+        for i in 0..m.records.len() {
+            if i != idx { next.push(m.records[i].clone()) }
+        }
+        m.records = move next
+        m.events.push(.Removed { download_id: move removed_id })
+    }
+}
+
+fn BrowserDownloadManager.begin(
+    mut m: BrowserDownloadManager,
+    filename: str,
+    url: str,
+    save_path: str,
+    total_bytes: u64,
+    mime_type: str,
+    start_time: u64,
+) -> BrowserDownloadInfo {
+    let id = "dl-${m.next_seq}"
+    m.next_seq += 1
+    let rec = BrowserDownloadRecord {
+        id: id.clone(), filename: filename.clone(), url: url.clone(), save_path: save_path.clone()
+        state: "progressing", received_bytes: 0, total_bytes, start_time, end_time: 0
+        can_resume: false, mime_type: mime_type.clone()
+    }
+    let info = download_to_info(rec)
+    m.records.push(move rec)
+    m.live_ids.push(move id)
+    m.events.push(.Updated { info: info.clone() })
+    m.evict_excess()
+    if m.writable { m.dirty = true }
+    move info
+}
+
+fn BrowserDownloadManager.update_progress(
+    mut m: BrowserDownloadManager,
+    id: str,
+    state: str,
+    received_bytes: u64,
+    total_bytes: u64,
+    save_path: str,
+    can_resume: bool,
+) -> Option<BrowserDownloadInfo> {
+    for rec in mut m.records {
+        if rec.id == id {
+            rec.state = state.clone()
+            rec.received_bytes = received_bytes
+            rec.total_bytes = total_bytes
+            if !save_path.is_empty() { rec.save_path = save_path.clone() }
+            rec.can_resume = can_resume
+            let info = download_to_info(rec)
+            m.events.push(.Updated { info: info.clone() })
+            if m.writable { m.dirty = true }
+            return .Some(move info)
+        }
+    }
+    .None
+}
+
+fn BrowserDownloadManager.finish(
+    mut m: BrowserDownloadManager,
+    id: str,
+    state: str,
+    received_bytes: u64,
+    save_path: str,
+    end_time: u64,
+) -> Option<BrowserDownloadInfo> {
+    m.drop_live(id)
+    for rec in mut m.records {
+        if rec.id == id {
+            rec.state = state.clone()
+            rec.received_bytes = received_bytes
+            if !save_path.is_empty() { rec.save_path = save_path.clone() }
+            rec.end_time = end_time
+            rec.can_resume = false
+            let info = download_to_info(rec)
+            m.events.push(.Updated { info: info.clone() })
+            if m.writable { m.dirty = true }
+            return .Some(move info)
+        }
+    }
+    .None
+}
+
+fn BrowserDownloadManager.pause(mut m: BrowserDownloadManager, id: str) -> bool {
+    if !m.is_live(id) { return false }
+    for rec in mut m.records {
+        if rec.id == id && rec.state == "progressing" {
+            rec.state = "paused"
+            rec.can_resume = true
+            m.events.push(.Updated { info: download_to_info(rec) })
+            if m.writable { m.dirty = true }
+            return true
+        }
+    }
+    false
+}
+
+fn BrowserDownloadManager.resume(mut m: BrowserDownloadManager, id: str) -> bool {
+    if !m.is_live(id) { return false }
+    for rec in mut m.records {
+        if rec.id == id && rec.can_resume &&
+            (rec.state == "paused" || rec.state == "interrupted" || rec.state == "cancelled") {
+            rec.state = "progressing"
+            m.events.push(.Updated { info: download_to_info(rec) })
+            if m.writable { m.dirty = true }
+            return true
+        }
+    }
+    false
+}
+
+fn BrowserDownloadManager.cancel(mut m: BrowserDownloadManager, id: str, now_ms: u64) -> bool {
+    if !m.is_live(id) { return false }
+    let found_bytes = 0u64
+    let found_path = ""
+    let active = false
+    for rec in m.records {
+        if rec.id == id && !is_terminal_download_state(rec.state) {
+            found_bytes = rec.received_bytes
+            found_path = rec.save_path.clone()
+            active = true
+            break
+        }
+    }
+    if !active { return false }
+    let _ = m.finish(id, "cancelled", found_bytes, found_path, now_ms)
+    true
+}
+
+/// Remove a terminal record from download history only (never deletes the file on disk).
+fn BrowserDownloadManager.remove(mut m: BrowserDownloadManager, id: str) -> bool {
+    let next: Vec<BrowserDownloadRecord> = []
+    let removed = false
+    for rec in m.records {
+        if rec.id == id {
+            if !is_terminal_download_state(rec.state) { return false }
+            removed = true
+        } else {
+            next.push(rec.clone())
+        }
+    }
+    if removed {
+        m.records = move next
+        m.events.push(.Removed { download_id: id.clone() })
+        if m.writable { m.dirty = true }
+    }
+    removed
+}
+
+/// Resolve the internal `savePath` ONLY for a completed download owned by main.
+fn BrowserDownloadManager.completed_save_path(m: BrowserDownloadManager, id: str) -> Option<str> {
+    for rec in m.records {
+        if rec.id == id && rec.state == "completed" && !rec.save_path.is_empty() {
+            return .Some(rec.save_path.clone())
+        }
+    }
+    .None
+}
+
+/// Returns encoded JSON only when persistence custody is writable; returns `.None`
+/// for unreadable/future-version stores so unknown bytes are never overwritten.
+fn BrowserDownloadManager.serialize_if_writable(m: BrowserDownloadManager) -> Option<str> {
+    if !m.writable { return .None }
+    .Some(std.json.encode(BrowserDownloadsEnvelope {
+        version: BROWSER_DOWNLOADS_VERSION
+        downloads: m.records.clone()
+    }))
+}

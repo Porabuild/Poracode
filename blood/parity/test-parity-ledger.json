@@ -825,9 +825,17 @@
         "does not let a stalled restore evaluation delay the captured result",
         "adds and removes the persistent session visibility style"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-cdp-and-vision"],
+        "2": ["desktop-browser-cdp-and-vision"],
+        "3": ["desktop-browser-cdp-and-vision"],
+        "4": ["desktop-browser-cdp-and-vision"],
+        "5": ["desktop-browser-cdp-and-vision"],
+        "6": ["desktop-browser-cdp-and-vision"],
+        "7": ["desktop-browser-cdp-and-vision"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/main/browser-host/external/ChromeBridgeServer.shutdown.test.ts",
@@ -839,9 +847,14 @@
         "retries an occupied port and leaves its unrelated listener running",
         "rejects pending extension replies before joining their transport"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-chrome-external-bridge"],
+        "2": ["desktop-chrome-external-bridge"],
+        "3": ["desktop-chrome-external-bridge"],
+        "4": ["desktop-chrome-external-bridge"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/main/browser-host/external/ChromeBridgeServer.sidebar.test.ts",
@@ -863,9 +876,24 @@
         "returns null bootstrap when getChatBootstrap declines (e.g. non-plain-http listener)",
         "keeps the pairing file and native-host entry private and removes the entry on shutdown"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-chrome-external-bridge"],
+        "2": ["desktop-chrome-external-bridge"],
+        "3": ["desktop-chrome-external-bridge"],
+        "4": ["desktop-chrome-external-bridge"],
+        "5": ["desktop-chrome-external-bridge"],
+        "6": ["desktop-chrome-external-bridge"],
+        "7": ["desktop-chrome-external-bridge"],
+        "8": ["desktop-chrome-external-bridge"],
+        "9": ["desktop-chrome-external-bridge"],
+        "10": ["desktop-chrome-external-bridge"],
+        "11": ["desktop-chrome-external-bridge"],
+        "12": ["desktop-chrome-external-bridge"],
+        "13": ["desktop-chrome-external-bridge"],
+        "14": ["desktop-chrome-external-bridge"]
+      },
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/main/browser-host/external/ChromeMcpIngress.test.ts",
@@ -883,9 +911,20 @@
         "binds Chrome calls to the granted identity and revokes the token on close",
         "does not activate or show a tab after the grant closes during attachment"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-chrome-external-bridge"],
+        "2": ["desktop-chrome-external-bridge"],
+        "3": ["desktop-chrome-external-bridge"],
+        "4": ["desktop-chrome-external-bridge"],
+        "5": ["desktop-chrome-external-bridge"],
+        "6": ["desktop-chrome-external-bridge"],
+        "7": ["desktop-chrome-external-bridge"],
+        "8": ["desktop-chrome-external-bridge"],
+        "9": ["desktop-chrome-external-bridge"],
+        "10": ["desktop-chrome-external-bridge"]
+      },
+      "verifiedCases": 10,
+      "status": "verified"
     },
     {
       "source": "src/main/browser-host/external/ExternalChromeConnection.test.ts",
@@ -914,9 +953,31 @@
         "exposes a CdpSession that routes send() through the connection",
         "parses each frame once and forwards only frames the CDP relay does not consume"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-chrome-external-bridge"],
+        "2": ["desktop-chrome-external-bridge"],
+        "3": ["desktop-chrome-external-bridge"],
+        "4": ["desktop-chrome-external-bridge"],
+        "5": ["desktop-chrome-external-bridge"],
+        "6": ["desktop-chrome-external-bridge"],
+        "7": ["desktop-chrome-external-bridge"],
+        "8": ["desktop-chrome-external-bridge"],
+        "9": ["desktop-chrome-external-bridge"],
+        "10": ["desktop-chrome-external-bridge"],
+        "11": ["desktop-chrome-external-bridge"],
+        "12": ["desktop-chrome-external-bridge"],
+        "13": ["desktop-chrome-external-bridge"],
+        "14": ["desktop-chrome-external-bridge"],
+        "15": ["desktop-chrome-external-bridge"],
+        "16": ["desktop-chrome-external-bridge"],
+        "17": ["desktop-chrome-external-bridge"],
+        "18": ["desktop-chrome-external-bridge"],
+        "19": ["desktop-chrome-external-bridge"],
+        "20": ["desktop-chrome-external-bridge"],
+        "21": ["desktop-chrome-external-bridge"]
+      },
+      "verifiedCases": 21,
+      "status": "verified"
     },
     {
       "source": "src/main/browser-host/external/chromeBridgeHandshake.test.ts",
@@ -927,9 +988,13 @@
         "gives an impostor that holds the real bridge's port entry nothing to act on",
         "leaves an older app on the preferred port for the bridge the native host knows"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-chrome-external-bridge"],
+        "2": ["desktop-chrome-external-bridge"],
+        "3": ["desktop-chrome-external-bridge"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/main/browser-host/external/chromeTools.test.ts",
@@ -945,9 +1010,18 @@
         "hides prior thread cursor across threads, does not leak active session on failed enable(tabId), and skips cursor eval when already detached",
         "does not detach if another session activates or attachment switches while disable hides the cursor"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-chrome-external-bridge"],
+        "2": ["desktop-chrome-external-bridge"],
+        "3": ["desktop-chrome-external-bridge"],
+        "4": ["desktop-chrome-external-bridge"],
+        "5": ["desktop-chrome-external-bridge"],
+        "6": ["desktop-chrome-external-bridge"],
+        "7": ["desktop-chrome-external-bridge"],
+        "8": ["desktop-chrome-external-bridge"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/main/browser-host/pageDriver.test.ts",
@@ -957,9 +1031,12 @@
         "replaces the previous unversioned driver and executes in one browser round trip",
         "rejects a detached target even when its id can be reused by a replacement"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-cdp-and-vision"],
+        "2": ["desktop-browser-cdp-and-vision"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/main/browser-host/tabScreencast.test.ts",
@@ -973,9 +1050,16 @@
         "restarts for every watcher when the debugger reattached unnoticed",
         "tells the other watchers when a restart fails"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-cdp-and-vision"],
+        "2": ["desktop-browser-cdp-and-vision"],
+        "3": ["desktop-browser-cdp-and-vision"],
+        "4": ["desktop-browser-cdp-and-vision"],
+        "5": ["desktop-browser-cdp-and-vision"],
+        "6": ["desktop-browser-cdp-and-vision"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/BrowserCredentialStore.test.ts",
@@ -999,9 +1083,26 @@
         "serializes concurrent saves without exposing uncommitted metadata or losing entries",
         "refuses invalid persisted credentials without replacing their bytes"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-credentials-downloads"],
+        "2": ["desktop-browser-credentials-downloads"],
+        "3": ["desktop-browser-credentials-downloads"],
+        "4": ["desktop-browser-credentials-downloads"],
+        "5": ["desktop-browser-credentials-downloads"],
+        "6": ["desktop-browser-credentials-downloads"],
+        "7": ["desktop-browser-credentials-downloads"],
+        "8": ["desktop-browser-credentials-downloads"],
+        "9": ["desktop-browser-credentials-downloads"],
+        "10": ["desktop-browser-credentials-downloads"],
+        "11": ["desktop-browser-credentials-downloads"],
+        "12": ["desktop-browser-credentials-downloads"],
+        "13": ["desktop-browser-credentials-downloads"],
+        "14": ["desktop-browser-credentials-downloads"],
+        "15": ["desktop-browser-credentials-downloads"],
+        "16": ["desktop-browser-credentials-downloads"]
+      },
+      "verifiedCases": 16,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/BrowserDownloadManager.test.ts",
@@ -1017,9 +1118,18 @@
         "never rewrites malformed persisted history",
         "removes terminal history without deleting the file"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-credentials-downloads"],
+        "2": ["desktop-browser-credentials-downloads"],
+        "3": ["desktop-browser-credentials-downloads"],
+        "4": ["desktop-browser-credentials-downloads"],
+        "5": ["desktop-browser-credentials-downloads"],
+        "6": ["desktop-browser-credentials-downloads"],
+        "7": ["desktop-browser-credentials-downloads"],
+        "8": ["desktop-browser-credentials-downloads"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/BrowserLoginCaptureCoordinator.test.ts",
@@ -1039,9 +1149,22 @@
         "keeps a confirmed tab only on accepted handoff (%s)",
         "requires the same account and amounts after confirmation"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-usage-login"],
+        "2": ["desktop-usage-login"],
+        "3": ["desktop-usage-login"],
+        "4": ["desktop-usage-login"],
+        "5": ["desktop-usage-login"],
+        "6": ["desktop-usage-login"],
+        "7": ["desktop-usage-login"],
+        "8": ["desktop-usage-login"],
+        "9": ["desktop-usage-login"],
+        "10": ["desktop-usage-login"],
+        "11": ["desktop-usage-login"],
+        "12": ["desktop-usage-login"]
+      },
+      "verifiedCases": 12,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/BrowserMcpIngress.test.ts",
@@ -1055,9 +1178,16 @@
         "cancels admitted work and rejects partial requests when a grant closes or the ingress stops",
         "does not navigate after %s while a tab is becoming ready"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-mcp-ingress"],
+        "2": ["desktop-browser-mcp-ingress"],
+        "3": ["desktop-browser-mcp-ingress"],
+        "4": ["desktop-browser-mcp-ingress"],
+        "5": ["desktop-browser-mcp-ingress"],
+        "6": ["desktop-browser-mcp-ingress"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/BrowserPanelManager.test.ts",
@@ -1089,9 +1219,34 @@
         "moves ungrouped tabs into the target tab's group",
         "removes a tab from its group when moved beside an ungrouped tab"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-tabs-and-panel"],
+        "2": ["desktop-browser-tabs-and-panel"],
+        "3": ["desktop-browser-tabs-and-panel"],
+        "4": ["desktop-browser-tabs-and-panel"],
+        "5": ["desktop-browser-tabs-and-panel"],
+        "6": ["desktop-browser-tabs-and-panel"],
+        "7": ["desktop-browser-tabs-and-panel"],
+        "8": ["desktop-browser-tabs-and-panel"],
+        "9": ["desktop-browser-tabs-and-panel"],
+        "10": ["desktop-browser-tabs-and-panel"],
+        "11": ["desktop-browser-tabs-and-panel"],
+        "12": ["desktop-browser-tabs-and-panel"],
+        "13": ["desktop-browser-tabs-and-panel"],
+        "14": ["desktop-browser-tabs-and-panel"],
+        "15": ["desktop-browser-tabs-and-panel"],
+        "16": ["desktop-browser-tabs-and-panel"],
+        "17": ["desktop-browser-tabs-and-panel"],
+        "18": ["desktop-browser-tabs-and-panel"],
+        "19": ["desktop-browser-tabs-and-panel"],
+        "20": ["desktop-browser-tabs-and-panel"],
+        "21": ["desktop-browser-tabs-and-panel"],
+        "22": ["desktop-browser-tabs-and-panel"],
+        "23": ["desktop-browser-tabs-and-panel"],
+        "24": ["desktop-browser-tabs-and-panel"]
+      },
+      "verifiedCases": 24,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/BrowserTab.test.ts",
@@ -1114,9 +1269,25 @@
         "does not navigate when the bracket key is pressed without a modifier",
         "does not navigate on shifted bracket chords"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-tabs-and-panel"],
+        "2": ["desktop-browser-tabs-and-panel"],
+        "3": ["desktop-browser-tabs-and-panel"],
+        "4": ["desktop-browser-tabs-and-panel"],
+        "5": ["desktop-browser-tabs-and-panel"],
+        "6": ["desktop-browser-tabs-and-panel"],
+        "7": ["desktop-browser-tabs-and-panel"],
+        "8": ["desktop-browser-tabs-and-panel"],
+        "9": ["desktop-browser-tabs-and-panel"],
+        "10": ["desktop-browser-tabs-and-panel"],
+        "11": ["desktop-browser-tabs-and-panel"],
+        "12": ["desktop-browser-tabs-and-panel"],
+        "13": ["desktop-browser-tabs-and-panel"],
+        "14": ["desktop-browser-tabs-and-panel"],
+        "15": ["desktop-browser-tabs-and-panel"]
+      },
+      "verifiedCases": 15,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/ChromiumImportService.native.test.ts",
@@ -1129,9 +1300,15 @@
         "discovers Ubuntu Snap and Flatpak Chromium profiles",
         "imports Linux %s without treating CBC data as Windows GCM"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-chromium-import"],
+        "2": ["desktop-browser-chromium-import"],
+        "3": ["desktop-browser-chromium-import"],
+        "4": ["desktop-browser-chromium-import"],
+        "5": ["desktop-browser-chromium-import"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/ChromiumImportService.test.ts",
@@ -1150,9 +1327,21 @@
         "rejects path-like source IDs instead of resolving caller-controlled paths",
         "reports database errors cleanly when the native hostdb-writer binary fails"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-chromium-import"],
+        "2": ["desktop-browser-chromium-import"],
+        "3": ["desktop-browser-chromium-import"],
+        "4": ["desktop-browser-chromium-import"],
+        "5": ["desktop-browser-chromium-import"],
+        "6": ["desktop-browser-chromium-import"],
+        "7": ["desktop-browser-chromium-import"],
+        "8": ["desktop-browser-chromium-import"],
+        "9": ["desktop-browser-chromium-import"],
+        "10": ["desktop-browser-chromium-import"],
+        "11": ["desktop-browser-chromium-import"]
+      },
+      "verifiedCases": 11,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/agentVisionFeed.test.ts",
@@ -1166,9 +1355,16 @@
         "resumes the screencast after the debugger detached between reads",
         "never answers a failed capture with a picture from an earlier activity"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-cdp-and-vision"],
+        "2": ["desktop-browser-cdp-and-vision"],
+        "3": ["desktop-browser-cdp-and-vision"],
+        "4": ["desktop-browser-cdp-and-vision"],
+        "5": ["desktop-browser-cdp-and-vision"],
+        "6": ["desktop-browser-cdp-and-vision"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/browserBookmarks.test.ts",
@@ -1181,9 +1377,15 @@
         "persists across instances",
         "toggles and persists bar visibility"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-stores"],
+        "2": ["desktop-browser-stores"],
+        "3": ["desktop-browser-stores"],
+        "4": ["desktop-browser-stores"],
+        "5": ["desktop-browser-stores"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/browserCaptureGeometry.test.ts",
@@ -1194,9 +1396,13 @@
         "composes page zoom with a panned and scaled mobile viewport",
         "keeps fractional edges and crops offscreen parts"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-policy-and-preview"],
+        "2": ["desktop-browser-policy-and-preview"],
+        "3": ["desktop-browser-policy-and-preview"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/browserHistory.test.ts",
@@ -1213,27 +1419,41 @@
         "returns [] on network failure",
         "returns [] for an empty query without fetching"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-stores"],
+        "2": ["desktop-browser-stores"],
+        "3": ["desktop-browser-stores"],
+        "4": ["desktop-browser-stores"],
+        "5": ["desktop-browser-stores"],
+        "6": ["desktop-browser-stores"],
+        "7": ["desktop-browser-stores"],
+        "8": ["desktop-browser-stores"],
+        "9": ["desktop-browser-stores"]
+      },
+      "verifiedCases": 9,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/browserWorkflow.perf.test.ts",
       "domain": "src/main/browser",
       "digest": "68c599a7f8407a8929a35cbcf70fdbd3b59cb0342873ef269f0b7707ae9362c8",
       "cases": ["`${surface}: ${scenario}`"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-mcp-ingress"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/cdp/cdpClient.test.ts",
       "domain": "src/main/browser",
       "digest": "c835aa6ae1427aa85814aa026bd6f7267e9520e4ab0ef92da4d0641dbf8f4333",
       "cases": ["reports a detach that the next command hides by reattaching"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-cdp-and-vision"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/chromiumImportCrypto.test.ts",
@@ -1252,9 +1472,21 @@
         "rejects an empty payload",
         "rejects a payload that is not a whole number of AES blocks"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-chromium-import"],
+        "2": ["desktop-browser-chromium-import"],
+        "3": ["desktop-browser-chromium-import"],
+        "4": ["desktop-browser-chromium-import"],
+        "5": ["desktop-browser-chromium-import"],
+        "6": ["desktop-browser-chromium-import"],
+        "7": ["desktop-browser-chromium-import"],
+        "8": ["desktop-browser-chromium-import"],
+        "9": ["desktop-browser-chromium-import"],
+        "10": ["desktop-browser-chromium-import"],
+        "11": ["desktop-browser-chromium-import"]
+      },
+      "verifiedCases": 11,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/clientPdfPreview.test.ts",
@@ -1265,9 +1497,13 @@
         "cleans up after a failed viewer open",
         "refuses non-PDF bytes before opening anything"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-policy-and-preview"],
+        "2": ["desktop-browser-policy-and-preview"],
+        "3": ["desktop-browser-policy-and-preview"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/localFontPermissions.test.ts",
@@ -1277,9 +1513,12 @@
         "allows only the registered main frame at %s",
         "denies other local files, changed origins, navigation, destroyed renderers and null owners"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-policy-and-preview"],
+        "2": ["desktop-browser-policy-and-preview"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/mcp/toolRegistry.test.ts",
@@ -1307,9 +1546,30 @@
         "passes compact snapshot options through to the page snapshot",
         "passes ranked find options through to accessibility search"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-mcp-ingress"],
+        "2": ["desktop-browser-mcp-ingress"],
+        "3": ["desktop-browser-mcp-ingress"],
+        "4": ["desktop-browser-mcp-ingress"],
+        "5": ["desktop-browser-mcp-ingress"],
+        "6": ["desktop-browser-mcp-ingress"],
+        "7": ["desktop-browser-mcp-ingress"],
+        "8": ["desktop-browser-mcp-ingress"],
+        "9": ["desktop-browser-mcp-ingress"],
+        "10": ["desktop-browser-mcp-ingress"],
+        "11": ["desktop-browser-mcp-ingress"],
+        "12": ["desktop-browser-mcp-ingress"],
+        "13": ["desktop-browser-mcp-ingress"],
+        "14": ["desktop-browser-mcp-ingress"],
+        "15": ["desktop-browser-mcp-ingress"],
+        "16": ["desktop-browser-mcp-ingress"],
+        "17": ["desktop-browser-mcp-ingress"],
+        "18": ["desktop-browser-mcp-ingress"],
+        "19": ["desktop-browser-mcp-ingress"],
+        "20": ["desktop-browser-mcp-ingress"]
+      },
+      "verifiedCases": 20,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/mcp/tools/perform.test.ts",
@@ -1328,9 +1588,21 @@
         "omits observation when requested",
         "publishes one canonical shared command schema and retains previous Chrome names"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-mcp-ingress"],
+        "2": ["desktop-browser-mcp-ingress"],
+        "3": ["desktop-browser-mcp-ingress"],
+        "4": ["desktop-browser-mcp-ingress"],
+        "5": ["desktop-browser-mcp-ingress"],
+        "6": ["desktop-browser-mcp-ingress"],
+        "7": ["desktop-browser-mcp-ingress"],
+        "8": ["desktop-browser-mcp-ingress"],
+        "9": ["desktop-browser-mcp-ingress"],
+        "10": ["desktop-browser-mcp-ingress"],
+        "11": ["desktop-browser-mcp-ingress"]
+      },
+      "verifiedCases": 11,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/permissions.test.ts",
@@ -1361,9 +1633,33 @@
         "denies permissions outside the allow-list",
         "enforces main-app identity and main-frame URL on both checks and requests"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-policy-and-preview"],
+        "2": ["desktop-browser-policy-and-preview"],
+        "3": ["desktop-browser-policy-and-preview"],
+        "4": ["desktop-browser-policy-and-preview"],
+        "5": ["desktop-browser-policy-and-preview"],
+        "6": ["desktop-browser-policy-and-preview"],
+        "7": ["desktop-browser-policy-and-preview"],
+        "8": ["desktop-browser-policy-and-preview"],
+        "9": ["desktop-browser-policy-and-preview"],
+        "10": ["desktop-browser-policy-and-preview"],
+        "11": ["desktop-browser-policy-and-preview"],
+        "12": ["desktop-browser-policy-and-preview"],
+        "13": ["desktop-browser-policy-and-preview"],
+        "14": ["desktop-browser-policy-and-preview"],
+        "15": ["desktop-browser-policy-and-preview"],
+        "16": ["desktop-browser-policy-and-preview"],
+        "17": ["desktop-browser-policy-and-preview"],
+        "18": ["desktop-browser-policy-and-preview"],
+        "19": ["desktop-browser-policy-and-preview"],
+        "20": ["desktop-browser-policy-and-preview"],
+        "21": ["desktop-browser-policy-and-preview"],
+        "22": ["desktop-browser-policy-and-preview"],
+        "23": ["desktop-browser-policy-and-preview"]
+      },
+      "verifiedCases": 23,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/picker/pickerScript.test.ts",
@@ -1375,9 +1671,14 @@
         "cancels the selection and its frame if the page becomes hidden before paint",
         "cancels selection on an already hidden page without waiting for frames"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-cdp-and-vision"],
+        "2": ["desktop-browser-cdp-and-vision"],
+        "3": ["desktop-browser-cdp-and-vision"],
+        "4": ["desktop-browser-cdp-and-vision"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/main/browser/userAgent.test.ts",
@@ -1388,9 +1689,13 @@
         "keeps the app product token before Chrome (Google rejects a bare Chrome UA from an embedded browser)",
         "preserves a channel-suffixed app token such as Poracode Nightly"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-browser-policy-and-preview"],
+        "2": ["desktop-browser-policy-and-preview"],
+        "3": ["desktop-browser-policy-and-preview"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/main/computer-use/ComputerUseActivityTracker.test.ts",
@@ -2623,9 +2928,16 @@
         "keeps the stored snapshot when no auth cookie applies to the provider URL",
         "stops mirroring after the returned stop function runs"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-usage-login"],
+        "2": ["desktop-usage-login"],
+        "3": ["desktop-usage-login"],
+        "4": ["desktop-usage-login"],
+        "5": ["desktop-usage-login"],
+        "6": ["desktop-usage-login"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/main/usageLogin/UsageLoginManager.test.ts",
@@ -2651,9 +2963,28 @@
         "keeps an approved page off-screen for the configured interval and releases it on sign-out",
         "requires a linked matching account, focus and enabled usage, and stops on unlink"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-usage-login"],
+        "2": ["desktop-usage-login"],
+        "3": ["desktop-usage-login"],
+        "4": ["desktop-usage-login"],
+        "5": ["desktop-usage-login"],
+        "6": ["desktop-usage-login"],
+        "7": ["desktop-usage-login"],
+        "8": ["desktop-usage-login"],
+        "9": ["desktop-usage-login"],
+        "10": ["desktop-usage-login"],
+        "11": ["desktop-usage-login"],
+        "12": ["desktop-usage-login"],
+        "13": ["desktop-usage-login"],
+        "14": ["desktop-usage-login"],
+        "15": ["desktop-usage-login"],
+        "16": ["desktop-usage-login"],
+        "17": ["desktop-usage-login"],
+        "18": ["desktop-usage-login"]
+      },
+      "verifiedCases": 18,
+      "status": "verified"
     },
     {
       "source": "src/main/usageLogin/aiStudioBalance.test.ts",
@@ -2664,9 +2995,13 @@
         "parses only eligible GCP credit amounts",
         "rejects other origins, missing accounts, and destroyed pages"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-usage-login"],
+        "2": ["desktop-usage-login"],
+        "3": ["desktop-usage-login"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/main/usageLogin/reloadBalance.test.ts",
@@ -2676,9 +3011,12 @@
         "waits for a new document and its delayed payment widget",
         "stops on %s without reading the old document"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-usage-login"],
+        "2": ["desktop-usage-login"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/main/userDataPath.test.ts",

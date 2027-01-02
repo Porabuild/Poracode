@@ -1,0 +1,283 @@
+/// Localhost companion Chrome extension bridge server, mutual HMAC-SHA256
+/// handshake, sidebar bootstrap rate-limited queue, private pairing/native-host
+/// entry publishing, and Chrome native-messaging LE-u32 framing matching
+/// `ChromeBridgeServer.ts` and `chromeNativeHost.fixture.ts`.
+namespace shell_desktop
+
+pub const CHROME_SIDEBAR_PROTOCOL_VERSION: u64 = 2
+pub const CHROME_BRIDGE_REPLACED_CLOSE_CODE: u64 = 4001
+pub const CHROME_BRIDGE_DISPLACEMENT_REJECT_CODE: u64 = 1008
+pub const CHROME_BRIDGE_MAX_PAYLOAD: u64 = 8388608
+pub const CHROME_MAX_QUEUED_BOOTSTRAPS: u64 = 4
+pub const CHROME_SIDEBAR_MINT_LIMIT_PER_MIN: u64 = 12
+pub const CHROME_SIDEBAR_MINT_WINDOW_MS: u64 = 60000
+pub const CHROME_NATIVE_HOST_MAX_MSG: u64 = 65536
+
+priv fn chrome_bridge_discovery_ports() -> Vec<u64> {
+    let ports: Vec<u64> = []
+    for p in 47820..47833 { ports.push(p) }
+    for p in 32120..32133 { ports.push(p) }
+    move ports
+}
+
+priv fn is_valid_chrome_extension_id(id: str) -> bool {
+    if id.len() != 32 { return false }
+    for i in 0..32 {
+        let b = id.byte(i)
+        if b < 97 || b > 112 { return false } // 'a'..'p'
+    }
+    true
+}
+
+priv fn resolve_pinned_extension_ids(env_override: Option<str>) -> Vec<str> {
+    let ids: Vec<str> = [
+        "idhpcefbiobbcccipohielcldnhobcgm"
+        "nebjdbpljbmgchnecchddbiondbcdbbd"
+    ]
+    if env_override is .Some(raw) {
+        for part in raw.split(",") {
+            let trimmed = part.trim()
+            if is_valid_chrome_extension_id(trimmed) && !ids.contains(trimmed) {
+                ids.push(trimmed.clone())
+            }
+        }
+    }
+    move ids
+}
+
+priv fn is_pinned_extension_origin(origin: str, pinned_ids: [str]) -> bool {
+    let trimmed = origin.trim()
+    if !trimmed.starts_with("chrome-extension://") { return false }
+    let rest = trimmed[19..trimmed.len()].clone()
+    slice_has_str(pinned_ids, rest)
+}
+
+priv fn is_valid_hex_nonce_64(nonce: str) -> bool {
+    if nonce.len() != 64 { return false }
+    for i in 0..64 {
+        let b = nonce.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn chrome_client_proof(token: str, port: u64, nonce: str) -> Option<str> needs { BrowserCrypto } {
+    hmac_sha256_hex(token, "poracode-chrome-bridge/client-proof/v1\n$port\n$nonce")
+}
+
+priv fn chrome_server_proof(
+    token: str,
+    port: u64,
+    nonce: str,
+    sidebar_version: Option<u64>,
+) -> Option<str> needs { BrowserCrypto } {
+    let ver = if sidebar_version is .Some(v) { "$v" } else { "null" }
+    hmac_sha256_hex(token, "poracode-chrome-bridge/server-proof/v1\n$port\n$nonce\n$ver\ntrue")
+}
+
+@derive(Eq)
+pub struct ChromeHelloAck {
+    pub accepted: bool
+    pub close_code: u64 = 0
+    pub close_reason: str = ""
+    pub authenticated: bool = false
+    pub sidebar_bootstrap_version: Option<u64> = .None
+    pub server_proof: Option<str> = .None
+    pub replaced_previous: bool = false
+}
+
+fn ChromeHelloAck.to_json(ack: ChromeHelloAck) -> str {
+    let ver = if ack.sidebar_bootstrap_version is .Some(v) { "$v" } else { "null" }
+    let auth = if ack.authenticated { "true" } else { "false" }
+    let proof = if ack.server_proof is .Some(p) { ",\"serverProof\":${std.json.encode(p)}" } else { "" }
+    "{\"type\":\"helloAck\",\"sidebarBootstrapVersion\":$ver,\"authenticated\":$auth$proof}"
+}
+
+pub struct ChromeBridgeServerState {
+    pub port: u64 = 0
+    pub token: str = ""
+    pub pairing_file_path: str = ""
+    pub native_host_dir: Option<str> = .None
+    pub native_entry_path: Option<str> = .None
+    pub pinned_ids: Vec<str> = []
+    pub sidebar_enabled: bool = false
+    pub has_connection: bool = false
+    pub connection_authenticated: bool = false
+    pub connection_pinned: bool = false
+    pub connection_sidebar_version: Option<u64> = .None
+    pub in_flight_bootstraps: u64 = 0
+    pub queued_bootstraps: u64 = 0
+    pub mint_timestamps: Vec<u64> = []
+    pub stopping: bool = false
+    pub started: bool = false
+}
+
+fn ChromeBridgeServerState.new(
+    port: u64,
+    pairing_file_path: str,
+    native_host_dir: Option<str>,
+    sidebar_enabled: bool,
+    env_ids: Option<str>,
+) -> Option<ChromeBridgeServerState> needs { transport_native.Network } {
+    // 24 random bytes -> 48-char lowercase hex bridge token.
+    let raw = [0u8; 24]
+    if (try transport_native.random(mut raw)).is_err() { return .None }
+    .Some(ChromeBridgeServerState {
+        port, token: std.enc.hex_str(raw)
+        pairing_file_path: pairing_file_path.clone()
+        native_host_dir: native_host_dir.clone()
+        pinned_ids: resolve_pinned_extension_ids(env_ids)
+        sidebar_enabled, started: true
+    })
+}
+
+/// WebSocket upgrade admission (`verifyClient`): allow only valid `?token=` or
+/// exact pinned `chrome-extension://<id>` origin.
+fn ChromeBridgeServerState.verify_upgrade(
+    s: ChromeBridgeServerState,
+    origin: str,
+    query_token: Option<str>,
+) -> (bool, bool, bool) needs { BrowserCrypto } {
+    if s.stopping { return (false, false, false) }
+    let manual = if query_token is .Some(qt) { constant_time_str_equal(qt, s.token) } else { false }
+    let pinned = is_pinned_extension_origin(origin, s.pinned_ids.view_of())
+    (manual || pinned, manual, pinned)
+}
+
+/// Process a client `hello` frame, verifying mutual HMAC proofs and displacement rules.
+fn ChromeBridgeServerState.handle_hello(
+    mut s: ChromeBridgeServerState,
+    hello_json: str,
+    manual_token: bool,
+    pinned: bool,
+) -> ChromeHelloAck needs { BrowserCrypto } {
+    if s.stopping {
+        return ChromeHelloAck { accepted: false, close_code: 1001, close_reason: "Bridge stopping" }
+    }
+    let cur = std.json.Cursor.new(hello_json)
+    let nonce = match try cur.str_or("nonce", "") { .Ok(v) => move v, _ => "" }
+    let client_proof = match try cur.str_or("clientProof", "") { .Ok(v) => move v, _ => "" }
+    let requested_ver: Option<u64> = match try cur.get_field("sidebarBootstrapVersion") {
+        .Ok(.Some(f)) => try f.as_u64()
+        _ => .None
+    }
+    // Pre-upgrade raw `bridgeToken` is intentionally ignored.
+    let proven = if is_valid_hex_nonce_64(nonce) && client_proof.len() == 64 {
+        if chrome_client_proof(s.token, s.port, nonce) is .Some(expected) {
+            constant_time_str_equal(client_proof, expected)
+        } else { false }
+    } else { false }
+
+    let authenticated = manual_token || proven
+    // An unauthenticated extension can NEVER displace an authenticated connection.
+    if s.has_connection && s.connection_authenticated && !authenticated {
+        return ChromeHelloAck {
+            accepted: false
+            close_code: CHROME_BRIDGE_DISPLACEMENT_REJECT_CODE
+            close_reason: "An authenticated extension is connected."
+        }
+    }
+    let sidebar_ver: Option<u64> = if s.sidebar_enabled && pinned && authenticated &&
+        requested_ver == .Some(CHROME_SIDEBAR_PROTOCOL_VERSION) {
+        .Some(CHROME_SIDEBAR_PROTOCOL_VERSION)
+    } else {
+        .None
+    }
+    let server_proof: Option<str> = if proven { chrome_server_proof(s.token, s.port, nonce, sidebar_ver) } else { .None }
+    let replaced = s.has_connection
+    s.has_connection = true
+    s.connection_authenticated = authenticated
+    s.connection_pinned = pinned
+    s.connection_sidebar_version = sidebar_ver
+    ChromeHelloAck {
+        accepted: true, authenticated, sidebar_bootstrap_version: sidebar_ver
+        server_proof: move server_proof, replaced_previous: replaced
+    }
+}
+
+/// Evaluate sidebar bootstrap admission (auth + pinned + v2 + FIFO queue cap + 12/min rate limit).
+fn ChromeBridgeServerState.admit_sidebar_bootstrap(
+    mut s: ChromeBridgeServerState,
+    version: u64,
+    request_id: str,
+    now_ms: u64,
+) -> bool {
+    if s.stopping || !s.has_connection || !s.connection_authenticated || !s.connection_pinned { return false }
+    if s.connection_sidebar_version != .Some(CHROME_SIDEBAR_PROTOCOL_VERSION) { return false }
+    if version != CHROME_SIDEBAR_PROTOCOL_VERSION || request_id.is_empty() || request_id.len() > 64 { return false }
+    // Total concurrent (1 in-flight + 4 queued = 5); 6th is immediately rejected.
+    if s.in_flight_bootstraps + s.queued_bootstraps >= 1 + CHROME_MAX_QUEUED_BOOTSTRAPS { return false }
+    let fresh: Vec<u64> = []
+    for ts in s.mint_timestamps {
+        if now_ms < ts + CHROME_SIDEBAR_MINT_WINDOW_MS { fresh.push(ts) }
+    }
+    s.mint_timestamps = move fresh
+    if s.mint_timestamps.len() >= CHROME_SIDEBAR_MINT_LIMIT_PER_MIN { return false }
+    s.mint_timestamps.push(now_ms)
+    if s.in_flight_bootstraps == 0 { s.in_flight_bootstraps = 1 }
+    else { s.queued_bootstraps += 1 }
+    true
+}
+
+fn ChromeBridgeServerState.finish_sidebar_bootstrap(mut s: ChromeBridgeServerState) {
+    if s.queued_bootstraps > 0 { s.queued_bootstraps -= 1 }
+    else if s.in_flight_bootstraps > 0 { s.in_flight_bootstraps -= 1 }
+}
+
+/// Compute `<nativeHostDir>/bridges/<sha256(pairingPath)[0..24]>.json` and publish
+/// both the `0600` pairing file and native-host bridge entry.
+fn ChromeBridgeServerState.publish_files(mut s: ChromeBridgeServerState, pid: u64) -> bool
+    needs { BrowserCrypto, transport_native.Network } {
+    if s.stopping { return false }
+    let pairing_json = "{\"port\":${s.port},\"token\":${std.json.encode(s.token)}}"
+    if !write_private_text(s.pairing_file_path, pairing_json) { return false }
+    if s.native_host_dir is .Some(dir) && !dir.is_empty() {
+        let .Ok(hash) = try transport_native.sha256(s.pairing_file_path) else { return false }
+        let slug = hash[0..24].clone()
+        let entry_path = local_path(local_path(dir, "bridges"), "$slug.json")
+        let entry_json = "{\"version\":1,\"port\":${s.port},\"token\":${std.json.encode(s.token)},\"pid\":$pid}"
+        if !write_private_text(entry_path, entry_json) { return false }
+        s.native_entry_path = .Some(move entry_path)
+    }
+    true
+}
+
+/// Dispose bridge: removes native-host entry ONLY if its token still matches this launch.
+fn ChromeBridgeServerState.dispose(mut s: ChromeBridgeServerState) needs { std.sys.Fs } {
+    if s.stopping { return }
+    s.stopping = true
+    s.has_connection = false
+    s.connection_authenticated = false
+    s.connection_sidebar_version = .None
+    if s.native_entry_path is .Some(entry_path) {
+        let content = local_value(entry_path, 4096)
+        let cur = std.json.Cursor.new(content)
+        if (try cur.str_or("token", "")) == .Ok(s.token.clone()) {
+            let _ = try std.sys.Fs.remove(entry_path)
+        }
+    }
+}
+
+/// Encode a Chrome Native Messaging message (`uint32_le length || utf8_json`, max 64 KiB).
+priv fn encode_native_host_message(json_text: str) -> Option<Vec<u8>> {
+    let payload = std.bytes.of_str(json_text)
+    if payload.len() > CHROME_NATIVE_HOST_MAX_MSG { return .None }
+    let n = payload.len()
+    let out: Vec<u8> = [
+        (n & 255).to_u8()
+        ((n >> 8) & 255).to_u8()
+        ((n >> 16) & 255).to_u8()
+        ((n >> 24) & 255).to_u8()
+    ]
+    for b in payload { out.push(b) }
+    .Some(move out)
+}
+
+/// Decode a Chrome Native Messaging frame (`uint32_le length || utf8_json`).
+priv fn decode_native_host_message(frame: [u8]) -> Option<str> {
+    if frame.len() < 4 { return .None }
+    let len = frame[0].to_u64() | (frame[1].to_u64() << 8) | (frame[2].to_u64() << 16) | (frame[3].to_u64() << 24)
+    if len > CHROME_NATIVE_HOST_MAX_MSG || frame.len() < 4 + len { return .None }
+    try std.text.from_utf8_slice(frame[4..4 + len])
+}

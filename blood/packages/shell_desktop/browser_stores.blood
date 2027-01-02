@@ -1,0 +1,280 @@
+/// Desktop browser bookmarks and history stores with DuckDuckGo autocomplete
+/// suggestion parsing, matching `browserBookmarks.ts` and `browserHistory.ts`.
+namespace shell_desktop
+
+pub const BROWSER_BOOKMARKS_KEY: str = "browser-bookmarks-v1"
+pub const BROWSER_BOOKMARK_BAR_KEY: str = "browser-bookmark-bar-visible-v1"
+pub const BROWSER_HISTORY_KEY: str = "browser-history-v1"
+pub const BROWSER_HISTORY_MAX_ENTRIES: u64 = 2000
+
+priv fn is_http_or_https_url(url: str) -> bool {
+    let low = std.text.ascii_lower_str(url)
+    low.starts_with("http://") || low.starts_with("https://")
+}
+
+@derive(std.Json, Eq)
+pub struct BrowserBookmarkRecord {
+    pub url: str
+    pub title: str
+    @std.Json(rename: "faviconUrl") pub favicon_url: str = ""
+    @std.Json(rename: "createdAt") pub created_at: u64 = 0
+}
+
+pub struct BrowserBookmarkStore {
+    pub entries: Vec<BrowserBookmarkRecord> = []
+    pub bar_visible: bool = false
+    pub dirty: bool = false
+}
+
+fn BrowserBookmarkStore.load(raw: str, bar_raw: str) -> BrowserBookmarkStore {
+    let store = BrowserBookmarkStore { bar_visible: bar_raw == "1" }
+    if raw.is_empty() { return move store }
+    if (try std.json.decode<Vec<BrowserBookmarkRecord>>(raw)) is .Ok(rows) {
+        for row in rows {
+            if is_http_or_https_url(row.url) {
+                store.entries.push(row.clone())
+            }
+        }
+    }
+    move store
+}
+
+fn BrowserBookmarkStore.list(s: BrowserBookmarkStore) -> Vec<BrowserBookmarkRecord> {
+    s.entries.clone()
+}
+
+fn BrowserBookmarkStore.add(mut s: BrowserBookmarkStore, url: str, title: str, favicon_url: str, now_ms: u64) -> Option<BrowserBookmarkRecord> {
+    if !is_http_or_https_url(url) { return .None }
+    for existing in s.entries {
+        if existing.url == url { return .Some(existing.clone()) }
+    }
+    let label = if title.trim().is_empty() { url.clone() } else { title.clone() }
+    let entry = BrowserBookmarkRecord { url: url.clone(), title: move label, favicon_url: favicon_url.clone(), created_at: now_ms }
+    s.entries.push(entry.clone())
+    s.dirty = true
+    .Some(move entry)
+}
+
+fn BrowserBookmarkStore.remove(mut s: BrowserBookmarkStore, url: str) -> bool {
+    let next: Vec<BrowserBookmarkRecord> = []
+    let removed = false
+    for row in s.entries {
+        if row.url == url { removed = true }
+        else { next.push(row.clone()) }
+    }
+    if removed {
+        s.entries = move next
+        s.dirty = true
+    }
+    removed
+}
+
+fn BrowserBookmarkStore.set_bar_visible(mut s: BrowserBookmarkStore, visible: bool) -> bool {
+    s.bar_visible = visible
+    s.dirty = true
+    s.bar_visible
+}
+
+fn BrowserBookmarkStore.serialize(s: BrowserBookmarkStore) -> str {
+    std.json.encode(s.entries)
+}
+
+fn BrowserBookmarkStore.serialize_bar(s: BrowserBookmarkStore) -> str {
+    if s.bar_visible { "1" } else { "0" }
+}
+
+@derive(std.Json, Eq)
+pub struct BrowserHistoryEntry {
+    pub url: str
+    pub title: str
+    @std.Json(rename: "visitCount") pub visit_count: u64 = 1
+    @std.Json(rename: "lastVisitedAt") pub last_visited_at: u64 = 0
+}
+
+pub struct BrowserHistoryStore {
+    pub entries: Vec<BrowserHistoryEntry> = []
+    pub dirty: bool = false
+}
+
+fn BrowserHistoryStore.load(raw: str) -> BrowserHistoryStore {
+    let store = BrowserHistoryStore {}
+    if raw.is_empty() { return move store }
+    if (try std.json.decode<Vec<BrowserHistoryEntry>>(raw)) is .Ok(rows) {
+        for row in rows {
+            if is_http_or_https_url(row.url) {
+                store.entries.push(row.clone())
+            }
+        }
+    }
+    move store
+}
+
+fn BrowserHistoryStore.record(mut s: BrowserHistoryStore, url: str, title: str, now_ms: u64) {
+    if !is_http_or_https_url(url) { return }
+    for entry in mut s.entries {
+        if entry.url == url {
+            entry.visit_count += 1
+            entry.last_visited_at = now_ms
+            if !title.trim().is_empty() { entry.title = title.clone() }
+            s.dirty = true
+            return
+        }
+    }
+    let label = if title.trim().is_empty() { url.clone() } else { title.clone() }
+    s.entries.push(BrowserHistoryEntry { url: url.clone(), title: move label, visit_count: 1, last_visited_at: now_ms })
+    if s.entries.len() > BROWSER_HISTORY_MAX_ENTRIES {
+        let oldest = 0u64
+        for i in 1..s.entries.len() {
+            if s.entries[i].last_visited_at < s.entries[oldest].last_visited_at { oldest = i }
+        }
+        let next: Vec<BrowserHistoryEntry> = []
+        for i in 0..s.entries.len() {
+            if i != oldest { next.push(s.entries[i].clone()) }
+        }
+        s.entries = move next
+    }
+    s.dirty = true
+}
+
+priv fn strip_http_scheme(url: str) -> str {
+    let low = std.text.ascii_lower_str(url)
+    if low.starts_with("https://") { return low[8..low.len()].clone() }
+    if low.starts_with("http://") { return low[7..low.len()].clone() }
+    low
+}
+
+priv fn history_score(entry: BrowserHistoryEntry, q_low: str) -> f64 {
+    let url_low = std.text.ascii_lower_str(entry.url)
+    let stripped = strip_http_scheme(entry.url)
+    let prefix_bonus = if url_low.starts_with(q_low) || stripped.starts_with(q_low) { 1000.0 } else { 0.0 }
+    prefix_bonus + entry.visit_count.to_f64() * 10.0 + entry.last_visited_at.to_f64() / 1000000000.0
+}
+
+fn BrowserHistoryStore.query(s: BrowserHistoryStore, raw_query: str, limit: u64) -> Vec<BrowserHistoryEntry> {
+    let q_low = std.text.ascii_lower_str(raw_query.trim())
+    if q_low.is_empty() { return s.recent(limit) }
+    let matches: Vec<BrowserHistoryEntry> = []
+    for entry in s.entries {
+        let url_low = std.text.ascii_lower_str(entry.url)
+        let title_low = std.text.ascii_lower_str(entry.title)
+        if url_low.contains(q_low) || title_low.contains(q_low) {
+            matches.push(entry.clone())
+        }
+    }
+    // Insertion sort descending by ranking score.
+    for i in 1..matches.len() {
+        let j = i
+        while j > 0 && history_score(matches[j], q_low) > history_score(matches[j - 1], q_low) {
+            let tmp = matches[j].clone()
+            matches[j] = matches[j - 1].clone()
+            matches[j - 1] = move tmp
+            j -= 1
+        }
+    }
+    let out: Vec<BrowserHistoryEntry> = []
+    for i in 0..std.num.min(limit, matches.len()) {
+        out.push(matches[i].clone())
+    }
+    move out
+}
+
+fn BrowserHistoryStore.recent(s: BrowserHistoryStore, limit: u64) -> Vec<BrowserHistoryEntry> {
+    let sorted = s.entries.clone()
+    for i in 1..sorted.len() {
+        let j = i
+        while j > 0 && sorted[j].last_visited_at > sorted[j - 1].last_visited_at {
+            let tmp = sorted[j].clone()
+            sorted[j] = sorted[j - 1].clone()
+            sorted[j - 1] = move tmp
+            j -= 1
+        }
+    }
+    let out: Vec<BrowserHistoryEntry> = []
+    for i in 0..std.num.min(limit, sorted.len()) {
+        out.push(sorted[i].clone())
+    }
+    move out
+}
+
+fn BrowserHistoryStore.clear(mut s: BrowserHistoryStore) {
+    s.entries.clear()
+    s.dirty = true
+}
+
+fn BrowserHistoryStore.serialize(s: BrowserHistoryStore) -> str {
+    std.json.encode(s.entries)
+}
+
+/// Parse DuckDuckGo autocomplete payloads in both `["q", ["s1", ...]]` and
+/// `[{ "phrase": "s1" }, ...]` or `["s1", ...]` forms.
+priv fn parse_search_suggestions(body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cursor = std.json.Cursor.new(body)
+    let .Ok(.Some(first)) = try cursor.next_elem() else {
+        return move out
+    }
+    // Check OpenSearch tuple form: [queryString, [suggestionStrings...]]
+    if (try first.as_str()).is_ok() {
+        if (try cursor.next_elem()) is .Ok(.Some(second)) {
+            let arr = second
+            if (try arr.next_elem()) is .Ok(.Some(item0)) {
+                if (try item0.as_str()) is .Ok(text) && !text.is_empty() {
+                    out.push(move text)
+                }
+                while (try arr.next_elem()) is .Ok(.Some(item)) {
+                    if (try item.as_str()) is .Ok(text) && !text.is_empty() {
+                        out.push(move text)
+                    }
+                }
+                return move out
+            }
+        }
+    }
+    let scan = std.json.Cursor.new(body)
+    while (try scan.next_elem()) is .Ok(.Some(item)) {
+        if (try item.as_str()) is .Ok(text) && !text.is_empty() {
+            out.push(move text)
+        } else if (try item.str_or("phrase", "")) is .Ok(phrase) && !phrase.is_empty() {
+            out.push(move phrase)
+        }
+    }
+    move out
+}
+
+priv fn url_encode_query_component(raw: str) -> str {
+    let out = ""
+    let hex = "0123456789ABCDEF"
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        let safe = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) ||
+            b == 45 || b == 95 || b == 46 || b == 126
+        if safe {
+            out.push(raw[i..i + 1])
+        } else {
+            let hi = (b >> 4).to_u64()
+            let lo = (b & 15).to_u64()
+            out.push("%")
+            out.push(hex[hi..hi + 1])
+            out.push(hex[lo..lo + 1])
+        }
+    }
+    move out
+}
+
+/// Fetch autocomplete suggestions via DuckDuckGo. Returns empty on blank queries
+/// without issuing a network request, and returns empty on any network/parse failure.
+priv fn fetch_search_suggestions(raw_query: str) -> Vec<str>
+    needs { transport_native.Network, std.sys.Clock } {
+    let trimmed = raw_query.trim()
+    if trimmed.is_empty() { return [] }
+    let encoded = url_encode_query_component(trimmed)
+    let req = protocol.Request {
+        operation: "browser-suggest", method: "GET"
+        endpoint: "https://duckduckgo.com", path: "/ac/?q=$encoded&type=list"
+        epoch: 0, serial: 0
+    }
+    let .Ok(reply) = try transport_native.http(req) else { return [] }
+    if reply.status != 200 || reply.body.len() > 262144 { return [] }
+    let body = std.bytes.Bytes.into_str(move reply.body) ?? ""
+    parse_search_suggestions(body)
+}

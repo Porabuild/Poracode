@@ -1,0 +1,316 @@
+/// CDP session contract, JavaScript dialog controller, and network request
+/// capture ring buffer matching `browser-host/cdp/{session,dialogController,networkCapture}.ts`
+/// and `browser/cdp/cdpClient.ts`.
+namespace shell_desktop
+
+pub const CDP_DETACHED_EVENT: str = "Inspector.detached"
+pub const DIALOG_HISTORY_SIZE: u64 = 10
+pub const NETWORK_BUFFER_SIZE: u64 = 500
+
+@derive(Eq)
+pub struct CdpCommand {
+    pub id: u64
+    pub method: str
+    pub params_json: str
+}
+
+@derive(Eq)
+pub struct CdpEvent {
+    pub method: str
+    pub params_json: str
+}
+
+/// Transport-agnostic CDP session state (mirrors both Electron `CdpClient` and
+/// `ExternalCdpClient` over the companion Chrome extension).
+pub struct CdpSessionState {
+    pub attached: bool = false
+    pub destroyed: bool = false
+    pub next_id: u64 = 1
+    pub sent: Vec<CdpCommand> = []
+    pub events: Vec<CdpEvent> = []
+}
+
+fn CdpSessionState.attach(mut s: CdpSessionState, already_attached_err: bool) -> bool {
+    if s.destroyed { return false }
+    if s.attached { return true }
+    let _ = already_attached_err
+    s.attached = true
+    true
+}
+
+fn CdpSessionState.is_attached(s: CdpSessionState) -> bool {
+    s.attached && !s.destroyed
+}
+
+fn CdpSessionState.send_command(mut s: CdpSessionState, method: str, params_json: str) -> Option<CdpCommand> {
+    if s.destroyed { return .None }
+    if !s.attached { s.attached = true }
+    let cmd = CdpCommand { id: s.next_id, method: method.clone(), params_json: params_json.clone() }
+    s.next_id += 1
+    s.sent.push(cmd.clone())
+    .Some(move cmd)
+}
+
+fn CdpSessionState.emit(mut s: CdpSessionState, method: str, params_json: str) {
+    s.events.push(CdpEvent { method: method.clone(), params_json: params_json.clone() })
+}
+
+fn CdpSessionState.detach(mut s: CdpSessionState) -> bool {
+    let was = s.attached
+    s.attached = false
+    if was {
+        s.events.push(CdpEvent { method: CDP_DETACHED_EVENT.clone(), params_json: "{}" })
+    }
+    was
+}
+
+@derive(Eq)
+pub struct DialogDisposition {
+    pub accept: bool = false
+    pub prompt_text: Option<str> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct DialogEntry {
+    pub ts: u64
+    @std.Json(rename: "type") pub kind: str
+    pub message: str
+    @std.Json(rename: "defaultPrompt") pub default_prompt: str = ""
+    pub url: str = ""
+    pub decision: str
+    @std.Json(rename: "promptText") pub prompt_text: str = ""
+}
+
+pub struct DialogController {
+    pub enabled: bool = false
+    pub next_disposition: Option<DialogDisposition> = .None
+    priv history: Vec<DialogEntry> = []
+}
+
+priv fn clamp_wait_ms(value: u64, fallback: u64, min_v: u64, max_v: u64) -> u64 {
+    let chosen = if value == 0 { fallback } else { value }
+    if chosen < min_v { return min_v }
+    if chosen > max_v { return max_v }
+    chosen
+}
+
+fn DialogController.enable(mut d: DialogController, mut cdp: CdpSessionState) -> bool {
+    if d.enabled { return true }
+    if cdp.send_command("Page.enable", "{}").is_none() { return false }
+    d.enabled = true
+    true
+}
+
+fn DialogController.set_next_disposition(mut d: DialogController, disp: Option<DialogDisposition>) {
+    d.next_disposition = disp.clone()
+}
+
+/// Handle `Page.javascriptDialogOpening`: consumes one-shot disposition or
+/// auto-dismisses, dispatches `Page.handleJavaScriptDialog`, and appends ring history.
+fn DialogController.on_opening(
+    mut d: DialogController,
+    mut cdp: CdpSessionState,
+    kind: str,
+    message: str,
+    default_prompt: str,
+    url: str,
+    now_ms: u64,
+) -> DialogEntry {
+    let disp = std.mem.replace(mut d.next_disposition, .None)
+    let (accept, prompt_text, decision) = if disp is .Some(chosen) {
+        let dec = if chosen.accept && chosen.prompt_text.is_some() {
+            "answered"
+        } else if chosen.accept {
+            "accepted"
+        } else {
+            "dismissed"
+        }
+        (chosen.accept, chosen.prompt_text.clone(), dec)
+    } else {
+        let none_prompt: Option<str> = .None
+        (false, none_prompt, "auto-dismissed")
+    }
+    let params = if accept && prompt_text is .Some(txt) {
+        "{\"accept\":true,\"promptText\":${std.json.encode(txt)}}"
+    } else {
+        "{\"accept\":${if accept { "true" } else { "false" }}}"
+    }
+    let _ = cdp.send_command("Page.handleJavaScriptDialog", params)
+    let entry = DialogEntry {
+        ts: now_ms, kind: kind.clone(), message: message.clone()
+        default_prompt: default_prompt.clone(), url: url.clone()
+        decision: decision.clone(), prompt_text: prompt_text ?? ""
+    }
+    d.history.push(entry.clone())
+    if d.history.len() > DIALOG_HISTORY_SIZE {
+        let trimmed: Vec<DialogEntry> = []
+        let start = d.history.len() - DIALOG_HISTORY_SIZE
+        for i in start..d.history.len() { trimmed.push(d.history[i].clone()) }
+        d.history = move trimmed
+    }
+    move entry
+}
+
+fn DialogController.recent(d: DialogController, limit: u64) -> Vec<DialogEntry> {
+    let take = if limit == 0 { DIALOG_HISTORY_SIZE } else { std.num.min(limit, d.history.len()) }
+    let start = if d.history.len() > take { d.history.len() - take } else { 0u64 }
+    let out: Vec<DialogEntry> = []
+    for i in start..d.history.len() { out.push(d.history[i].clone()) }
+    move out
+}
+
+fn DialogController.clear(mut d: DialogController) {
+    d.history.clear()
+    d.next_disposition = .None
+}
+
+@derive(std.Json, Eq)
+pub struct NetworkRequestEntry {
+    @std.Json(rename: "requestId") pub request_id: str
+    pub ts: u64
+    pub method: str
+    pub url: str
+    @std.Json(rename: "resourceType") pub resource_type: str = ""
+    @std.Json(rename: "fromCache") pub from_cache: bool = false
+    pub status: u64 = 0
+    @std.Json(rename: "statusText") pub status_text: str = ""
+    @std.Json(rename: "mimeType") pub mime_type: str = ""
+    @std.Json(rename: "durationMs") pub duration_ms: u64 = 0
+    @std.Json(rename: "responseSize") pub response_size: u64 = 0
+    pub error: str = ""
+    pub ended: bool = false
+}
+
+pub struct NetworkCapture {
+    pub enabled: bool = false
+    priv start_wall_sec: Option<f64> = .None
+    priv entries: Vec<NetworkRequestEntry> = []
+    priv started_ts: Vec<f64> = []
+}
+
+fn NetworkCapture.enable(mut n: NetworkCapture, mut cdp: CdpSessionState) -> bool {
+    if n.enabled { return true }
+    if cdp.send_command("Network.enable", "{}").is_none() { return false }
+    n.enabled = true
+    true
+}
+
+fn NetworkCapture.on_request_will_be_sent(
+    mut n: NetworkCapture,
+    request_id: str,
+    method: str,
+    url: str,
+    resource_type: str,
+    timestamp: f64,
+    wall_time: Option<f64>,
+) {
+    if n.start_wall_sec.is_none() && wall_time is .Some(wt) {
+        n.start_wall_sec = .Some(wt - timestamp)
+    }
+    let epoch_ms = if n.start_wall_sec is .Some(base) {
+        std.f64.max(0.0, (base + timestamp) * 1000.0).to_u64()
+    } else {
+        std.f64.max(0.0, timestamp * 1000.0).to_u64()
+    }
+    n.entries.push(NetworkRequestEntry {
+        request_id: request_id.clone(), ts: epoch_ms, method: method.clone()
+        url: url.clone(), resource_type: resource_type.clone()
+    })
+    n.started_ts.push(timestamp)
+    if n.entries.len() > NETWORK_BUFFER_SIZE {
+        let next_e: Vec<NetworkRequestEntry> = []
+        let next_t: Vec<f64> = []
+        for i in 1..n.entries.len() {
+            next_e.push(n.entries[i].clone())
+            next_t.push(n.started_ts[i])
+        }
+        n.entries = move next_e
+        n.started_ts = move next_t
+    }
+}
+
+fn NetworkCapture.on_response_received(
+    mut n: NetworkCapture,
+    request_id: str,
+    status: u64,
+    status_text: str,
+    mime_type: str,
+    from_cache: bool,
+) {
+    for entry in mut n.entries {
+        if entry.request_id == request_id {
+            entry.status = status
+            entry.status_text = status_text.clone()
+            entry.mime_type = mime_type.clone()
+            entry.from_cache = from_cache
+            return
+        }
+    }
+}
+
+fn NetworkCapture.on_loading_finished(
+    mut n: NetworkCapture,
+    request_id: str,
+    timestamp: f64,
+    encoded_length: u64,
+) {
+    for i in 0..n.entries.len() {
+        if n.entries[i].request_id == request_id {
+            let delta = std.f64.max(0.0, (timestamp - n.started_ts[i]) * 1000.0).to_u64()
+            n.entries[i].duration_ms = delta
+            n.entries[i].response_size = encoded_length
+            n.entries[i].ended = true
+            return
+        }
+    }
+}
+
+fn NetworkCapture.on_loading_failed(
+    mut n: NetworkCapture,
+    request_id: str,
+    canceled: bool,
+    error_text: str,
+) {
+    for entry in mut n.entries {
+        if entry.request_id == request_id {
+            entry.error = if canceled { "canceled" } else if !error_text.is_empty() { error_text.clone() } else { "failed" }
+            entry.ended = true
+            return
+        }
+    }
+}
+
+priv fn match_network_filter(url: str, filter: str) -> bool {
+    let f = filter.trim()
+    if f.is_empty() { return true }
+    let pattern = if f.starts_with("/") {
+        let last = f.len() - 1
+        let slash = 0u64
+        for i in 1..f.len() {
+            if f.byte(i) == 47 { slash = i }
+        }
+        if slash > 1 && slash <= last { f[1..slash].clone() } else { f.clone() }
+    } else {
+        f.clone()
+    }
+    std.text.ascii_lower_str(url).contains(std.text.ascii_lower_str(pattern))
+}
+
+fn NetworkCapture.list(n: NetworkCapture, filter: str, limit: u64) -> Vec<NetworkRequestEntry> {
+    let cap = clamp_wait_ms(limit, 100, 1, NETWORK_BUFFER_SIZE)
+    let matched: Vec<NetworkRequestEntry> = []
+    for entry in n.entries {
+        if match_network_filter(entry.url, filter) {
+            matched.push(entry.clone())
+        }
+    }
+    let start = if matched.len() > cap { matched.len() - cap } else { 0u64 }
+    let out: Vec<NetworkRequestEntry> = []
+    for i in start..matched.len() { out.push(matched[i].clone()) }
+    move out
+}
+
+fn NetworkCapture.clear(mut n: NetworkCapture) {
+    n.entries.clear()
+    n.started_ts.clear()
+}

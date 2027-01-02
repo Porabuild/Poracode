@@ -1,0 +1,418 @@
+/// Desktop browser panel coordinator matching `src/main/browser/BrowserPanelManager.ts`
+/// and `src/main/browser/index.ts`.
+namespace shell_desktop
+
+pub const BROWSER_PANEL_PERSIST_KEY: str = "browser-panel-tabs-v1"
+pub const BROWSER_AUTOMATION_GRACE_MS: u64 = 45000
+
+@derive(std.Json, Eq)
+pub struct PersistedBrowserTab {
+    pub url: str
+    pub title: str
+    @std.Json(rename: "groupId") pub group_id: str = ""
+}
+
+@derive(std.Json)
+pub struct PersistedBrowserPanelState {
+    pub tabs: Vec<PersistedBrowserTab> = []
+    @std.Json(rename: "activeIndex") pub active_index: Option<u64> = .None
+    pub groups: Vec<BrowserTabGroupInfo> = []
+}
+
+@derive(Eq)
+pub enum BrowserPanelEvent {
+    State { active_tab_id: Option<str>, tab_count: u64 }
+    OpenPanel { mode: str }
+    AutomationActive { active: bool }
+    CredentialsUpdated
+    DownloadUpdated { info: BrowserDownloadInfo }
+    DownloadRemoved { download_id: str }
+    UsageLoginConfirmation { id: str, provider_label: str, allow_background_reload: bool }
+    UsageLoginDeviceCode { provider_id: str, provider_label: str, code: str }
+    UsageLoginDeviceCodeCleared { provider_id: str }
+}
+
+/// Normalize canonical and legacy internal browser page URLs.
+/// Returns `(page_kind, canonical_url, default_title)`.
+priv fn resolve_internal_page(raw_url: str) -> Option<(str, str, str)> {
+    let low = std.text.ascii_lower_str(raw_url.trim())
+    let trimmed = if low.ends_with("/") { low[0..low.len() - 1].clone() } else { move low }
+    if trimmed == "poracode://downloads" || trimmed == "chrome://downloads" {
+        return .Some(("downloads", "poracode://downloads", "Download history"))
+    }
+    if trimmed == "poracode://passwords" || trimmed == "chrome://password-manager/passwords" {
+        return .Some(("passwords", "poracode://passwords", "Password Manager"))
+    }
+    .None
+}
+
+pub struct CreateTabOptions {
+    pub url: str = "about:blank"
+    pub title: str = ""
+    pub activate: bool = true
+    pub reveal: str = ""
+    pub if_empty: bool = false
+    pub transient_login: bool = false
+    pub agent: bool = false
+    pub thread_id: Option<str> = .None
+    pub thread_title: Option<str> = .None
+}
+
+pub struct BrowserPanelManager {
+    pub tabs: Vec<BrowserTabState> = []
+    pub groups: BrowserTabGroups = BrowserTabGroups {}
+    pub active_tab_id: Option<str> = .None
+    pub host_surface_ids: Vec<u64> = []
+    pub internal_pages: Vec<(str, str)> = []
+    pub transient_login_tabs: Vec<str> = []
+    pub client_pdf_tabs: Vec<(str, str)> = []
+    pub failed_pdf_cleanups: Vec<str> = []
+    pub navigation_owners: Vec<(str, u64)> = []
+    pub automation_sessions: Vec<str> = []
+    pub automation_active: bool = false
+    pub automation_grace_until: u64 = 0
+    pub pending_picker_id: u64 = 0
+    pub restored: bool = false
+    pub persist_dirty: bool = false
+    pub host_window_requested: u64 = 0
+    pub events: Vec<BrowserPanelEvent> = []
+    priv next_tab_seq: u64 = 1
+    priv next_nav_seq: u64 = 1
+}
+
+fn BrowserPanelManager.internal_page_of(m: BrowserPanelManager, tab_id: str) -> Option<str> {
+    for (tid, kind) in m.internal_pages {
+        if tid == tab_id { return .Some(kind.clone()) }
+    }
+    .None
+}
+
+priv fn BrowserPanelManager.set_internal_page(mut m: BrowserPanelManager, tab_id: str, kind: Option<str>) {
+    let next: Vec<(str, str)> = []
+    for (tid, k) in m.internal_pages {
+        if tid != tab_id { next.push((tid.clone(), k.clone())) }
+    }
+    if kind is .Some(k) { next.push((tab_id.clone(), k.clone())) }
+    m.internal_pages = move next
+}
+
+priv fn BrowserPanelManager.tab_ids(m: BrowserPanelManager) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in m.tabs { out.push(t.tab_id.clone()) }
+    move out
+}
+
+priv fn BrowserPanelManager.emit_state(mut m: BrowserPanelManager) {
+    m.events.push(.State { active_tab_id: m.active_tab_id.clone(), tab_count: m.tabs.len() })
+}
+
+fn BrowserPanelManager.has_host_window(m: BrowserPanelManager) -> bool {
+    !m.host_surface_ids.is_empty()
+}
+
+fn BrowserPanelManager.bind_host(mut m: BrowserPanelManager, host_surface_id: u64, persisted_json: str) {
+    if !m.host_surface_ids.contains(host_surface_id) {
+        m.host_surface_ids.push(host_surface_id)
+    }
+    if !m.restored {
+        m.restored = true
+        m.restore_persisted(persisted_json)
+    }
+    m.emit_state()
+    if m.automation_active {
+        m.events.push(.AutomationActive { active: true })
+    }
+}
+
+/// Restore persisted tabs once without clobbering an active agent tab created
+/// before the first host window finished binding.
+fn BrowserPanelManager.restore_persisted(mut m: BrowserPanelManager, raw: str) {
+    if raw.trim().is_empty() { return }
+    let .Ok(doc) = try std.json.decode<PersistedBrowserPanelState>(raw) else { return }
+    let had_active = m.active_tab_id.is_some()
+    m.groups.restore(doc.groups.view_of())
+    let created_ids: Vec<str> = []
+    let upgraded_legacy = false
+    for row in doc.tabs {
+        let tid = "tab-${m.next_tab_seq}"
+        m.next_tab_seq += 1
+        let tab = BrowserTabState { tab_id: tid.clone() }
+        if resolve_internal_page(row.url) is .Some((kind, canonical, title)) {
+            if row.url != canonical { upgraded_legacy = true }
+            tab.url = canonical.clone()
+            tab.title = title.clone()
+            m.set_internal_page(tid, .Some(kind.clone()))
+        } else {
+            tab.url = row.url.clone()
+            tab.title = row.title.clone()
+        }
+        m.tabs.push(move tab)
+        if !row.group_id.is_empty() {
+            let ids = m.tab_ids()
+            m.groups.assign_tab(mut ids, tid, row.group_id)
+        }
+        created_ids.push(move tid)
+    }
+    if !had_active && doc.active_index is .Some(idx) && idx < created_ids.len() {
+        m.active_tab_id = .Some(created_ids[idx].clone())
+    } else if !had_active && !created_ids.is_empty() {
+        m.active_tab_id = .Some(created_ids[0].clone())
+    }
+    if upgraded_legacy { m.persist_dirty = true }
+}
+
+fn BrowserPanelManager.create_tab(mut m: BrowserPanelManager, opts: CreateTabOptions) -> str {
+    if opts.if_empty && !m.tabs.is_empty() {
+        let existing = if m.active_tab_id is .Some(id) { id.clone() } else { m.tabs[0].tab_id.clone() }
+        if !opts.reveal.is_empty() {
+            m.emit_state()
+            m.events.push(.OpenPanel { mode: opts.reveal.clone() })
+        }
+        return move existing
+    }
+    if resolve_internal_page(opts.url) is .Some((kind, canonical, title)) {
+        return m.open_internal_page(kind, canonical, title, opts.reveal)
+    }
+    let tid = "tab-${m.next_tab_seq}"
+    m.next_tab_seq += 1
+    let tab = BrowserTabState { tab_id: tid.clone(), url: opts.url.clone(), title: opts.title.clone() }
+    m.tabs.push(move tab)
+    if opts.transient_login {
+        m.transient_login_tabs.push(tid.clone())
+    }
+    if opts.agent {
+        let ids = m.tab_ids()
+        let _ = m.groups.assign_agent_tab(mut ids, tid, opts.thread_id, opts.thread_title)
+        m.reorder_tabs(ids.view_of())
+    }
+    if opts.activate || m.active_tab_id.is_none() {
+        m.active_tab_id = .Some(tid.clone())
+    }
+    if !opts.transient_login { m.persist_dirty = true }
+    // Always publish state with the new tab selected BEFORE revealing the panel.
+    m.emit_state()
+    if !opts.reveal.is_empty() {
+        m.events.push(.OpenPanel { mode: opts.reveal.clone() })
+    }
+    move tid
+}
+
+priv fn BrowserPanelManager.reorder_tabs(mut m: BrowserPanelManager, order: [str]) {
+    let reordered: Vec<BrowserTabState> = []
+    for id in order {
+        for t in m.tabs {
+            if t.tab_id == id { reordered.push(t.clone()); break }
+        }
+    }
+    m.tabs = move reordered
+}
+
+fn BrowserPanelManager.open_internal_page(
+    mut m: BrowserPanelManager,
+    kind: str,
+    canonical_url: str,
+    title: str,
+    reveal: str,
+) -> str {
+    for (tid, existing_kind) in m.internal_pages {
+        if existing_kind == kind {
+            m.active_tab_id = .Some(tid.clone())
+            m.emit_state()
+            if !reveal.is_empty() { m.events.push(.OpenPanel { mode: reveal.clone() }) }
+            return tid.clone()
+        }
+    }
+    let tid = "tab-${m.next_tab_seq}"
+    m.next_tab_seq += 1
+    m.tabs.push(BrowserTabState { tab_id: tid.clone(), url: canonical_url.clone(), title: title.clone() })
+    m.set_internal_page(tid, .Some(kind.clone()))
+    m.active_tab_id = .Some(tid.clone())
+    m.persist_dirty = true
+    m.emit_state()
+    if !reveal.is_empty() { m.events.push(.OpenPanel { mode: reveal.clone() }) }
+    move tid
+}
+
+/// Reject attaching any host window's own surface ID or an internal page tab.
+fn BrowserPanelManager.attach_surface(mut m: BrowserPanelManager, tab_id: str, surface_id: u64) -> bool {
+    if m.host_surface_ids.contains(surface_id) { return false }
+    if m.internal_page_of(tab_id).is_some() { return false }
+    for tab in mut m.tabs {
+        if tab.tab_id == tab_id { return tab.attach(surface_id) }
+    }
+    false
+}
+
+/// Navigate a tab, tracking a per-navigation owner token so a failed older
+/// navigation can never restore an internal page over a newer navigation or close.
+fn BrowserPanelManager.navigate(mut m: BrowserPanelManager, tab_id: str, url: str) -> (bool, u64) {
+    let owner = m.next_nav_seq
+    m.next_nav_seq += 1
+    let next_owners: Vec<(str, u64)> = []
+    for (tid, seq) in m.navigation_owners {
+        if tid != tab_id { next_owners.push((tid.clone(), seq)) }
+    }
+    next_owners.push((tab_id.clone(), owner))
+    m.navigation_owners = move next_owners
+
+    if resolve_internal_page(url) is .Some((kind, canonical, title)) {
+        for tab in mut m.tabs {
+            if tab.tab_id == tab_id {
+                tab.url = canonical.clone()
+                tab.title = title.clone()
+                m.set_internal_page(tab_id, .Some(kind))
+                m.persist_dirty = true
+                m.emit_state()
+                return (true, owner)
+            }
+        }
+        return (false, owner)
+    }
+    let prev_internal = m.internal_page_of(tab_id)
+    if !is_navigation_url_allowed(url) {
+        if prev_internal.is_some() { m.emit_state() }
+        return (false, owner)
+    }
+    m.set_internal_page(tab_id, .None)
+    for tab in mut m.tabs {
+        if tab.tab_id == tab_id {
+            let ok = tab.load_url(url)
+            if ok {
+                m.persist_dirty = true
+                m.emit_state()
+            }
+            return (ok, owner)
+        }
+    }
+    (false, owner)
+}
+
+fn BrowserPanelManager.is_navigation_owner(m: BrowserPanelManager, tab_id: str, owner: u64) -> bool {
+    for (tid, seq) in m.navigation_owners {
+        if tid == tab_id { return seq == owner }
+    }
+    false
+}
+
+fn BrowserPanelManager.register_client_pdf_tab(mut m: BrowserPanelManager, tab_id: str, pdf_url: str) {
+    let clean = strip_query_hash(pdf_url)
+    m.client_pdf_tabs.push((tab_id.clone(), move clean))
+}
+
+priv fn BrowserPanelManager.is_showing_client_pdf(m: BrowserPanelManager, tab: BrowserTabState) -> bool {
+    let clean = strip_query_hash(tab.url)
+    for (tid, pdf_url) in m.client_pdf_tabs {
+        if tid == tab.tab_id && pdf_url == clean { return true }
+    }
+    false
+}
+
+fn BrowserPanelManager.close_tab(mut m: BrowserPanelManager, tab_id: str, release_pdf: (str) -> bool) -> bool {
+    let next_tabs: Vec<BrowserTabState> = []
+    let found = false
+    for tab in m.tabs {
+        if tab.tab_id == tab_id { found = true }
+        else { next_tabs.push(tab.clone()) }
+    }
+    if !found { return false }
+    m.tabs = move next_tabs
+    m.set_internal_page(tab_id, .None)
+    let next_owners: Vec<(str, u64)> = []
+    for (tid, seq) in m.navigation_owners {
+        if tid != tab_id { next_owners.push((tid.clone(), seq)) }
+    }
+    m.navigation_owners = move next_owners
+    if m.active_tab_id == .Some(tab_id.clone()) {
+        m.active_tab_id = if m.tabs.is_empty() { .None } else { .Some(m.tabs[0].tab_id.clone()) }
+    }
+    let live = m.tab_ids()
+    m.groups.prune_empty(live.view_of())
+    m.persist_dirty = true
+    m.emit_state()
+    // Release associated client PDF temp preview; retain failed releases for dispose retry.
+    let kept_pdfs: Vec<(str, str)> = []
+    for (tid, url) in m.client_pdf_tabs {
+        if tid == tab_id {
+            if !release_pdf(url) { m.failed_pdf_cleanups.push(url.clone()) }
+        } else {
+            kept_pdfs.push((tid.clone(), url.clone()))
+        }
+    }
+    m.client_pdf_tabs = move kept_pdfs
+    true
+}
+
+fn BrowserPanelManager.dispose_pdf_cleanups(mut m: BrowserPanelManager, release_pdf: (str) -> bool) {
+    let still_failed: Vec<str> = []
+    for url in m.failed_pdf_cleanups {
+        if !release_pdf(url) { still_failed.push(url.clone()) }
+    }
+    m.failed_pdf_cleanups = move still_failed
+}
+
+fn BrowserPanelManager.move_tab(mut m: BrowserPanelManager, tab_id: str, target_tab_id: str) {
+    let live = m.tab_ids()
+    m.groups.move_tab_to_target_group(tab_id, target_tab_id, live.view_of())
+    m.persist_dirty = true
+    m.emit_state()
+}
+
+fn BrowserPanelManager.set_automation_session(mut m: BrowserPanelManager, session_id: str, active: bool) {
+    if active {
+        if !m.has_host_window() && !m.automation_active {
+            m.host_window_requested += 1
+        }
+        if !m.automation_sessions.contains(session_id) {
+            m.automation_sessions.push(session_id.clone())
+        }
+        if !m.automation_active {
+            m.automation_active = true
+            m.events.push(.AutomationActive { active: true })
+        }
+    } else {
+        let next: Vec<str> = []
+        for s in m.automation_sessions {
+            if s != session_id { next.push(s.clone()) }
+        }
+        m.automation_sessions = move next
+        if m.automation_sessions.is_empty() && m.automation_active {
+            m.automation_active = false
+            m.events.push(.AutomationActive { active: false })
+        }
+    }
+}
+
+fn BrowserPanelManager.begin_picker(mut m: BrowserPanelManager) -> u64 {
+    m.pending_picker_id += 1
+    m.pending_picker_id
+}
+
+fn BrowserPanelManager.accept_picker_reply(mut m: BrowserPanelManager, picker_id: u64) -> bool {
+    if m.pending_picker_id == 0 || m.pending_picker_id != picker_id { return false }
+    m.pending_picker_id = 0
+    true
+}
+
+fn BrowserPanelManager.notify_credentials_changed(mut m: BrowserPanelManager, changed: bool) {
+    if changed { m.events.push(.CredentialsUpdated) }
+}
+
+/// Serialize persisted tabs, excluding transient login tabs and active client PDF previews.
+fn BrowserPanelManager.serialize_persisted(m: BrowserPanelManager) -> str {
+    let persisted: Vec<PersistedBrowserTab> = []
+    let active_idx: Option<u64> = .None
+    for tab in m.tabs {
+        if m.transient_login_tabs.contains(tab.tab_id) { continue }
+        if m.is_showing_client_pdf(tab) { continue }
+        if m.active_tab_id == .Some(tab.tab_id.clone()) {
+            active_idx = .Some(persisted.len())
+        }
+        persisted.push(PersistedBrowserTab {
+            url: tab.url.clone(), title: tab.title.clone()
+            group_id: m.groups.group_of(tab.tab_id) ?? ""
+        })
+    }
+    std.json.encode(PersistedBrowserPanelState {
+        tabs: move persisted, active_index: active_idx, groups: m.groups.groups.clone()
+    })
+}

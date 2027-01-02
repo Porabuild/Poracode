@@ -1,0 +1,65 @@
+namespace shell_desktop
+
+test "cdpSession, DialogController, NetworkCapture, and cdpTools match browser-host CDP behavior" {
+    let cdp = CdpSessionState {}
+    assert !cdp.is_attached()
+    assert cdp.attach(false) && cdp.is_attached()
+    // Re-attaching is idempotent.
+    assert cdp.attach(true) && cdp.is_attached()
+
+    // DialogController: enables Page, consumes one-shot disposition, auto-dismisses default, caps history at 10.
+    let dialogs = DialogController {}
+    assert dialogs.enable(mut cdp)
+    dialogs.set_next_disposition(.Some(DialogDisposition { accept: true, prompt_text: .Some("yes") }))
+    let d1 = dialogs.on_opening(mut cdp, "prompt", "Name?", "", "https://example.com", 1000)
+    assert d1.decision == "answered" && d1.prompt_text == "yes"
+    // Second dialog has no armed disposition -> auto-dismissed.
+    let d2 = dialogs.on_opening(mut cdp, "alert", "Hi", "", "https://example.com", 2000)
+    assert d2.decision == "auto-dismissed"
+    for i in 0..12 {
+        let _ = dialogs.on_opening(mut cdp, "confirm", "m-$i", "", "https://example.com", 3000 + i)
+    }
+    assert dialogs.recent(20).len() == DIALOG_HISTORY_SIZE
+
+    // NetworkCapture: wall-time calibration, response/finish/fail, filter, 500-entry ring buffer.
+    let net = NetworkCapture {}
+    assert net.enable(mut cdp)
+    net.on_request_will_be_sent("r1", "GET", "https://api.example.com/users", "Fetch", 10.0, .Some(1700000010.0))
+    net.on_response_received("r1", 200, "OK", "application/json", false)
+    net.on_loading_finished("r1", 10.25, 4096)
+    net.on_request_will_be_sent("r2", "POST", "https://cdn.example.com/img.png", "Image", 11.0, .None)
+    net.on_loading_failed("r2", true, "net::ERR_ABORTED")
+    let api_only = net.list("/api\\.example/i", 50)
+    assert api_only.is_empty()
+    let api_sub = net.list("api.example", 50)
+    assert api_sub.len() == 1 && api_sub[0].status == 200 && api_sub[0].duration_ms == 250 && api_sub[0].ended
+    let all_net = net.list("", 50)
+    assert all_net.len() == 2 && all_net[1].error == "canceled"
+
+    // Detach emits Inspector.detached once.
+    assert cdp.detach()
+    assert !cdp.is_attached()
+    assert !cdp.events.is_empty() && cdp.events[cdp.events.len() - 1].method == CDP_DETACHED_EVENT
+
+    // CDP tools builders and parsers.
+    assert cdp_eval_params("1+1").contains("\"returnByValue\":true")
+    assert cdp_parse_eval_error("{\"exceptionDetails\":{\"exception\":{\"description\":\"RefError\"}}}") == .Some("RefError")
+    assert cdp_parse_eval_error("{\"result\":{\"value\":2}}").is_none()
+    assert cdp_history_step_entry_id(1, [10, 20, 30], -1) == .Some(10)
+    assert cdp_history_step_entry_id(2, [10, 20, 30], 1).is_none()
+    let ss = cdp_capture_screenshot_params(CdpScreenshotOptions {
+        format: "jpeg", quality: 60, scale: 0.75, full_page: true, from_surface: .Some(false)
+        content_width: 1200.4, content_height: 2400.2
+    })
+    assert ss.contains("\"format\":\"jpeg\"") && ss.contains("\"quality\":60") && ss.contains("\"fromSurface\":false") && ss.contains("\"captureBeyondViewport\":true")
+    assert cdp_page_snapshot_expr(CdpSnapshotOptions { mode: "compact", max_nodes: 50 }).contains("__lcRefs")
+    assert cdp_find_by_a11y_expr(CdpFindOptions { role: "button", name: "Submit" }).contains("Submit")
+    assert cdp_query_first_rect_expr("#btn", true).contains("scrollX")
+    assert cdp_element_state_expr("#chk").contains("activeElement")
+    assert cdp_storage_expr("session", "getAll", "", "").contains("sessionStorage")
+    assert cdp_init_style_expr("body{}", true).contains("oneshot")
+    assert cdp_clear_cookies_command("", "").0 == "Network.clearBrowserCookies"
+    assert cdp_clear_cookies_command("sid", ".example.com").0 == "Network.deleteCookies"
+    assert cdp_url_matches("https://Example.com/Dashboard", "/dashboard/i")
+    assert !cdp_url_matches("https://example.com/login", "/dashboard/i")
+}

@@ -1,0 +1,102 @@
+namespace shell_desktop
+
+test "browserPolicy enforces URL navigation, PDF viewer frames, session permissions, and local font origin gates" {
+    // URL allowlist & PDF rules.
+    assert is_navigation_url_allowed("https://example.com/page")
+    assert is_navigation_url_allowed("http://localhost:3000/")
+    assert is_local_pdf_file_url("file:///Users/alice/doc.pdf")
+    assert is_local_pdf_file_url("file:///Users/alice/DOC.PDF#page=2")
+    assert is_navigation_url_allowed("file:///Users/alice/doc.pdf")
+    assert !is_navigation_url_allowed("file:///etc/passwd")
+    assert !is_navigation_url_allowed("javascript:alert(1)")
+    assert !is_navigation_url_allowed("chrome://settings")
+    assert !is_navigation_url_allowed("devtools://devtools/bundled/inspector.html")
+    assert !is_navigation_url_allowed("view-source:https://example.com")
+
+    // PDF viewer extension allowed in subframe only, never top-level; other extensions blocked.
+    let pdf_ext = "chrome-extension://$PDF_VIEWER_EXTENSION_ID/index.html"
+    assert is_pdf_viewer_frame_url(pdf_ext)
+    assert is_frame_navigation_allowed(pdf_ext, false)
+    assert !is_frame_navigation_allowed(pdf_ext, true)
+    assert !is_frame_navigation_allowed("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/x.html", false)
+
+    // Microphone settings deep links by platform.
+    assert microphone_settings_url("darwin") == .Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+    assert microphone_settings_url("win32") == .Some("ms-settings:privacy-microphone")
+    assert microphone_settings_url("linux").is_none()
+
+    // Session permissions: allowlisted, unlisted denied, media window-only & macOS TCC states.
+    let win_mac = MediaPermissionContext { platform: "darwin", surface_type: "window", mac_status: "granted" }
+    assert evaluate_session_permission("clipboard-read", win_mac, false)
+    assert evaluate_session_permission("clipboard-sanitized-write", win_mac, false)
+    assert evaluate_session_permission("fullscreen", win_mac, false)
+    assert !evaluate_session_permission("geolocation", win_mac, false)
+    assert evaluate_session_permission("media", win_mac, false)
+    assert !evaluate_session_permission("media", MediaPermissionContext { platform: "darwin", surface_type: "webview", mac_status: "granted" }, false)
+    assert !evaluate_session_permission("media", MediaPermissionContext { platform: "darwin", surface_type: "window", mac_status: "denied" }, false)
+    assert !evaluate_session_permission("media", MediaPermissionContext { platform: "darwin", surface_type: "window", mac_status: "restricted" }, false)
+    assert evaluate_session_permission("media", MediaPermissionContext { platform: "darwin", surface_type: "window", mac_status: "not-determined", mac_prompt_result: .Some(true) }, false)
+    assert !evaluate_session_permission("media", MediaPermissionContext { platform: "darwin", surface_type: "window", mac_status: "not-determined", mac_prompt_result: .Some(false) }, false)
+    assert evaluate_session_permission("media", MediaPermissionContext { platform: "win32", surface_type: "window", mac_status: "denied" }, false)
+
+    // Local font permissions: exact main-frame origin+path match on registered main app surface only.
+    let fonts = LocalFontRegistry {}
+    fonts.register(10, "file:///app/index.html")
+    fonts.register(11, "http://localhost:3100/app?mode=dev")
+    assert fonts.can_enumerate(.Some(10), false, "file:///app/index.html#home", true, "file:///app/index.html")
+    assert fonts.can_enumerate(.Some(11), false, "http://localhost:3100/app", true, "http://localhost:3100/app?q=1")
+    assert !fonts.can_enumerate(.Some(10), false, "file:///app/index.html", false, "file:///app/index.html")
+    assert !fonts.can_enumerate(.Some(10), true, "file:///app/index.html", true, "file:///app/index.html")
+    assert !fonts.can_enumerate(.Some(99), false, "file:///app/index.html", true, "file:///app/index.html")
+    assert !fonts.can_enumerate(.Some(11), false, "http://localhost:3100/app", true, "http://evil.test/app")
+    assert !fonts.can_enumerate(.None, false, "file:///app/index.html", true, "file:///app/index.html")
+}
+
+test "browserUserAgent, captureGeometry, and clientPdfPreview match reference behavior" {
+    // User-Agent strips Electron/* only and preserves app product tokens.
+    let ua1 = build_browser_user_agent("Mozilla/5.0 Poracode/1.3.2 Chrome/130.0.0.0 Electron/33.0.0 Safari/537.36")
+    assert ua1 == "Mozilla/5.0 Poracode/1.3.2 Chrome/130.0.0.0 Safari/537.36"
+    let ua2 = build_browser_user_agent("Mozilla/5.0 Poracode Nightly/1.3.2 Electron/33.2.1 Chrome/130.0 Safari/537.36")
+    assert ua2 == "Mozilla/5.0 Poracode Nightly/1.3.2 Chrome/130.0 Safari/537.36"
+
+    // Capture geometry scales across emulation scale, page zoom, and visualViewport pan/zoom.
+    let r = CaptureRect { x: 100.0, y: 50.0, width: 200.0, height: 100.0 }
+    let clip075 = browser_capture_clip(r, CaptureViewport {}, 1.0, 0.75)
+    assert clip075 == PixelClip { x: 75, y: 37, width: 150, height: 76 }
+    let clip150 = browser_capture_clip(r, CaptureViewport {}, 1.0, 1.5)
+    assert clip150 == PixelClip { x: 150, y: 75, width: 300, height: 150 }
+    let clip_pan = browser_capture_clip(
+        CaptureRect { x: 20.0, y: 10.0, width: 40.0, height: 30.0 },
+        CaptureViewport { scale: 2.0, offset_left: 5.0, offset_top: 2.0 },
+        1.25, 1.0
+    )
+    assert clip_pan == PixelClip { x: 37, y: 20, width: 101, height: 75 }
+    // Offscreen negative origin clamps to 0.
+    let clip_neg = browser_capture_clip(
+        CaptureRect { x: -10.0, y: -5.0, width: 20.0, height: 10.0 },
+        CaptureViewport {}, 1.0, 1.0
+    )
+    assert clip_neg == PixelClip { x: 0, y: 0, width: 10, height: 5 }
+
+    // Client PDF preview validates magic header, writes private file, and cleans up.
+    provide { std.sys.Host, BrowserCrypto } {
+        let tmp = "/tmp/poracode-blood-pdf-test"
+        let open_called = false
+        let bad: Option<StagedClientPdf> = try create_client_pdf_preview(tmp, "bad", std.bytes.of_str("NOTPDF"), { _ => open_called = true; true })
+        assert bad.is_none() && !open_called
+
+        let pdf_bytes = std.bytes.of_str("%PDF-1.7\n%%EOF\n")
+        let staged = create_client_pdf_preview(tmp, "ok1", pdf_bytes, { s =>
+            s.file_url.starts_with("file://") && s.file_url.ends_with("preview.pdf")
+        }) catch { _ => { assert false; return } }
+        assert (try std.sys.Fs.exists(staged.file_path)) == .Ok(true)
+        let _ = try release_client_pdf_preview(staged)
+        assert (try std.sys.Fs.exists(staged.file_path)) == .Ok(false)
+
+        // Failed open cleans up immediately.
+        let fail_open: Option<StagedClientPdf> = try create_client_pdf_preview(tmp, "fail1", pdf_bytes, { _ => false })
+        assert fail_open.is_none()
+        assert (try std.sys.Fs.exists("$tmp/poracode-client-pdf-fail1/preview.pdf")) == .Ok(false)
+        let _ = try std.sys.Fs.remove(tmp)
+    }
+}

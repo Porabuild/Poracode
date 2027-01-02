@@ -1,0 +1,167 @@
+namespace shell_desktop
+
+test "externalChromeConnection enforces exact thread scoping, coalescing, pinned CDP, safe detach, and dispose" {
+    let conn = ExternalChromeConnection {}
+    let grp_a = ChromeThreadGroupFields { group_key: .Some("th-a"), group_title: .Some("Alpha"), group_color: .Some("blue") }
+
+    // Coalesces concurrent workspace flights per groupKey.
+    assert conn.begin_workspace_flight(.Some("th-a"))
+    assert !conn.begin_workspace_flight(.Some("th-a"))
+    assert conn.begin_workspace_flight(.None)
+    conn.end_workspace_flight(.Some("th-a"))
+
+    // ResolveSessionTab fallback rule: only "unknown request:" triggers openTab fallback.
+    assert should_fallback_resolve_session_tab("Unknown request: resolveSessionTab")
+    assert !should_fallback_resolve_session_tab("Debugger permission denied")
+
+    // openTab omits reuse unless explicitly false.
+    let id1 = conn.request_open_tab(.Some("https://a.test"), true, grp_a) ?? 0
+    assert id1 == 1 && !conn.outbound[0].contains("\"reuse\"")
+    let id2 = conn.request_open_tab(.Some("https://b.test"), false, grp_a) ?? 0
+    assert id2 == 2 && conn.outbound[1].contains("\"reuse\":false")
+
+    // Exact scope match: scoped thread does not match unscoped or another thread.
+    conn.set_attached(ChromeTabInfo { id: 101, url: "https://a.test", title: "A", active: true }, .Some("th-a"))
+    assert conn.is_attached_for(.Some("th-a"))
+    assert !conn.is_attached_for(.Some("th-b"))
+    assert !conn.is_attached_for(.None)
+
+    // Pinned CDP succeeds on matching tab and aborts batch immediately if tab changed.
+    assert conn.send_cdp_pinned(101, "Page.reload", "{}").is_ok()
+    let mismatch = conn.send_cdp_pinned(202, "Page.reload", "{}")
+    assert mismatch == .Err("Chrome attachment changed during the batch; remaining actions were stopped")
+
+    // Inbound routing: result settles pending, cdpEvent filters by attached tabId, unhandled forwards sidebarBootstrap.
+    conn.on_message("{\"type\":\"result\",\"id\":1,\"ok\":true}")
+    assert conn.pending[0].settled && conn.pending[0].ok
+    conn.on_message("{\"type\":\"cdpEvent\",\"tabId\":999,\"method\":\"Page.loadEventFired\",\"params\":{}}")
+    assert conn.cdp_events.is_empty()
+    conn.on_message("{\"type\":\"cdpEvent\",\"tabId\":101,\"method\":\"Page.loadEventFired\",\"params\":{}}")
+    assert conn.cdp_events.len() == 1
+    conn.on_message("{\"type\":\"sidebarBootstrap\",\"version\":2,\"requestId\":\"r1\"}")
+    assert conn.unhandled_messages.len() == 1
+
+    // Safe detach: mismatched expected tab is no-op; complete_detach ignores if tab already switched.
+    assert conn.request_detach(.Some(999)).is_none()
+    assert conn.request_detach(.Some(101)).is_some()
+    conn.set_attached(ChromeTabInfo { id: 102, url: "https://b.test" }, .Some("th-b"))
+    assert !conn.complete_detach(101) && conn.attached_tab_id == .Some(102)
+
+    // Detached event clears matching tab and emits Inspector.detached.
+    conn.on_message("{\"type\":\"detached\",\"tabId\":102}")
+    assert conn.attached_tab_id.is_none()
+    assert conn.cdp_events[conn.cdp_events.len() - 1].method == CDP_DETACHED_EVENT
+
+    // Idempotent dispose rejects remaining pending requests and notifies once.
+    let _ = conn.request_list_tabs()
+    conn.dispose(CHROME_BRIDGE_REPLACED_CLOSE_CODE, "replaced")
+    conn.dispose(1000, "second")
+    assert conn.closed_notifications == 1 && conn.close_code == CHROME_BRIDGE_REPLACED_CLOSE_CODE
+    assert conn.pending[conn.pending.len() - 1].error == "Chrome connection closed"
+}
+
+test "chromeBridgeServer enforces mutual HMAC proof, displacement, sidebar queue/rate-limit, native-host framing, and dispose" {
+    provide { std.sys.Host, transport_native.Network, BrowserCrypto } {
+        let tmp = "/tmp/poracode-blood-chrome-bridge-test"
+        let pairing = "$tmp/chrome-bridge.json"
+        let native_dir = "$tmp/native-host"
+        let srv = ChromeBridgeServerState.new(47820, pairing, .Some(native_dir.clone()), true, .None) ?? { assert false; return }
+        assert srv.token.len() == 48 && chrome_bridge_discovery_ports().len() == 26
+        assert srv.publish_files(4242)
+        assert srv.native_entry_path is .Some(ep) && (try std.sys.Fs.exists(ep)) == .Ok(true)
+
+        // Upgrade gate: pinned extension or valid ?token= only.
+        let pinned_origin = "chrome-extension://idhpcefbiobbcccipohielcldnhobcgm"
+        assert srv.verify_upgrade(pinned_origin, .None).0
+        assert !srv.verify_upgrade("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", .None).0
+        assert !srv.verify_upgrade("https://evil.test", .None).0
+        assert srv.verify_upgrade("https://debug.local", .Some(srv.token.clone())).0
+
+        // Mutual HMAC-SHA256 hello handshake: proven pinned extension gets sidebar v2 + serverProof.
+        let nonce = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let cproof = chrome_client_proof(srv.token, 47820, nonce) ?? ""
+        let hello = "{\"type\":\"hello\",\"extensionVersion\":\"1.0.0\",\"sidebarBootstrapVersion\":2,\"nonce\":\"$nonce\",\"clientProof\":\"$cproof\"}"
+        let ack = srv.handle_hello(hello, false, true)
+        assert ack.accepted && ack.authenticated && ack.sidebar_bootstrap_version == .Some(2) && ack.server_proof.is_some()
+        assert ack.to_json().contains("\"serverProof\"")
+
+        // Unauthenticated extension (even with legacy bridgeToken) CANNOT displace authenticated extension (1008).
+        let unauth_ack = srv.handle_hello("{\"type\":\"hello\",\"bridgeToken\":\"${srv.token}\",\"sidebarBootstrapVersion\":2}", false, true)
+        assert !unauth_ack.accepted && unauth_ack.close_code == CHROME_BRIDGE_DISPLACEMENT_REJECT_CODE
+
+        // Manual ?token= non-extension client gets authenticated=true, sidebarBootstrapVersion=null, no serverProof.
+        let manual_ack = srv.handle_hello("{\"type\":\"hello\",\"sidebarBootstrapVersion\":2}", true, false)
+        assert manual_ack.accepted && manual_ack.authenticated && manual_ack.sidebar_bootstrap_version.is_none() && manual_ack.server_proof.is_none() && manual_ack.replaced_previous
+
+        // Restore proven pinned connection and test sidebar queue cap (1 in-flight + 4 queued = 5, 6th rejected) + 12/min rate limit.
+        let _ = srv.handle_hello(hello, false, true)
+        for i in 0..5 {
+            assert srv.admit_sidebar_bootstrap(2, "req-$i", 10000 + i)
+        }
+        assert !srv.admit_sidebar_bootstrap(2, "req-6", 10010) // queue full
+        for _i in 0..5 { srv.finish_sidebar_bootstrap() }
+        for i in 5..12 {
+            assert srv.admit_sidebar_bootstrap(2, "req-$i", 10020 + i)
+            srv.finish_sidebar_bootstrap()
+        }
+        // 13th mint within 60s window is rate-limited.
+        assert !srv.admit_sidebar_bootstrap(2, "req-13", 10050)
+        // After 60s window elapses, minting succeeds again.
+        assert srv.admit_sidebar_bootstrap(2, "req-14", 71000)
+
+        // Native messaging LE-u32 frame round-trip.
+        let encoded = encode_native_host_message("{\"op\":\"discover\"}") ?? []
+        assert encoded.len() == 4 + 17
+        assert decode_native_host_message(encoded.view_of()) == .Some("{\"op\":\"discover\"}")
+
+        // Dispose removes native-host entry (matching token) and cleans temp test files.
+        let ep_saved = srv.native_entry_path ?? ""
+        srv.dispose()
+        assert (try std.sys.Fs.exists(ep_saved)) == .Ok(false)
+        let _ = try std.sys.Fs.remove(pairing)
+        let _ = try std.sys.Fs.remove("$native_dir/bridges")
+        let _ = try std.sys.Fs.remove(native_dir)
+        let _ = try std.sys.Fs.remove(tmp)
+    }
+}
+
+test "chromeTools and ChromeMcpIngress enforce chrome_ aliases, native keys, pre-attach policy, safe disable, and vision isolation" {
+    // Advertised tools <= 18 and compact (<9.5 KB); alias normalization strips single leading chrome_.
+    let specs = advertised_chrome_tool_specs()
+    assert specs.len() <= 18 && std.json.encode(specs).len() < 9500
+    assert normalize_chrome_tool_name("chrome_click") == "click"
+    assert normalize_chrome_tool_name("chrome_goto") == "navigate"
+
+    // Native CDP key delivery (special keys + single printable char + unsupported key error).
+    let enter_cmds = match chrome_cdp_key_commands("Enter", false) { .Ok(v) => move v, .Err(_) => [] }
+    assert enter_cmds.len() == 2 && enter_cmds[0].0 == "Input.dispatchKeyEvent" && enter_cmds[0].1.contains("\"keyDown\"")
+    let shift_tab = match chrome_cdp_key_commands("Tab", true) { .Ok(v) => move v, .Err(_) => [] }
+    assert shift_tab.len() == 2 && shift_tab[0].1.contains("\"modifiers\":8")
+    let char_cmd = match chrome_cdp_key_commands("a", false) { .Ok(v) => move v, .Err(_) => [] }
+    assert char_cmd.len() == 1 && char_cmd[0].0 == "Input.insertText"
+    assert chrome_cdp_key_commands("MediaPlayPause", false).is_err()
+
+    // Pre-attach policy blocks reject cookies/storage/eval/wait.js BEFORE adopting any tab.
+    assert chrome_pre_attach_policy_error("chrome_cookies", "{}", true, false).is_some()
+    assert chrome_pre_attach_policy_error("storage", "{}", true, false).is_some()
+    assert chrome_pre_attach_policy_error("chrome_eval", "{}", false, true).is_some()
+    assert chrome_pre_attach_policy_error("wait", "{\"js\":\"1\"}", false, true).is_some()
+    assert chrome_pre_attach_policy_error("wait", "{\"ms\":100}", false, true).is_none()
+
+    // Vision isolation & safe disable (concurrent reactivate prevents disrupting other thread's attachment).
+    let coord = ChromeSessionCoordinator {}
+    let conn = ExternalChromeConnection {}
+    let _ = coord.set_session_active("th-1", true)
+    conn.set_attached(ChromeTabInfo { id: 55, url: "https://one.test" }, .Some("th-1"))
+    assert ChromeSessionCoordinator.can_capture_vision(conn, .Some("th-1"), "click", false)
+    assert !ChromeSessionCoordinator.can_capture_vision(conn, .Some("th-2"), "click", false)
+    assert !ChromeSessionCoordinator.can_capture_vision(conn, .Some("th-1"), "screenshot", false)
+    assert !ChromeSessionCoordinator.can_capture_vision(conn, .Some("th-1"), "click", true)
+    assert !ChromeSessionCoordinator.should_wrap_vision("chrome_status")
+    assert coord.disable_thread(mut conn, "th-1", true).is_none() // concurrent reactivate prevented detach
+    assert coord.disable_thread(mut conn, "other-thread", false).is_some() // last session detaches cleanly
+
+    // ChromeMcpIngress routes chrome_click restriction & formatChromeToolResult image output.
+    let img_res = format_chrome_tool_result("screenshot", "{}", .Some("QUJD"), "image/jpeg")
+    assert !img_res.is_error && img_res.content.len() == 1 && img_res.content[0].kind == "image"
+}

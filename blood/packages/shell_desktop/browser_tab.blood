@@ -1,0 +1,347 @@
+/// Browser tab groups and per-tab runtime state machine matching
+/// `src/main/browser/BrowserTabGroups.ts` and `src/main/browser/BrowserTab.ts`.
+namespace shell_desktop
+
+pub const AGENT_GROUP_ID: str = "group-agent"
+pub const AGENT_GROUP_TITLE: str = "Poracode"
+pub const AGENT_GROUP_COLOR: str = "purple"
+pub const CONSOLE_BUFFER_SIZE: u64 = 200
+
+@derive(std.Json, Eq)
+pub struct BrowserTabGroupInfo {
+    pub id: str
+    pub title: str
+    pub color: str
+    pub collapsed: bool = false
+}
+
+priv fn thread_group_color(thread_id: str) -> str {
+    let hash = 2166136261u64
+    for i in 0..thread_id.len() {
+        hash = (hash ^ thread_id.byte(i).to_u64()) * 16777619u64
+        hash = hash & 4294967295u64
+    }
+    let palette = ["blue", "purple", "pink", "orange", "green", "cyan", "yellow"]
+    palette[hash % palette.len()].clone()
+}
+
+priv fn trim_group_title(raw: str) -> str {
+    let t = raw.trim()
+    if t.len() <= 60 { return t.clone() }
+    t[0..60].clone()
+}
+
+pub struct BrowserTabGroups {
+    pub groups: Vec<BrowserTabGroupInfo> = []
+    pub tab_groups: Vec<(str, str)> = []
+}
+
+fn BrowserTabGroups.group_of(g: BrowserTabGroups, tab_id: str) -> Option<str> {
+    for (tid, gid) in g.tab_groups {
+        if tid == tab_id { return .Some(gid.clone()) }
+    }
+    .None
+}
+
+priv fn BrowserTabGroups.set_membership(mut g: BrowserTabGroups, tab_id: str, group_id: Option<str>) {
+    let next: Vec<(str, str)> = []
+    for (tid, gid) in g.tab_groups {
+        if tid != tab_id { next.push((tid.clone(), gid.clone())) }
+    }
+    if group_id is .Some(gid) {
+        next.push((tab_id.clone(), gid.clone()))
+    }
+    g.tab_groups = move next
+}
+
+fn BrowserTabGroups.has_group(g: BrowserTabGroups, group_id: str) -> bool {
+    for item in g.groups {
+        if item.id == group_id { return true }
+    }
+    false
+}
+
+fn BrowserTabGroups.prune_empty(mut g: BrowserTabGroups, live_tab_ids: [str]) {
+    let valid: Vec<(str, str)> = []
+    for (tid, gid) in g.tab_groups {
+        if slice_has_str(live_tab_ids, tid) && g.has_group(gid) {
+            valid.push((tid.clone(), gid.clone()))
+        }
+    }
+    g.tab_groups = move valid
+    let kept: Vec<BrowserTabGroupInfo> = []
+    for grp in g.groups {
+        let count = 0u64
+        for (_, gid) in g.tab_groups {
+            if gid == grp.id { count += 1 }
+        }
+        if count > 0 { kept.push(grp.clone()) }
+    }
+    g.groups = move kept
+}
+
+/// Assign a tab to a group and reorder `tab_ids` in place so group members stay contiguous.
+fn BrowserTabGroups.assign_tab(mut g: BrowserTabGroups, mut tab_ids: Vec<str>, tab_id: str, group_id: str) {
+    if !g.has_group(group_id) { return }
+    let last_member: Option<u64> = .None
+    for i in 0..tab_ids.len() {
+        if tab_ids[i] != tab_id && g.group_of(tab_ids[i]) == .Some(group_id.clone()) {
+            last_member = .Some(i)
+        }
+    }
+    g.set_membership(tab_id, .Some(group_id.clone()))
+    if last_member is .Some(after_idx) {
+        let current_idx: Option<u64> = .None
+        for i in 0..tab_ids.len() {
+            if tab_ids[i] == tab_id { current_idx = .Some(i); break }
+        }
+        if current_idx is .Some(from_idx) {
+            let reordered: Vec<str> = []
+            for i in 0..tab_ids.len() {
+                if i == from_idx { continue }
+                reordered.push(tab_ids[i].clone())
+                if i == after_idx { reordered.push(tab_id.clone()) }
+            }
+            tab_ids = move reordered
+        }
+    }
+}
+
+fn BrowserTabGroups.assign_agent_tab(
+    mut g: BrowserTabGroups,
+    mut tab_ids: Vec<str>,
+    tab_id: str,
+    thread_id: Option<str>,
+    thread_title: Option<str>,
+) -> str {
+    let (gid, title, color) = if thread_id is .Some(tid) && !tid.trim().is_empty() {
+        let clean_title = if thread_title is .Some(tt) && !trim_group_title(tt).is_empty() {
+            trim_group_title(tt)
+        } else {
+            AGENT_GROUP_TITLE.clone()
+        }
+        ("group-thread-$tid", move clean_title, thread_group_color(tid))
+    } else {
+        (AGENT_GROUP_ID.clone(), AGENT_GROUP_TITLE.clone(), AGENT_GROUP_COLOR.clone())
+    }
+    let found = false
+    for grp in mut g.groups {
+        if grp.id == gid {
+            found = true
+            if grp.title == AGENT_GROUP_TITLE && title != AGENT_GROUP_TITLE {
+                grp.title = title.clone()
+            }
+            break
+        }
+    }
+    if !found {
+        g.groups.push(BrowserTabGroupInfo { id: gid.clone(), title: move title, color: move color })
+    }
+    g.assign_tab(mut tab_ids, tab_id, gid)
+    move gid
+}
+
+fn BrowserTabGroups.rename(mut g: BrowserTabGroups, group_id: str, next_title: str) -> bool {
+    let clean = trim_group_title(next_title)
+    if clean.is_empty() { return false }
+    for grp in mut g.groups {
+        if grp.id == group_id {
+            if grp.title == clean { return false }
+            grp.title = move clean
+            return true
+        }
+    }
+    false
+}
+
+fn BrowserTabGroups.move_tab_to_target_group(
+    mut g: BrowserTabGroups,
+    tab_id: str,
+    target_tab_id: str,
+    live_tab_ids: [str],
+) {
+    let target_gid = g.group_of(target_tab_id)
+    g.set_membership(tab_id, target_gid)
+    g.prune_empty(live_tab_ids)
+}
+
+fn BrowserTabGroups.restore(mut g: BrowserTabGroups, rows: [BrowserTabGroupInfo]) {
+    g.tab_groups.clear()
+    g.groups.clear()
+    for row in rows {
+        if !row.id.trim().is_empty() && !row.title.trim().is_empty() {
+            g.groups.push(row.clone())
+        }
+    }
+}
+
+@derive(std.Json, Copy, Eq)
+pub struct DeviceEmulation {
+    pub width: u64
+    pub height: u64
+    pub scale: f64 = 1.0
+    pub mobile: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct ConsoleEntry {
+    pub ts: u64
+    pub level: str
+    pub message: str
+    pub source: str = ""
+    pub line: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct BrowserTabSnapshot {
+    @std.Json(rename: "tabId") pub tab_id: str
+    pub title: str
+    pub url: str
+    @std.Json(rename: "faviconUrl") pub favicon_url: str = ""
+    pub loading: bool = false
+    @std.Json(rename: "canGoBack") pub can_go_back: bool = false
+    @std.Json(rename: "canGoForward") pub can_go_forward: bool = false
+    @std.Json(rename: "zoomFactor") pub zoom_factor: f64 = 1.0
+    pub mobile: bool = false
+    @std.Json(rename: "devToolsVisible") pub dev_tools_visible: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum GuestShortcutAction { None, Find, Print, Reload, HardReload, GoBack, GoForward }
+
+/// Classify guest-surface keyboard chords matching `BrowserTab.ts` (`before-input-event`).
+priv fn classify_guest_shortcut(key: str, ctrl_or_cmd: bool, shift: bool, alt: bool) -> GuestShortcutAction {
+    let low = std.text.ascii_lower_str(key)
+    if low == "f5" {
+        return if shift { .HardReload } else { .Reload }
+    }
+    if !ctrl_or_cmd || alt { return .None }
+    if low == "f" && !shift { return .Find }
+    if low == "p" && !shift { return .Print }
+    if low == "r" { return if shift { .HardReload } else { .Reload } }
+    if low == "[" && !shift { return .GoBack }
+    if low == "]" && !shift { return .GoForward }
+    .None
+}
+
+pub struct BrowserTabState {
+    pub tab_id: str
+    pub surface_id: Option<u64> = .None
+    pub url: str = "about:blank"
+    pub title: str = ""
+    pub favicon_url: str = ""
+    pub loading: bool = false
+    pub can_go_back: bool = false
+    pub can_go_forward: bool = false
+    pub destroyed: bool = false
+    pub zoom_factor: f64 = 1.0
+    pub zoom_mode_isolated: bool = false
+    pub emulation: Option<DeviceEmulation> = .None
+    pub dev_tools_visible: bool = false
+    pub find_request_id: u64 = 0
+    pub clear_initial_history_on_load: bool = false
+    pub url_at_history_clear: str = ""
+    pub cdp: CdpSessionState = CdpSessionState {}
+    pub dialogs: DialogController = DialogController {}
+    pub network: NetworkCapture = NetworkCapture {}
+    pub console: Vec<ConsoleEntry> = []
+    pub init_script_ids: Vec<str> = []
+    pub last_emitted: Option<BrowserTabSnapshot> = .None
+}
+
+fn BrowserTabState.snapshot(t: BrowserTabState) -> BrowserTabSnapshot {
+    BrowserTabSnapshot {
+        tab_id: t.tab_id.clone(), title: t.title.clone(), url: t.url.clone()
+        favicon_url: t.favicon_url.clone(), loading: t.loading
+        can_go_back: t.can_go_back, can_go_forward: t.can_go_forward
+        zoom_factor: t.zoom_factor, mobile: t.emulation is .Some(e) && e.mobile
+        dev_tools_visible: t.dev_tools_visible
+    }
+}
+
+fn BrowserTabState.emit_if_changed(mut t: BrowserTabState) -> Option<BrowserTabSnapshot> {
+    let snap = t.snapshot()
+    if t.last_emitted == .Some(snap.clone()) { return .None }
+    t.last_emitted = .Some(snap.clone())
+    .Some(move snap)
+}
+
+fn BrowserTabState.attach(mut t: BrowserTabState, surface_id: u64) -> bool {
+    if t.destroyed { return false }
+    t.surface_id = .Some(surface_id)
+    t.zoom_mode_isolated = true
+    let _ = t.cdp.attach(false)
+    let _ = t.dialogs.enable(mut t.cdp)
+    t.apply_touch_emulation()
+    true
+}
+
+fn BrowserTabState.detach_surface(mut t: BrowserTabState) {
+    t.surface_id = .None
+    let _ = t.cdp.detach()
+}
+
+fn BrowserTabState.apply_touch_emulation(mut t: BrowserTabState) {
+    if t.surface_id.is_none() { return }
+    let mobile = t.emulation is .Some(e) && e.mobile
+    let params = if mobile { "{\"enabled\":true,\"maxTouchPoints\":5}" } else { "{\"enabled\":false}" }
+    let _ = t.cdp.send_command("Emulation.setTouchEmulationEnabled", params)
+}
+
+fn BrowserTabState.set_emulation(mut t: BrowserTabState, next: Option<DeviceEmulation>) -> bool {
+    if t.emulation == next { return false }
+    t.emulation = next
+    t.apply_touch_emulation()
+    true
+}
+
+fn BrowserTabState.load_url(mut t: BrowserTabState, url: str) -> bool {
+    if !is_navigation_url_allowed(url) { return false }
+    t.url = url.clone()
+    if t.surface_id.is_none() {
+        t.clear_initial_history_on_load = true
+        t.url_at_history_clear = url.clone()
+    }
+    true
+}
+
+fn BrowserTabState.on_did_navigate(mut t: BrowserTabState, url: str, can_back: bool, can_fwd: bool) {
+    t.url = url.clone()
+    t.favicon_url = ""
+    t.can_go_back = can_back
+    t.can_go_forward = can_fwd
+    t.apply_touch_emulation()
+}
+
+fn BrowserTabState.on_did_navigate_in_page(mut t: BrowserTabState, url: str, is_main_frame: bool) -> bool {
+    if !is_main_frame { return false }
+    t.url = url.clone()
+    true
+}
+
+/// 500ms post-attach history cleanup runs ONLY if the user has not navigated since initial load.
+fn BrowserTabState.should_clear_initial_history_500ms(t: BrowserTabState) -> bool {
+    !t.loading && !t.url_at_history_clear.is_empty() && t.url == t.url_at_history_clear &&
+        !t.can_go_back && !t.can_go_forward
+}
+
+fn BrowserTabState.accept_find_result(t: BrowserTabState, request_id: u64) -> bool {
+    t.find_request_id != 0 && request_id == t.find_request_id
+}
+
+/// Mobile emulation ignores desktop `zoom_factor` during element capture while
+/// keeping `zoom_factor` preserved in the tab snapshot.
+fn BrowserTabState.capture_element_clip(t: BrowserTabState, rect: CaptureRect, vp: CaptureViewport) -> PixelClip {
+    let eff_zoom = if t.emulation is .Some(e) && e.mobile { 1.0 } else { t.zoom_factor }
+    let emu_scale = if t.emulation is .Some(e) { e.scale } else { 1.0 }
+    browser_capture_clip(rect, vp, eff_zoom, emu_scale)
+}
+
+fn BrowserTabState.push_console(mut t: BrowserTabState, entry: ConsoleEntry) {
+    t.console.push(entry.clone())
+    if t.console.len() > CONSOLE_BUFFER_SIZE {
+        let next: Vec<ConsoleEntry> = []
+        for i in 1..t.console.len() { next.push(t.console[i].clone()) }
+        t.console = move next
+    }
+}

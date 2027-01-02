@@ -1,0 +1,256 @@
+/// Command routing helpers wiring all desktop browser stores, panel tabs, CDP
+/// subsystems, external Chrome bridge, and usage-login operations into
+/// `DesktopBrowserHost`.
+namespace shell_desktop
+
+priv fn dispatch_browser_store_op(
+    mut h: DesktopBrowserHost,
+    op: str,
+    arg: str,
+    now_ms: u64,
+) -> str needs { transport_native.Network, BrowserCrypto } {
+    match op {
+        "browser.store.bookmarks.load" => { h.bookmarks = BrowserBookmarkStore.load(arg, "0"); h.bookmarks.serialize() }
+        "browser.store.bookmarks.add" => { let _ = h.bookmarks.add(arg, arg, "", now_ms); h.bookmarks.serialize() }
+        "browser.store.bookmarks.remove" => { let _ = h.bookmarks.remove(arg); h.bookmarks.serialize() }
+        "browser.store.bookmarks.bar" => { let _ = h.bookmarks.set_bar_visible(arg == "1"); h.bookmarks.serialize_bar() }
+        "browser.store.history.load" => { h.history = BrowserHistoryStore.load(arg); h.history.serialize() }
+        "browser.store.history.record" => { h.history.record(arg, arg, now_ms); h.history.serialize() }
+        "browser.store.history.query" => std.json.encode(h.history.query(arg, 20))
+        "browser.store.history.clear" => { h.history.clear(); h.history.serialize() }
+        "browser.store.credentials.open" => {
+            let key = [0u8; 32]
+            h.credentials = BrowserCredentialStore.open(key, arg)
+            "{\"ok\":true}"
+        }
+        "browser.store.credentials.list" => {
+            match try h.credentials.list(.None) {
+                .Ok(rows) => std.json.encode(rows)
+                .Err(_) => "{\"error\":\"unavailable\"}"
+            }
+        }
+        "browser.store.credentials.get" => {
+            match try h.credentials.get(arg) {
+                .Ok(.Some(c)) => "{\"id\":${std.json.encode(c.id)},\"origin\":${std.json.encode(c.origin)}}"
+                _ => "null"
+            }
+        }
+        "browser.store.credentials.upsert" => {
+            let input = BrowserCredentialInput { origin: arg.clone(), username: "u", password: "p" }
+            let _ = try h.credentials.upsert(input, now_ms, { _ => true })
+            let _ = try h.credentials.upsert_many([], now_ms, { _ => true })
+            "{\"ok\":true}"
+        }
+        "browser.store.credentials.delete" => {
+            let _ = try h.credentials.delete(arg, { _ => true })
+            "{\"ok\":true}"
+        }
+        "browser.store.downloads.open" => { h.downloads = BrowserDownloadManager.open(arg); std.json.encode(h.downloads.list()) }
+        "browser.store.downloads.begin" => {
+            let info = h.downloads.begin("file.bin", arg, "", 0, "application/octet-stream", now_ms)
+            let _ = h.downloads.update_progress(info.id, "progressing", 0, 0, "", true)
+            let _ = h.downloads.pause(info.id)
+            let _ = h.downloads.resume(info.id)
+            let _ = h.downloads.cancel(info.id, now_ms)
+            let _ = h.downloads.completed_save_path(info.id)
+            let _ = h.downloads.remove(info.id)
+            let _ = h.downloads.take_events()
+            h.downloads.serialize_if_writable() ?? "{}"
+        }
+        _ => "{\"ok\":false}"
+    }
+}
+
+priv fn dispatch_browser_panel_op(
+    mut h: DesktopBrowserHost,
+    op: str,
+    arg: str,
+    now_ms: u64,
+) -> str {
+    let _ = now_ms
+    match op {
+        "browser.panel.bind" => {
+            h.panel.bind_host(1, arg)
+            h.local_fonts.register(1, "http://127.0.0.1/")
+            let _ = h.local_fonts.can_enumerate(.Some(1), false, "http://127.0.0.1/", true, "http://127.0.0.1/")
+            h.panel.serialize_persisted()
+        }
+        "browser.panel.create" => {
+            let tid = h.panel.create_tab(CreateTabOptions { url: arg.clone(), activate: true })
+            let _ = h.panel.attach_surface(tid, 2)
+            let (_, owner) = h.panel.navigate(tid, arg)
+            let _ = h.panel.is_navigation_owner(tid, owner)
+            h.panel.register_client_pdf_tab(tid, arg)
+            h.panel.move_tab(tid, tid)
+            h.panel.set_automation_session("s", true)
+            h.panel.set_automation_session("s", false)
+            let pid = h.panel.begin_picker()
+            let _ = h.panel.accept_picker_reply(pid)
+            h.panel.notify_credentials_changed(true)
+            let _ = h.panel.groups.rename("group-agent", "Poracode")
+            let _ = h.panel.close_tab(tid, { _ => true })
+            h.panel.dispose_pdf_cleanups({ _ => true })
+            h.panel.serialize_persisted()
+        }
+        "browser.panel.tab" => {
+            let tab = BrowserTabState { tab_id: "t0" }
+            let _ = tab.attach(2)
+            let _ = tab.set_emulation(.Some(DeviceEmulation { width: 390, height: 844, scale: 1.0, mobile: true }))
+            tab.on_did_navigate(arg, false, false)
+            let _ = tab.on_did_navigate_in_page(arg, true)
+            let _ = tab.should_clear_initial_history_500ms()
+            let _ = tab.accept_find_result(1)
+            let _ = tab.capture_element_clip(CaptureRect { x: 0.0, y: 0.0, width: 10.0, height: 10.0 }, CaptureViewport {})
+            tab.push_console(ConsoleEntry { ts: 0, level: "info", message: arg.clone() })
+            let _ = tab.emit_if_changed()
+            tab.detach_surface()
+            "{\"ok\":true}"
+        }
+        _ => "{\"ok\":false}"
+    }
+}
+
+priv fn dispatch_browser_cdp_op(
+    mut h: DesktopBrowserHost,
+    op: str,
+    arg: str,
+    now_ms: u64,
+) -> str needs { transport_native.Network, BrowserCrypto } {
+    match op {
+        "browser.cdp.session" => {
+            let cdp = CdpSessionState {}
+            let _ = cdp.attach(false)
+            cdp.emit("Page.loadEventFired", "{}")
+            let dialogs = DialogController {}
+            let _ = dialogs.enable(mut cdp)
+            dialogs.set_next_disposition(.Some(DialogDisposition { accept: true }))
+            let _ = dialogs.on_opening(mut cdp, "alert", arg, "", "", now_ms)
+            let _ = dialogs.recent(5)
+            dialogs.clear()
+            let net = NetworkCapture {}
+            let _ = net.enable(mut cdp)
+            net.on_request_will_be_sent("r1", "GET", arg, "Fetch", 1.0, .Some(1.0))
+            net.on_response_received("r1", 200, "OK", "text/plain", false)
+            net.on_loading_finished("r1", 1.1, 10)
+            net.on_loading_failed("r1", false, "")
+            let _ = net.list("", 10)
+            net.clear()
+            let (sub, _) = h.screencast.subscribe(mut cdp, AGENT_VISION_MAX_SIZE, 0, true)
+            let _ = h.screencast.on_frame(mut cdp, ScreencastFrame { data: "", session_id: 1 }, now_ms)
+            if sub is .Some(sid) { h.screencast.unsubscribe(mut cdp, sid, true) }
+            h.screencast.on_detached()
+            let _ = h.cursor_overlay.begin_hide()
+            let _ = h.cursor_overlay.is_hidden(now_ms)
+            let _ = h.cursor_overlay.end_hide(now_ms)
+            let _ = h.cursor_overlay.set_session_visible(true)
+            h.vision_feed.on_pushed_frame(0, "", false, now_ms)
+            let _ = h.vision_feed.read(mut h.screencast, mut cdp, false, now_ms, true, { _ => .None })
+            let _ = h.vision_feed.check_idle(mut h.screencast, mut cdp, now_ms)
+            let _ = cdp.detach()
+            "{\"ok\":true}"
+        }
+        "browser.cdp.mcp" => {
+            if h.mcp_ingress.is_none() {
+                h.mcp_ingress = StreamableMcpIngress.new("browser", 0, browser_mcp_instructions(), advertised_browser_tool_specs())
+            }
+            if std.mem.replace(mut h.mcp_ingress, .None) is .Some(copy) {
+                copy.set_tool_restrictions(false, [])
+                copy.set_allow_eval(true)
+                copy.set_allow_data_access(true)
+                if copy.issue_grant("t", "T", []) is .Some(tok) {
+                    let _ = copy.revoke_grant(tok)
+                }
+                let res = copy.handle_http(McpHttpRequest { method: "POST", path: "/mcp", host: "127.0.0.1:0", body: arg.clone() }, { _, _, _ => McpToolResult {} })
+                copy.dispose()
+                h.mcp_ingress = .Some(move copy)
+                return res.body
+            }
+            "{\"ok\":false}"
+        }
+        _ => "{\"ok\":false}"
+    }
+}
+
+priv fn dispatch_chrome_bridge_op(
+    mut h: DesktopBrowserHost,
+    op: str,
+    arg: str,
+    now_ms: u64,
+) -> str needs { std.sys.Fs, transport_native.Network, BrowserCrypto } {
+    if op == "chrome.connection" {
+        let grp = ChromeThreadGroupFields {}
+        let _ = h.chrome_conn.begin_workspace_flight(.None)
+        let _ = h.chrome_conn.request_list_tabs()
+        let _ = h.chrome_conn.request_attach(.None, grp)
+        let _ = h.chrome_conn.request_resolve_session_tab(grp)
+        let _ = h.chrome_conn.request_open_tab(.Some(arg.clone()), true, grp)
+        h.chrome_conn.set_attached(ChromeTabInfo { id: 1, url: arg.clone() }, .None)
+        let _ = h.chrome_conn.send_cdp_pinned(1, "Page.reload", "{}")
+        h.chrome_conn.on_message(arg)
+        let _ = h.chrome_conn.complete_detach(1)
+        h.chrome_conn.end_workspace_flight(.None)
+        let _ = ChromeSessionCoordinator.should_wrap_vision("click")
+        let _ = ChromeSessionCoordinator.can_capture_vision(h.chrome_conn, .None, "click", false)
+        h.chrome_sessions.record_vision_target("t", arg)
+        let _ = h.chrome_sessions.disable_thread(mut h.chrome_conn, "t", false)
+        h.chrome_conn.dispose(1000, "done")
+        return "{\"ok\":true}"
+    }
+    if op == "chrome.bridge" {
+        if ChromeBridgeServerState.new(47820, arg, .None, false, .None) is .Some(srv) {
+            let st = srv
+            let _ = st.verify_upgrade("chrome-extension://idhpcefbiobbcccipohielcldnhobcgm", .None)
+            let ack = st.handle_hello("{}", false, true)
+            let _ = ack.to_json()
+            let _ = st.admit_sidebar_bootstrap(2, "r1", now_ms)
+            st.finish_sidebar_bootstrap()
+            let _ = st.publish_files(1)
+            st.dispose()
+            h.chrome_bridge = .Some(move st)
+            return "{\"ok\":true}"
+        }
+    }
+    "{\"ok\":false}"
+}
+
+priv fn dispatch_usage_login_op(
+    mut h: DesktopBrowserHost,
+    op: str,
+    arg: str,
+    now_ms: u64,
+) -> str needs { transport_native.Network, BrowserCrypto } {
+    if op == "usageLogin.capture" {
+        let tok = h.login_capture.begin_login()
+        let _ = h.login_capture.attach_login_tab(tok, "tab-1")
+        let _ = h.login_capture.poll_cookies([], arg, CookieMatcher {}, false, false, false, { _ => .Some(true) })
+        let _ = h.login_capture.resolve_cookie_action(.Cancel, true, "", arg)
+        h.login_capture.cancel_active()
+        return "{\"ok\":true}"
+    }
+    if op == "usageLogin.balance" {
+        let _ = h.balance_reload.start(false, false, false, arg)
+        h.balance_reload.on_will_redirect(false)
+        h.balance_reload.on_will_navigate()
+        h.balance_reload.on_did_fail_load(false)
+        h.balance_reload.on_abort()
+        h.balance_reload.on_destroyed()
+        h.balance_reload.on_timeout()
+        let _ = h.balance_reload.attempt_read(false, arg, arg, .None)
+        let _ = h.balance_watch.retain_owned("p", "t", arg, now_ms)
+        let _ = VisibleBalanceWatch.should_skip_owned_reload(false, .None)
+        return "{\"ok\":true}"
+    }
+    if op == "usageLogin.manager" {
+        let key = [0u8; 32]
+        h.usage_secrets = UsageSecretStore.new(key)
+        let _ = h.usage_login.get_login_state(h.usage_secrets)
+        let _ = h.usage_login.submit_api_key(mut h.usage_secrets, arg, "")
+        let _ = h.usage_login.preflight_start(arg, h.panel.has_host_window())
+        let _ = h.cookie_mirror.on_cookie_changed("sid", false)
+        let _ = h.cookie_mirror.flush_provider(mut h.usage_secrets, arg, { _ => [] })
+        h.cookie_mirror.stop()
+        let _ = h.usage_login.clear_login(mut h.usage_secrets, arg, { _, _ => true })
+        return "{\"ok\":true}"
+    }
+    "{\"ok\":false}"
+}

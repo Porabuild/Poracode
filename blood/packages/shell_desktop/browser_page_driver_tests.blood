@@ -1,0 +1,31 @@
+namespace shell_desktop
+
+test "pageDriver v2 single-eval builder and picker protocol/script enforce version, isConnected, and Shadow DOM" {
+    // Version-2 driver reinstalls unversioned/stale drivers in 1 round-trip and rejects disconnected refs.
+    let click_js = build_click_eval("#submit")
+    assert click_js.contains("window.__poracodeBrowserDriver.version!==2")
+    assert click_js.contains("window.__poracodeBrowserDriver.click(\"#submit\")")
+    let ref_js = build_resolve_ref_eval("@e7")
+    assert ref_js.contains("!el.isConnected") && ref_js.contains("resolveRef(\"@e7\")")
+    assert build_fill_eval("input[name=q]", "hello").contains("HTMLInputElement.prototype")
+    assert build_type_eval("textarea", "abc").contains("HTMLTextAreaElement.prototype")
+    assert build_press_key_eval("Enter", false).contains("requestSubmit")
+    assert build_scroll_eval(0.0, 200.0, .None).contains("scroll(0.0,200.0,null)")
+
+    // Selector argument precedence: explicit selector wins over ref.
+    assert resolve_selector_arg(.Some("#a"), .Some("@e1"), { _ => .Some("#b") }) == .Some("#a")
+    assert resolve_selector_arg(.None, .Some("@e1"), { r => if r == "@e1" { .Some("#b") } else { .None } }) == .Some("#b")
+    assert resolve_selector_arg(.None, .Some("@e99"), { _ => .None }).is_none()
+
+    // Picker protocol payload decoding & closed Shadow DOM script generation.
+    let picked = parse_picker_payload("{\"kind\":\"picked\",\"selector\":\"#hero\",\"rect\":{\"x\":10,\"y\":20,\"width\":100,\"height\":40},\"dpr\":2,\"url\":\"https://example.com\",\"title\":\"Example\"}")
+    assert picked is .Some(.Picked { selector, width, dpr, .. }) && selector == "#hero" && width == 100.0 && dpr == 2.0
+    assert parse_picker_payload("{\"kind\":\"cancelled\"}") == .Some(.Cancelled)
+    assert parse_picker_payload("{\"kind\":\"unknown\"}").is_none()
+
+    let script = build_picker_script("tab-1", PICKER_COMMIT_ORIGIN)
+    assert script.contains("window.__lcPickerActive")
+    assert script.contains("attachShadow({mode:'closed'})")
+    assert script.contains("Click to pick element - Esc to cancel")
+    assert script.contains("poracode-picker://commit")
+}

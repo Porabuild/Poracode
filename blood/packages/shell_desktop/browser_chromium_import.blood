@@ -1,0 +1,291 @@
+/// Native Chromium browser profile discovery, OS safe-storage crypto
+/// (PBKDF2-SHA1 + AES-128-CBC + AES-256-GCM), and `poracode-hostdb-writer`
+/// import orchestration matching `chromiumImportSources.ts`,
+/// `chromiumImportCrypto.ts`, and `ChromiumImportService.ts`.
+namespace shell_desktop
+
+pub const WINDOWS_EPOCH_OFFSET_US: u64 = 11644473600000000
+
+pub struct ChromiumImportBrowser {
+    pub id: str
+    pub label: str
+    pub windows_path: str
+    pub mac_path: str
+    pub linux_path: str
+    pub flatpak_id: str
+    pub keychain_service: str
+    pub keyring_application: str
+    pub wallet_folder: str
+    pub wallet_key: str
+}
+
+priv fn chromium_import_browsers() -> Vec<ChromiumImportBrowser> {
+    [
+        ChromiumImportBrowser {
+            id: "chrome", label: "Google Chrome"
+            windows_path: "Google/Chrome/User Data", mac_path: "Google/Chrome"
+            linux_path: "google-chrome", flatpak_id: "com.google.Chrome"
+            keychain_service: "Chrome Safe Storage", keyring_application: "chrome"
+            wallet_folder: "Chrome Keys", wallet_key: "Chrome Safe Storage"
+        }
+        ChromiumImportBrowser {
+            id: "edge", label: "Microsoft Edge"
+            windows_path: "Microsoft/Edge/User Data", mac_path: "Microsoft Edge"
+            linux_path: "microsoft-edge", flatpak_id: "com.microsoft.Edge"
+            keychain_service: "Microsoft Edge Safe Storage", keyring_application: "chromium"
+            wallet_folder: "Chromium Keys", wallet_key: "Chromium Safe Storage"
+        }
+        ChromiumImportBrowser {
+            id: "brave", label: "Brave"
+            windows_path: "BraveSoftware/Brave-Browser/User Data"
+            mac_path: "BraveSoftware/Brave-Browser"
+            linux_path: "BraveSoftware/Brave-Browser", flatpak_id: "com.brave.Browser"
+            keychain_service: "Brave Safe Storage", keyring_application: "brave"
+            wallet_folder: "Brave Keys", wallet_key: "Brave Safe Storage"
+        }
+        ChromiumImportBrowser {
+            id: "chromium", label: "Chromium"
+            windows_path: "Chromium/User Data", mac_path: "Chromium"
+            linux_path: "chromium", flatpak_id: "org.chromium.Chromium"
+            keychain_service: "Chromium Safe Storage", keyring_application: "chromium"
+            wallet_folder: "Chromium Keys", wallet_key: "Chromium Safe Storage"
+        }
+    ]
+}
+
+priv fn chromium_profile_roots(
+    browser: ChromiumImportBrowser,
+    platform: str,
+    home_dir: str,
+    local_app_data: Option<str>,
+    config_dir: str,
+) -> Vec<str> {
+    if platform == "win32" {
+        let .Some(app_data) = local_app_data else { return [] }
+        return ["$app_data/${browser.windows_path}"]
+    }
+    if platform == "darwin" {
+        return ["$home_dir/Library/Application Support/${browser.mac_path}"]
+    }
+    if platform == "linux" {
+        let roots: Vec<str> = [
+            "$config_dir/${browser.linux_path}"
+            "$home_dir/.var/app/${browser.flatpak_id}/config/${browser.linux_path}"
+        ]
+        if browser.id == "chromium" {
+            roots.push("$home_dir/snap/chromium/common/chromium")
+        }
+        return move roots
+    }
+    []
+}
+
+/// Chromium's macOS v10 (1003 iters) and Linux v10/v11 (1 iter) AES-128-CBC key.
+priv fn derive_chromium_cbc_key(password: str, platform: str) -> Option<Vec<u8>> needs { BrowserCrypto } {
+    let iters = if platform == "darwin" { 1003u32 } else { 1u32 }
+    let out = Vec.filled<u8>(16, 0)
+    if BrowserCrypto.pbkdf2_sha1(password, "saltysalt", iters, mut out) != 1 { return .None }
+    .Some(move out)
+}
+
+priv fn decrypt_chromium_cbc(payload: [u8], key: [u8]) -> Option<Vec<u8>> needs { BrowserCrypto } {
+    if payload.is_empty() || (payload.len() % 16) != 0 || key.len() != 16 { return .None }
+    let iv = [32u8; 16]
+    let out = Vec.filled<u8>(payload.len(), 0)
+    let rc = BrowserCrypto.aes128cbc_open(key, iv, payload, mut out)
+    if rc == 0 { return .None }
+    let plain_len = (rc - 1).to_u64()
+    out.truncate(plain_len)
+    .Some(move out)
+}
+
+/// Linux v10 fallback: tries the keyring key first, then Chromium's empty-password key.
+priv fn decrypt_chromium_linux_cbc(payload: [u8], key: Option<Vec<u8>>) -> Option<Vec<u8>> needs { BrowserCrypto } {
+    if key is .Some(k) {
+        if decrypt_chromium_cbc(payload, k.view_of()) is .Some(pt) { return .Some(move pt) }
+    }
+    let fallback = derive_chromium_cbc_key("", "linux")?
+    decrypt_chromium_cbc(payload, fallback.view_of())
+}
+
+/// Chromium AES-256-GCM layout: `iv(12) || ciphertext(N) || tag(16)`.
+priv fn decrypt_chromium_gcm(payload: [u8], key: [u8]) -> Option<Vec<u8>> needs { BrowserCrypto } {
+    if payload.len() < 28 || key.len() != 32 { return .None }
+    let iv = payload[0..12]
+    let ct_end = payload.len() - 16
+    let ct = payload[12..ct_end]
+    let tag = payload[ct_end..payload.len()]
+    let pt = Vec.filled<u8>(ct.len(), 0)
+    if BrowserCrypto.aes256gcm_open(key, iv, ct, tag, mut pt) != 1 { return .None }
+    .Some(move pt)
+}
+
+priv fn chromium_keychain_args(service: str) -> Vec<str> {
+    ["find-generic-password", "-w", "-s", service.clone()]
+}
+
+priv fn chromium_secret_tool_args(application: str) -> Vec<str> {
+    ["lookup", "application", application.clone()]
+}
+
+priv fn chromium_kwallet_args(wallet_key: str, wallet_folder: str, wallet: str) -> Vec<str> {
+    ["--read-password", wallet_key.clone(), "--folder", wallet_folder.clone(), wallet.clone()]
+}
+
+@derive(Eq)
+pub struct ChromiumImportSourceInfo {
+    pub id: str
+    pub browser: str
+    pub browser_label: str
+    pub profile_directory: str
+    pub profile_name: str
+    pub has_passwords: bool
+    pub has_cookies: bool
+    pub app_bound_likely: bool
+}
+
+@derive(Eq)
+pub struct ChromiumImportResult {
+    pub passwords_imported: u64 = 0
+    pub passwords_skipped: u64 = 0
+    pub cookies_imported: u64 = 0
+    pub cookies_skipped: u64 = 0
+    pub app_bound_skipped: u64 = 0
+    pub errors: Vec<str> = []
+}
+
+@derive(Eq)
+pub struct ChromiumImportedCookie {
+    pub url: str
+    pub name: str
+    pub value: str
+    pub domain: str = ""
+    pub path: str = "/"
+    pub secure: bool = false
+    pub http_only: bool = false
+    pub same_site: str = "unspecified"
+    pub expiration_date: Option<u64> = .None
+}
+
+priv fn chromium_cookie_samesite(raw: i64) -> str {
+    if raw == 0 { return "no_restriction" }
+    if raw == 1 { return "lax" }
+    if raw == 2 { return "strict" }
+    "unspecified"
+}
+
+priv fn chromium_windows_epoch_to_unix_sec(expires_utc: u64) -> Option<u64> {
+    if expires_utc <= WINDOWS_EPOCH_OFFSET_US { return .None }
+    .Some((expires_utc - WINDOWS_EPOCH_OFFSET_US) / 1000000)
+}
+
+/// Classify a Chromium encrypted blob prefix (`v10`, `v11`, `v20`, or raw DPAPI).
+priv fn chromium_blob_version(blob: [u8]) -> str {
+    if blob.len() >= 3 && blob[0] == 118 && blob[1] == 49 && blob[2] == 48 { return "v10" }
+    if blob.len() >= 3 && blob[0] == 118 && blob[1] == 49 && blob[2] == 49 { return "v11" }
+    if blob.len() >= 3 && blob[0] == 118 && blob[1] == 50 && blob[2] == 48 { return "v20" }
+    "raw"
+}
+
+/// Verify Chromium v24+ cookie SHA-256(host_key) 32-byte value prefix when present.
+priv fn strip_chromium_cookie_host_digest(
+    plain: [u8],
+    host_key: str,
+    require_digest: bool,
+) -> Option<str> needs { transport_native.Network } {
+    if !require_digest {
+        return try std.text.from_utf8_slice(plain)
+    }
+    if plain.len() < 32 { return .None }
+    let .Ok(expected_hex) = try transport_native.sha256(host_key) else { return .None }
+    let actual_hex = std.enc.hex_str(plain[0..32])
+    if actual_hex != expected_hex { return .None }
+    try std.text.from_utf8_slice(plain[32..plain.len()])
+}
+
+/// Build an import cookie record from raw SQLite columns, rejecting partitioned
+/// cookies (`top_frame_site_key` non-empty) and empty host/name rows.
+priv fn build_chromium_cookie(
+    host_key: str,
+    name: str,
+    value: str,
+    path: str,
+    expires_utc: u64,
+    is_secure: bool,
+    is_http_only: bool,
+    same_site_raw: i64,
+    top_frame_site_key: str,
+) -> Option<ChromiumImportedCookie> {
+    if !top_frame_site_key.trim().is_empty() { return .None }
+    let clean_host = host_key.trim()
+    if clean_host.is_empty() || name.trim().is_empty() { return .None }
+    let bare_host = if clean_host.starts_with(".") { clean_host[1..clean_host.len()].clone() } else { clean_host.clone() }
+    if bare_host.is_empty() { return .None }
+    let scheme = if is_secure { "https" } else { "http" }
+    let norm_path = if path.starts_with("/") { path.clone() } else { "/$path" }
+    let domain = if clean_host.starts_with(".") { clean_host.clone() } else { "" }
+    .Some(ChromiumImportedCookie {
+        url: "$scheme://$bare_host$norm_path"
+        name: name.clone(), value: value.clone(), domain: move domain
+        path: move norm_path, secure: is_secure, http_only: is_http_only
+        same_site: chromium_cookie_samesite(same_site_raw)
+        expiration_date: chromium_windows_epoch_to_unix_sec(expires_utc)
+    })
+}
+
+/// Decode a Chromium Local State `os_crypt.encrypted_key` (strip `DPAPI` prefix).
+priv fn parse_chromium_local_state(raw: str) -> (Option<str>, bool) {
+    let cursor = std.json.Cursor.new(raw)
+    let .Ok(.Some(os_crypt)) = try cursor.get_field("os_crypt") else { return (.None, false) }
+    let enc_key: Option<str> = match try os_crypt.get_field("encrypted_key") {
+        .Ok(.Some(f)) => try f.as_str()
+        _ => .None
+    }
+    let has_app_bound = match try os_crypt.get_field("app_bound_encrypted_key") {
+        .Ok(.Some(f)) => (try f.as_str()).is_ok()
+        _ => false
+    }
+    (move enc_key, has_app_bound)
+}
+
+/// Discover Chromium browser profiles on disk without ever touching OS Keychain.
+priv fn discover_chromium_sources(
+    platform: str,
+    home_dir: str,
+    local_app_data: Option<str>,
+    config_dir: str,
+) -> Vec<ChromiumImportSourceInfo> needs { std.sys.Fs } {
+    let out: Vec<ChromiumImportSourceInfo> = []
+    for browser in chromium_import_browsers() {
+        let roots = chromium_profile_roots(browser, platform, home_dir, local_app_data, config_dir)
+        for root in roots {
+            let .Ok(true) = try std.sys.Fs.exists(root) else { continue }
+            let local_state_raw = local_value(local_path(root, "Local State"), 4194304)
+            let (_, app_bound) = parse_chromium_local_state(local_state_raw)
+            let .Ok(entries) = try std.sys.Fs.list(root) else { continue }
+            for entry in entries {
+                let name = entry.name.clone()
+                if name != "Default" && !name.starts_with("Profile ") { continue }
+                let profile_dir = local_path(root, name)
+                let has_pw = match try std.sys.Fs.exists(local_path(profile_dir, "Login Data")) { .Ok(v) => v, _ => false }
+                let has_ck1 = match try std.sys.Fs.exists(local_path(profile_dir, "Cookies")) { .Ok(v) => v, _ => false }
+                let has_ck2 = match try std.sys.Fs.exists(local_path(profile_dir, "Network/Cookies")) { .Ok(v) => v, _ => false }
+                let has_ck = has_ck1 || has_ck2
+                if !has_pw && !has_ck { continue }
+                out.push(ChromiumImportSourceInfo {
+                    id: "${browser.id}:$name"
+                    browser: browser.id.clone(), browser_label: browser.label.clone()
+                    profile_directory: move name, profile_name: entry.name.clone()
+                    has_passwords: has_pw, has_cookies: has_ck, app_bound_likely: app_bound
+                })
+            }
+        }
+    }
+    move out
+}
+
+/// Native helper command line for reading Chromium SQLite tables via
+/// `poracode-hostdb-writer --chromium-import-stdio`.
+priv fn chromium_import_writer_request(db_path: str, kind: str) -> str {
+    "{\"op\":\"chromium-import\",\"kind\":${std.json.encode(kind)},\"path\":${std.json.encode(db_path)}}\n"
+}

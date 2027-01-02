@@ -1,0 +1,139 @@
+namespace shell_desktop
+
+test "browserTab and BrowserTabGroups enforce isolated zoom, mobile emulation, shortcuts, history, and grouping" {
+    // Guest keyboard shortcut classifier.
+    assert classify_guest_shortcut("f", true, false, false) == .Find
+    assert classify_guest_shortcut("p", true, false, false) == .Print
+    assert classify_guest_shortcut("r", true, false, false) == .Reload
+    assert classify_guest_shortcut("r", true, true, false) == .HardReload
+    assert classify_guest_shortcut("F5", false, false, false) == .Reload
+    assert classify_guest_shortcut("F5", false, true, false) == .HardReload
+    assert classify_guest_shortcut("[", true, false, false) == .GoBack
+    assert classify_guest_shortcut("]", true, false, false) == .GoForward
+    assert classify_guest_shortcut("[", false, false, false) == .None
+    assert classify_guest_shortcut("[", true, true, false) == .None
+
+    // Tab attach sets isolated zoom, reapplies device+touch emulation on navigate & reattach.
+    let tab = BrowserTabState { tab_id: "t1", zoom_factor: 1.5 }
+    assert tab.load_url("https://example.com/start")
+    assert tab.clear_initial_history_on_load
+    assert !tab.load_url("javascript:alert(1)")
+    assert tab.attach(42) && tab.zoom_mode_isolated
+    assert tab.should_clear_initial_history_500ms()
+
+    // Subframe in-page nav ignored; main-frame tracked.
+    assert !tab.on_did_navigate_in_page("https://example.com/frame", false)
+    assert tab.url == "https://example.com/start"
+    assert tab.on_did_navigate_in_page("https://example.com/start#sec", true)
+    assert tab.url == "https://example.com/start#sec"
+
+    // Navigation prevents 500ms history wipe and reapplies mobile touch emulation.
+    let mobile = DeviceEmulation { width: 390, height: 844, scale: 1.5, mobile: true }
+    assert tab.set_emulation(.Some(mobile))
+    assert !tab.set_emulation(.Some(mobile)) // deduplicated
+    tab.on_did_navigate("https://example.com/next", true, false)
+    assert !tab.should_clear_initial_history_500ms()
+    // Mobile capture ignores stored desktop zoom (1.5) while preserving zoom_factor in snapshot.
+    let clip = tab.capture_element_clip(CaptureRect { x: 100.0, y: 50.0, width: 200.0, height: 100.0 }, CaptureViewport {})
+    assert clip == PixelClip { x: 150, y: 75, width: 300, height: 150 }
+    assert tab.snapshot().zoom_factor == 1.5 && tab.snapshot().mobile
+
+    // Detach and reattach reapplies touch emulation & isolated zoom.
+    tab.detach_surface()
+    assert tab.surface_id.is_none()
+    assert tab.attach(43) && tab.cdp.is_attached()
+
+    // Find request filtering & snapshot deduplication.
+    tab.find_request_id = 7
+    assert tab.accept_find_result(7) && !tab.accept_find_result(6)
+    assert tab.emit_if_changed().is_some()
+    assert tab.emit_if_changed().is_none()
+
+    // Tab groups: thread group title backfill, contiguous placement, rename, move & prune.
+    let groups = BrowserTabGroups {}
+    let order: Vec<str> = ["t1", "t2", "t3"]
+    let gid = groups.assign_agent_tab(mut order, "t1", .Some("th-1"), .None)
+    assert groups.groups.len() == 1 && groups.groups[0].title == AGENT_GROUP_TITLE
+    let _ = groups.assign_agent_tab(mut order, "t3", .Some("th-1"), .Some("Checkout Bug"))
+    assert groups.groups[0].title == "Checkout Bug"
+    assert order == ["t1", "t3", "t2"]
+    assert groups.rename(gid, "Renamed")
+    groups.move_tab_to_target_group("t1", "t2", order.view_of())
+    groups.move_tab_to_target_group("t3", "t2", order.view_of())
+    assert groups.groups.is_empty()
+}
+
+test "browserPanelManager enforces host security, internal pages, restore, persistence exclusions, automation, and picker" {
+    let mgr = BrowserPanelManager {}
+    // Agent creates tab before first host bind -> host window requested & stays active after restore.
+    mgr.set_automation_session("s1", true)
+    mgr.set_automation_session("s2", true)
+    assert mgr.host_window_requested == 1 && mgr.automation_active
+    let agent_tab = mgr.create_tab(CreateTabOptions {
+        url: "https://agent.test", activate: true, agent: true, thread_id: .Some("th-9"), thread_title: .Some("Work")
+    })
+    // First host bind restores legacy chrome:// internal pages -> upgrades to canonical poracode:// & keeps agent tab active.
+    let legacy = "{\"tabs\":[{\"url\":\"chrome://downloads\",\"title\":\"Downloads\"},{\"url\":\"https://docs.test\",\"title\":\"Docs\"}],\"activeIndex\":1,\"groups\":[]}"
+    mgr.bind_host(100, legacy)
+    assert mgr.active_tab_id == .Some(agent_tab.clone()) && mgr.persist_dirty
+    assert mgr.tabs.len() == 3 && mgr.tabs[1].url == "poracode://downloads"
+
+    // Host window surface ID and internal page tabs are refused by attach_surface.
+    assert !mgr.attach_surface(agent_tab, 100)
+    let dl_tab_id = mgr.tabs[1].tab_id.clone()
+    assert !mgr.attach_surface(dl_tab_id, 200)
+    assert mgr.attach_surface(agent_tab, 200)
+
+    // Internal page deduplication & if_empty semantics.
+    let dl_id = mgr.create_tab(CreateTabOptions { url: "poracode://downloads/", reveal: "drawer" })
+    assert dl_id == mgr.tabs[1].tab_id
+    let same = mgr.create_tab(CreateTabOptions { url: "https://new.test", if_empty: true })
+    assert same == dl_id
+
+    // Publish state BEFORE OpenPanel reveal on login/linked tab creation.
+    let ev_start = mgr.events.len()
+    let login_tid = mgr.create_tab(CreateTabOptions {
+        url: "https://auth.test", transient_login: true, activate: true, reveal: "drawer"
+    })
+    assert mgr.events.len() >= ev_start + 2
+    assert mgr.events[ev_start] is .State { .. }
+    assert mgr.events[ev_start + 1] == .OpenPanel { mode: "drawer" }
+
+    // Navigation race owner guard: blocked nav on internal page keeps internal page; newer nav supersedes older owner.
+    let (ok_bad, owner1) = mgr.navigate(dl_id, "javascript:alert(1)")
+    assert !ok_bad && mgr.internal_page_of(dl_id) == .Some("downloads")
+    let (ok_web, owner2) = mgr.navigate(dl_id, "https://after.test")
+    assert ok_web && mgr.internal_page_of(dl_id).is_none()
+    assert !mgr.is_navigation_owner(dl_id, owner1) && mgr.is_navigation_owner(dl_id, owner2)
+
+    // Transient login & active PDF preview tabs are excluded from persistence; normal nav away from PDF IS persisted.
+    let pdf_tab = mgr.create_tab(CreateTabOptions { url: "file:///tmp/preview.pdf#page=1" })
+    mgr.register_client_pdf_tab(pdf_tab, "file:///tmp/preview.pdf")
+    let saved1 = mgr.serialize_persisted()
+    assert !saved1.contains("auth.test") && !saved1.contains("preview.pdf")
+    let _ = mgr.navigate(pdf_tab, "https://normal-after-pdf.test")
+    let saved2 = mgr.serialize_persisted()
+    assert saved2.contains("normal-after-pdf.test")
+
+    // Close tab retries failed PDF cleanup on dispose.
+    let pdf2 = mgr.create_tab(CreateTabOptions { url: "file:///tmp/p2.pdf" })
+    mgr.register_client_pdf_tab(pdf2, "file:///tmp/p2.pdf")
+    assert mgr.close_tab(pdf2, { _ => false })
+    assert mgr.failed_pdf_cleanups.len() == 1
+    mgr.dispose_pdf_cleanups({ _ => true })
+    assert mgr.failed_pdf_cleanups.is_empty()
+
+    // Picker identity guard rejects stale replies from cancelled/replaced pickers.
+    let p1 = mgr.begin_picker()
+    let p2 = mgr.begin_picker()
+    assert !mgr.accept_picker_reply(p1)
+    assert mgr.accept_picker_reply(p2)
+    assert !mgr.accept_picker_reply(p2)
+
+    // Multi-session automation stays active until last session ends.
+    mgr.set_automation_session("s1", false)
+    assert mgr.automation_active
+    mgr.set_automation_session("s2", false)
+    assert !mgr.automation_active
+    let _ = login_tid
+}
