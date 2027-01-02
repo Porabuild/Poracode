@@ -122,10 +122,10 @@ priv fn pump_bidirectional_with_liveness(
     loop {
         if tunnel_should_stop(live) { return }
         let mask: i32 = if client.has_pending() { 1 } else if upstream.has_pending() { 2 } else {
-            hostd_transport.NetNative.tcp_poll2(client.fd, upstream.fd, 100)
+            hostd_transport.NetNative.tcp_poll2(client.fd, upstream.fd, 0)
         }
         if mask < 0 { return }
-        if mask == 0 { continue }
+        if mask == 0 { hostd_core.sleep_lending_ms(10); continue }
         if (mask & 1) != 0 || (mask & 4) != 0 {
             let n = client.read(mut buf.items.slice_mut(0, 16384))
             if n == 0 {

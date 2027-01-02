@@ -196,3 +196,54 @@ test "serve preserves explicit helper selection and drain policy" {
         "--electron-run-as-node", "--supervisor-executable", "relative"])).is_err()
     assert (try parse_serve_args(["--root", "fixture", "--shutdown-drain-ms", "-1"])).is_err()
 }
+
+priv fn join_wait_tasks(move tasks: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.tasks.Tasks } {
+    while (try tasks.pop()) is .Ok(t) { std.tasks.Task.join_ok(move t) }
+    if std.Vec.into_empty(move tasks) is .Err(rem) { join_wait_tasks(move rem) }
+}
+
+test "lending shutdown wait avoids PoolTasks slot starvation and wakes immediately" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let shutdown = std.sync.Shared.new_mutex<bool>(false)
+        let wake = new_shutdown_wake()
+        let parked = std.sync.Shared.new_atomic<u64>(0)
+        let worker_done = std.sync.Shared.new_atomic<bool>(false)
+        let count: u64 = std.num.max(8u64, std.tasks.Tasks.width() + 4u64)
+        let t_start = std.sys.Clock.now()
+        scope {
+            let daemons: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+            for _ in 0..count {
+                daemons.push(fork {
+                    let s = shutdown.share()
+                    let w = wake.share()
+                    let p = parked.share()
+                    defer std.sync.Shared.release_mutex(move s)
+                    defer release_shutdown_wake(move w)
+                    defer std.sync.Shared.release_atomic(move p)
+                    let _ = p.with { a => a.fetch_add(1, .AcqRel) }
+                    while !wait_shutdown_ms(s, w, 5000) {}
+                })
+            }
+            let worker = fork {
+                let d = worker_done.share()
+                defer std.sync.Shared.release_atomic(move d)
+                d.with { a => a.store(true, .Release) }
+            }
+            let deadline = t_start + 3_000_000_000u64
+            while (parked.with { a => a.load(.Acquire) }) < count || !(worker_done.with { a => a.load(.Acquire) }) {
+                assert std.sys.Clock.now() < deadline
+                sleep_lending_ms(1)
+            }
+            let t_wake = std.sys.Clock.now()
+            mark_shutdown(shutdown, wake)
+            std.tasks.Task.join_ok(move worker)
+            join_wait_tasks(move daemons)
+            // Waking all parked daemons via WaitFlag must not wait for the 5s timeout.
+            assert std.sys.Clock.now().saturating_sub(t_wake) < 1_000_000_000u64
+        }
+        std.sync.Shared.release_atomic(move worker_done)
+        std.sync.Shared.release_atomic(move parked)
+        release_shutdown_wake(move wake)
+        std.sync.Shared.release_mutex(move shutdown)
+    }
+}

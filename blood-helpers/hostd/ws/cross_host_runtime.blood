@@ -330,7 +330,7 @@ pub fn read_cross_host_blocking(
             let _ = relay_shared.with_mutex { mut r => r.poll_read(req_id) }
             return .Err("Cross-host thread read timed out.")
         }
-        let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, 20)
+        hostd_core.sleep_lending_ms(20)
     }
 }
 

@@ -35,6 +35,6 @@ priv fn durable_loop(svc: hostd_durable.DurableServices, ctx: hostd_http_v3.Serv
             next_memory = now + hostd_durable.MEMORY_TICK_INTERVAL_MS
             if svc.capture(now) is .Err(_) { hostd_core.log_stderr("Memory capture stopped early.") }
         }
-        let _ = hostd_core.SignalNative.wait(200)
+        if ctx.wait_shutdown_ms(200) { break }
     }
 }

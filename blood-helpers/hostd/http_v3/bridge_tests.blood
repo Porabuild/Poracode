@@ -1,16 +1,23 @@
 namespace hostd_http_v3
 
 test "transfer manifests count each attachment once before extraction" {
-    let a = hostdb.record([("part", .Str("attachment-0"))])
+    let a = hostdb.record([("part", .Str("attachment-0")), ("sourcePath", .Str("/tmp/a.png"))])
+    let b = hostdb.record([("part", .Str("attachment-1")), ("sourcePath", .Str("/tmp/a.png"))])
+    let c = hostdb.record([("part", .Str("attachment-1")), ("sourcePath", .Str(""))])
     let header = hostdb.record([("attachments", .Arr([a.clone()]))])
-    let package = hostdb.imports.Package { header, parts: [hostdb.imports.Part {
-        name: "attachment-0", at: 0, len: MAX_ATTACHMENT_BYTES, sha256: "",
-    }] }
+    let package = hostdb.imports.Package { header, parts: [
+        hostdb.imports.Part { name: "attachment-0", at: 0, len: MAX_ATTACHMENT_BYTES, sha256: "" },
+        hostdb.imports.Part { name: "attachment-1", at: MAX_ATTACHMENT_BYTES, len: 1, sha256: "" },
+    ] }
     assert validate_attachments(package).is_ok()
     package.parts[0].len += 1
     assert validate_attachments(package).is_err()
     package.parts[0].len = 1
     package.header.set("attachments", .Arr([a.clone(), a.clone()]))
+    assert validate_attachments(package).is_err()
+    package.header.set("attachments", .Arr([a.clone(), b]))
+    assert validate_attachments(package).is_err()
+    package.header.set("attachments", .Arr([c]))
     assert validate_attachments(package).is_err()
     package.header.set("attachments", .Arr(Vec.filled<hostdb.J>(201, a)))
     assert validate_attachments(package).is_err()

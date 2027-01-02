@@ -191,6 +191,7 @@ for (const [width, mode, allow] of [
       });
       await page.goto("about:blank");
       await start(page, host);
+      const settledBefore = await settings(page);
       const from = mode === "terminal" ? "CLI" : "Chat";
       const to = mode === "terminal" ? "Chat" : "CLI";
       const target =
@@ -217,7 +218,13 @@ for (const [width, mode, allow] of [
           "true",
         );
         assert.deepEqual(writes, []);
-        assert.deepEqual(await settings(page), before);
+        assert.deepEqual(await settings(page), settledBefore);
+        const seededKeys = Object.keys(settledBefore).filter((k) => !(k in before));
+        assert.ok(
+          seededKeys.every((k) => k === "workspaces"),
+          `unexpected boot-seeded settings keys: ${seededKeys.join(", ")}`,
+        );
+        for (const [k, v] of Object.entries(before)) assert.deepEqual(settledBefore[k], v);
       } else {
         const reply = await result;
         assert.equal(reply.status(), 200);

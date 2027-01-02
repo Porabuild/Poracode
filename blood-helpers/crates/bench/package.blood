@@ -1,6 +1,5 @@
 Package {
     name: "bench"
-    entry: "bench.main"
     ffi: Ffi {}
     deps: [
         Dep { name: "router", caps: [], allow_ffi: true }

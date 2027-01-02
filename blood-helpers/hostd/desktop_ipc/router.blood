@@ -39,7 +39,7 @@ pub fn DesktopHostRouter.handle_dispose(mut r: DesktopHostRouter, ctx: hostd_htt
     ctx.managed_ssh.with_mutex { mut ssh => ssh.begin_shutdown() }
     let _ = r.native_requests.cancel_all("Backend host is disposing.")
     ctx.managed_ssh.with_mutex { mut ssh => ssh.clean_shutdown() }
-    ctx.shutdown.with_mutex { mut s => { s = true } }
+    ctx.mark_shutdown()
 }
 
 priv fn DesktopHostRouter.handle_v19_message(
@@ -200,7 +200,7 @@ pub fn serve_desktop_v19_connection(
     let .Some(hello_bytes) = encode_json_frame(local_hello_frame(cfg.local_role)) else { return }
     if !conn.write_all(hello_bytes) { return }
     let deadline: Option<u64> = if cfg.enforce_deadline { .Some(hostd_core.now_unix_ms() + 5000) } else { .None }
-    let .Some(peer_hello) = read_json_frame_polled(conn, .Some(ctx.shutdown.share()), FRAMED_IPC_MAX_HELLO_BYTES, deadline) else { return }
+    let .Some(peer_hello) = read_json_frame_polled_wake(conn, .Some(ctx.shutdown.share()), ctx.shutdown_wake, FRAMED_IPC_MAX_HELLO_BYTES, deadline) else { return }
     if !verify_peer_hello_with_config(peer_hello, cfg) { return }
     if !conn.is_pipe {
         let _ = hostd_transport.NetNative.tcp_set_read_timeout(conn.fd, 0)
@@ -227,16 +227,35 @@ priv fn desktop_loop(conn: hostd_transport.Conn, ctx: hostd_http_v3.ServerContex
     needs { std.sys.Fs, std.sys.Clock, hostd_device_workspace.DeviceNative, oscrypto.Native, oscrypto.Digests, hostdb.Engine, hostdb.Zlib, hostd_core.CryptoNative,
         hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
     let budget = ActionBudget {}
+    let last_active_ms = hostd_core.now_unix_ms()
     while !(ctx.shutdown.with_mutex { mut stop => stop }) {
         if router.initialized {
             if !drain_native_events(ctx, conn, mut router) || !drain_supervisor(ctx, conn, mut router) ||
                 !service_browser(ctx, conn, mut router) || !drain_actions(conn, replies, mut budget) { return }
-            let ready = hostd_transport.NetNative.ipc_ready(conn.fd, if conn.is_pipe { 1 } else { 0 }, 25)
+            let ready = hostd_transport.NetNative.ipc_ready(conn.fd, if conn.is_pipe { 1 } else { 0 }, 0)
             if ready < 0 { return }
-            if ready == 0 { continue }
+            if ready == 0 {
+                if budget.count > 0 {
+                    match replies.recv_timeout(5_000_000u64) {
+                        .Ok(reply) => {
+                            if !write_action_reply(conn, reply, mut budget) { return }
+                            if !drain_actions(conn, replies, mut budget) { return }
+                            last_active_ms = hostd_core.now_unix_ms()
+                        },
+                        .Err(.Timeout) => (),
+                        .Err(.Closed) => return,
+                    }
+                } else {
+                    let now = hostd_core.now_unix_ms()
+                    let busy = !router.calls.is_empty() || !router.browser.is_empty() || now.saturating_sub(last_active_ms) < 200
+                    if ctx.wait_shutdown_ms(if busy { 2 } else { 20 }) { return }
+                }
+                continue
+            }
         }
-        let .Some(msg) = read_json_frame_polled(conn, .Some(ctx.shutdown.share()), FRAMED_IPC_MAX_FRAME_BYTES, .None) else { return }
-        let outcome = router.handle_v19_message(ctx, jobs, mut budget, msg, hostd_core.now_unix_ms())
+        let .Some(msg) = read_json_frame_polled_wake(conn, .Some(ctx.shutdown.share()), ctx.shutdown_wake, FRAMED_IPC_MAX_FRAME_BYTES, .None) else { return }
+        last_active_ms = hostd_core.now_unix_ms()
+        let outcome = router.handle_v19_message(ctx, jobs, mut budget, msg, last_active_ms)
         for frame_json in outcome.frames {
             let .Some(frame) = encode_json_frame(frame_json) else { return }
             if !conn.write_all(frame) { return }

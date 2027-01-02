@@ -66,6 +66,7 @@ fn chrome_row_theme(s:Model,t:poraui.theme.Theme,sidebar:bool) -> poraui.theme.T
 fn chrome_nav_row(s:Model,mut v:ui.View<Msg>,key:str,name:str,value:str,t:poraui.theme.Theme,
     spec:ActionStyle,sidebar:bool,move msg:Msg) {
     let theme=chrome_row_theme(s,t,sidebar)
+    if !sidebar && !spec.active {theme.surface_secondary=theme.default}
     let id=v.scope_id().child(key).child(if spec.inline_trailing {"visible-caption"} else {"action"})
     let hovered = !spec.disabled && v.is_hovered(id)
     // Give the trigger normal pointer feedback until its preview is
@@ -93,13 +94,15 @@ fn rail_glyph(s:Model,mut v:ui.View<Msg>,key:str,name:str,mark:poraui.theme.Icon
 
 priv fn header_action(s:Model,mut v:ui.View<Msg>,key:str,name:str,mark:Lucide,t:poraui.theme.Theme,
     disabled:bool,move msg:Msg,toggle:Option<bool> = .None,subtle:bool = false) {
+    let p=s.appearance_ui.css.view().paint
+    let base=sidebar_row_base(s)
     let row=chrome_row_theme(s,t,true)
-    let press=poraui.core.rgba32(s.appearance_ui.css.view().paint.ghost_button_bg_pressed)
-    row.surface_secondary=srgb_over_ink(sidebar_row_base(s),press)
+    row.default_hover=.Some(srgb_over_ink(base,poraui.core.rgba32(p.ghost_button_bg_hover)))
+    row.surface_secondary=srgb_over_ink(base,poraui.core.rgba32(p.ghost_button_bg_pressed))
     let hovered=!disabled && v.is_hovered(v.scope_id().child(key).child("action"))
     let rest=if subtle {
         let ground=control_ground(mut v,t.background)
-        grouped_ink(poraui.core.with_alpha(t.muted,poraui.core.rgba32(s.appearance_ui.css.view().paint.icon_button_subtle).a),ground)
+        grouped_ink(poraui.core.with_alpha(t.muted,poraui.core.rgba32(p.icon_button_subtle).a),ground)
     } else {t.muted}
     action_with_leading(mut v,key,name,"",row,ActionStyle {
         width:HEADER_ACTION,height:HEADER_ACTION,center:true,label:false,inset:0.0,gap:0.0,radius:s.appearance_ui.css.view().metrics.button_radius,disabled,toggle

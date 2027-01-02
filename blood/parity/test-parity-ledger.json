@@ -4,7 +4,7 @@
     "renderer": 1369,
     "main": 139,
     "protocol": 17,
-    "declarations": 14913
+    "declarations": 14914
   },
   "suites": [
     {
@@ -22538,7 +22538,7 @@
     {
       "source": "src/renderer/pwa/fonts/DesktopFontAccessPrompt.test.tsx",
       "domain": "src/renderer/pwa",
-      "digest": "07e28ce5808d43df4a7b954c0a3892626a0d5c7e57a62ebe944775ef09f88677",
+      "digest": "dd4d4c481b250b70bd7e4e53e279ed9827ff8783ee34ef34d0c94d22aa5bbb0b",
       "cases": [
         "asks without blocking the app and requests font access from the primary gesture",
         "does not ask when permission is %s",
@@ -22549,7 +22549,8 @@
         "postpones the ask when closed instead of recording a refusal",
         "does not ask again after the user declines",
         "does not query or ask on compact mobile layouts",
-        "closes after the browser refuses access"
+        "closes after the browser refuses access",
+        "anchors at bottom-1rem on draft views and lifts to bottom-10rem on thread and experiment views"
       ],
       "mapped": {
         "1": ["lane-d-pwa-desktop-font-access"],
@@ -22561,9 +22562,10 @@
         "7": ["lane-d-pwa-desktop-font-access"],
         "8": ["lane-d-pwa-desktop-font-access"],
         "9": ["lane-d-pwa-desktop-font-access"],
-        "10": ["lane-d-pwa-desktop-font-access"]
+        "10": ["lane-d-pwa-desktop-font-access"],
+        "11": ["lane-d-pwa-desktop-font-access"]
       },
-      "verifiedCases": 10,
+      "verifiedCases": 11,
       "status": "verified"
     },
     {

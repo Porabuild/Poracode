@@ -139,7 +139,10 @@ export async function forwardPanel(width, exercise, options = {}) {
         await page.goto(link);
         await settings;
         if (width < 768) await tap("More");
-        else await tap("Git");
+        else {
+          await tap("Fork smoke source");
+          await tap("Git");
+        }
         await tap("Ports");
         await button("Forward a port").waitFor();
         await exercise({ page, ctx, url, state, button, tap, requests });

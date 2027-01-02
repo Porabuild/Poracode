@@ -352,7 +352,7 @@ pub fn open_ssh_tunnel(
                 TunnelNative.close(handle)
                 return .Err(.Plain { name: "AbortError", message: "The SSH operation was cancelled." })
             }
-            let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, 20)
+            hostd_core.sleep_lending_ms(20)
         }
     }
 }

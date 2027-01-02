@@ -188,6 +188,6 @@ pub fn watch_loop(move ctx: ServerContext) needs { hostd_transport.NetNative, ho
             if (ctx.shutdown.with_mutex { mut s => s }) { return }
             check_watch(ctx, pid, n)
         }
-        let _ = hostd_core.SignalNative.wait(200)
+        if ctx.wait_shutdown_ms(200) { break }
     }
 }

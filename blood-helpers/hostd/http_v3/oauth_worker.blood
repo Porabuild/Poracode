@@ -169,7 +169,7 @@ pub fn oauth_loop(move ctx: ServerContext)
             if grant.waiting != 0 && !grant.outcome.is_null() { auth_reply(ctx, grant.waiting, grant.outcome) }
             else { grants.insert(id.clone(), move grant) }
         }
-        if next.is_none() { let _ = hostd_core.SignalNative.wait(50) }
+        if next.is_none() && ctx.wait_shutdown_ms(50) { break }
     }
     for id in grants.keys() {
         if grants.get_view(id) is .Some(g) && g.socket >= 0 { hostd_transport.NetNative.tcp_close(g.socket) }

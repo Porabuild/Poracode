@@ -25,11 +25,11 @@ export function DesktopFontAccessPrompt({
   const compactLayout = useCompactLayout();
   const terminalFontFamily = useSharedSettings((state) => state.terminalFontFamily);
   const sharedSettingsHydrated = useSharedSettings((state) => state.sharedSettingsHydrated);
-  const viewHasComposer = useAppStore(
-    (state) =>
-      state.view.kind === "draft" ||
-      state.view.kind === "thread" ||
-      state.view.kind === "experiment",
+  // Only thread and experiment views dock a composer along the bottom edge;
+  // on desktop draft views the composer is centered and the news line / release
+  // note card occupy the lower slack, so lifting by 10rem covers them.
+  const viewHasBottomComposer = useAppStore(
+    (state) => state.view.kind === "thread" || state.view.kind === "experiment",
   );
   const [permission, setPermission] = useState<PermissionState | null | undefined>(undefined);
   const [permanentlyDeclined] = useState(() => hasDesktopFontAccessPromptBeenDeclined());
@@ -102,7 +102,7 @@ export function DesktopFontAccessPrompt({
       aria-modal="false"
       aria-live="polite"
       className={`m-page-edge-action fixed right-4 ${
-        viewHasComposer
+        viewHasBottomComposer
           ? "bottom-[calc(10rem+env(safe-area-inset-bottom))]"
           : "bottom-[calc(1rem+env(safe-area-inset-bottom))]"
       } z-40 flex w-[380px] max-w-[calc(100vw-2rem)] flex-col gap-3 p-4`}

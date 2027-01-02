@@ -27,5 +27,8 @@ Without `needs`, both entries build.
 ## Workaround and removal
 
 `crates/contracts/delivery` is a package of its own whose `main` calls
-`bench.delivery`. Once the reproduction builds, build `bench.delivery`
-directly and remove that package.
+`bench.delivery`. Because `bench_delivery` depends on `bench`, Blood 0.0.30
+also treats `bench` as a non-root package and refuses `needs` on `bench.main`,
+so `crates/contracts/bench_runner` owns the `bench.run` release entry. Once the
+reproduction builds, build `bench.delivery` and `bench.main` directly and remove
+both wrapper packages.

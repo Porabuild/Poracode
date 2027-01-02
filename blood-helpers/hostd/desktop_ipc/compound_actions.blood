@@ -148,13 +148,18 @@ priv fn action_worker(ctx: hostd_http_v3.ServerContext, jobs: std.sync.Channel<A
     }
 }
 
+priv fn write_action_reply(conn: hostd_transport.Conn, reply: ActionReply, mut budget: ActionBudget) -> bool
+    needs { hostd_transport.NetNative } {
+    budget.count -= 1
+    budget.bytes -= reply.size
+    let .Some(frame) = encode_json_frame(reply.json) else { return false }
+    conn.write_all(frame)
+}
+
 priv fn drain_actions(conn: hostd_transport.Conn, replies: std.sync.Channel<ActionReply>,
     mut budget: ActionBudget) -> bool needs { hostd_transport.NetNative } {
     while replies.try_recv() is .Ok(reply) {
-        budget.count -= 1
-        budget.bytes -= reply.size
-        let .Some(frame) = encode_json_frame(reply.json) else { return false }
-        if !conn.write_all(frame) { return false }
+        if !write_action_reply(conn, reply, mut budget) { return false }
     }
     true
 }

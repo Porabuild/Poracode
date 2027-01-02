@@ -114,7 +114,7 @@ pub fn action_with_leading(mut v:ui.View<Msg>,key:str,name:str,value:str,t:porau
             hover_bg:.Some(if spec.disabled {surface} else {poraui.ink(hover)})
             pressed_bg:.Some(if spec.disabled {surface} else {poraui.ink(down)})
         }
-        if !menu && !spec.disabled && spec.muted_icon {
+        if !spec.disabled && spec.muted_icon {
             let target=owner.child(if spec.option {"option"} else {"action"})
             let edge=if v.is_hovered(target) {down} else {css_over(down,t.focus)}
             base.border=.Some(surface)
