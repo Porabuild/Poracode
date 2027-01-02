@@ -8,7 +8,7 @@ pub struct FdLineReader {
 
 pub fn FdLineReader.new() -> FdLineReader {
     FdLineReader {
-        buf: std.bytes.Bytes.new(),
+        buf: std.bytes.Bytes.with_capacity(65536),
         scratch: Vec.filled<u8>(65536, 0),
         pos: 0,
     }
@@ -20,7 +20,7 @@ pub fn FdLineReader.read_line(mut r: FdLineReader, fd: i64, max_bytes: u64) -> O
     let oversized = false
     loop {
         if r.pos >= r.buf.len() {
-            r.buf = std.bytes.Bytes.new()
+            r.buf.clear()
             r.pos = 0
             let n = NetNative.fd_read(fd, mut r.scratch.items.slice_mut(0, 65536))
             if n == 0 {
@@ -35,7 +35,7 @@ pub fn FdLineReader.read_line(mut r: FdLineReader, fd: i64, max_bytes: u64) -> O
             if n < 0 { return .None }
             r.buf.push_bytes(r.scratch.view_of()[0..n.to_u64()])
         }
-        let nl = std.bytes.find(r.buf, r.pos, r.buf.len(), "\n")
+        let nl = std.bytes.find_byte(r.buf.view_of(), r.pos, r.buf.len(), 10u8)
         let end = if nl < r.buf.len() { nl } else { r.buf.len() }
         if end > r.pos {
             let chunk_len = end - r.pos

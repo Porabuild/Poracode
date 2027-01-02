@@ -109,11 +109,15 @@ priv fn stored_generation(conn: hostdb.Db) -> Option<str> needs { hostdb.Sqlite 
     .Some(generation.clone())
 }
 
-pub fn assert_search_ready(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
-    let generation = stored_generation(conn)?
-    if (generation ?? "") != SEARCH_GENERATION {
-        fail hostdb.failed("Conversation search projection requires an owning startup upgrade.")
-    }
+priv const SEARCH_TRIGGERS_COUNT_SQL: str = r#"SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name IN (
+  'search_runtime_item_key_move',
+  'search_thread_runtime_item_stream_chunks_owner_move',
+  'search_thread_runtime_item_stream_heads_owner_move',
+  'search_head_block_owner_move'
+)"#
+
+priv fn assert_search_triggers(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if conn.int(SEARCH_TRIGGERS_COUNT_SQL, [])? == 4 { return }
     for name in ["search_runtime_item_key_move", "search_thread_runtime_item_stream_chunks_owner_move",
                  "search_thread_runtime_item_stream_heads_owner_move", "search_head_block_owner_move"] {
         let sql = "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?"
@@ -121,15 +125,23 @@ pub fn assert_search_ready(conn: hostdb.Db) needs { hostdb.Sqlite } fails { host
     }
 }
 
+pub fn assert_search_ready(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let generation = stored_generation(conn)?
+    if (generation ?? "") != SEARCH_GENERATION {
+        fail hostdb.failed("Conversation search projection requires an owning startup upgrade.")
+    }
+    assert_search_triggers(conn)?
+}
+
 pub fn ensure_search_generation(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
     let missing = "Conversation search index metadata is missing."
     let .Some(generation) = stored_generation(conn)? else { fail hostdb.failed(missing) }
-    if generation == SEARCH_GENERATION { return assert_search_ready(conn)? }
+    if generation == SEARCH_GENERATION { return assert_search_triggers(conn)? }
     conn.begin()?
     defer conn.finish()
     let .Some(current) = stored_generation(conn)? else { fail hostdb.failed(missing) }
     // Another connection may have rebuilt it while this one waited.
-    if current == SEARCH_GENERATION { return assert_search_ready(conn)? }
+    if current == SEARCH_GENERATION { return assert_search_triggers(conn)? }
     rebuild_search(conn)?
     conn.commit()?
 }

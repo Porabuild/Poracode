@@ -207,10 +207,20 @@ pub fn Rows.blob(rows: Rows, i: u64) -> Vec<u8> needs { Sqlite } fails { Fault }
     column_bytes(rows, i)
 }
 pub fn Rows.int_opt(rows: Rows, i: u64) -> Option<i64> needs { Sqlite } fails { Fault } {
-    if rows.is_null(i) { .None } else { .Some(rows.int(i)?) }
+    let col = i.to_i32()
+    let kind = Sqlite.kind(rows.handle, col)
+    if kind == 5 { return .None }
+    if kind != 1 { fail wrong_kind(rows, i) }
+    .Some(Sqlite.int(rows.handle, col))
 }
 pub fn Rows.text_opt(rows: Rows, i: u64) -> Option<str> needs { Sqlite } fails { Fault } {
-    if rows.is_null(i) { .None } else { .Some(rows.text(i)?) }
+    let col = i.to_i32()
+    let kind = Sqlite.kind(rows.handle, col)
+    if kind == 5 { return .None }
+    if kind != 3 { fail wrong_kind(rows, i) }
+    .Some(owned_text(column_bytes(rows, i)) catch {
+        std.Malformed { .. } => fail failed("${utf8_problem(column_bytes(rows, i))} at index $i")
+    })
 }
 pub fn Rows.cell(rows: Rows, i: u64) -> Cell needs { Sqlite } {
     match Sqlite.kind(rows.handle, i.to_i32()) {
@@ -244,30 +254,30 @@ pub fn Rows.run(rows: Rows) needs { Sqlite } fails { Fault } {
 
 // The first column of the row that must exist.
 pub fn Db.int(db: Db, sql: str, args: [Arg]) -> i64 needs { Sqlite } fails { Fault } {
-    let rows = db.query(sql, args)?
+    let rows = db.cached(sql, args)?
     defer rows.end()
     rows.expect()?
     rows.int(0)?
 }
 pub fn Db.text(db: Db, sql: str, args: [Arg]) -> str needs { Sqlite } fails { Fault } {
-    let rows = db.query(sql, args)?
+    let rows = db.cached(sql, args)?
     defer rows.end()
     rows.expect()?
     rows.text(0)?
 }
 // The same without a row, as `.optional()`. A NULL is still a wrong type.
 pub fn Db.find_int(db: Db, sql: str, args: [Arg]) -> Option<i64> needs { Sqlite } fails { Fault } {
-    let rows = db.query(sql, args)?
+    let rows = db.cached(sql, args)?
     defer rows.end()
     if rows.next()? { .Some(rows.int(0)?) } else { .None }
 }
 pub fn Db.find_text(db: Db, sql: str, args: [Arg]) -> Option<str> needs { Sqlite } fails { Fault } {
-    let rows = db.query(sql, args)?
+    let rows = db.cached(sql, args)?
     defer rows.end()
     if rows.next()? { .Some(rows.text(0)?) } else { .None }
 }
 pub fn Db.exists(db: Db, sql: str, args: [Arg]) -> bool needs { Sqlite } fails { Fault } {
-    let rows = db.query(sql, args)?
+    let rows = db.cached(sql, args)?
     defer rows.end()
     rows.next()?
 }
@@ -275,7 +285,7 @@ pub fn Db.exists(db: Db, sql: str, args: [Arg]) -> bool needs { Sqlite } fails {
 pub fn Db.holds(db: Db, sql: str, args: [Arg]) -> bool needs { Sqlite } fails { Fault } { db.int(sql, args)? != 0 }
 // The first column of every row.
 pub fn Db.texts(db: Db, sql: str, args: [Arg]) -> Vec<str> needs { Sqlite } fails { Fault } {
-    let rows = db.query(sql, args)?
+    let rows = db.cached(sql, args)?
     defer rows.end()
     let found: Vec<str> = []
     while rows.next()? { found.push(rows.text(0)?) }
@@ -299,8 +309,8 @@ pub fn Db.register_search_text(db: Db) needs { Sqlite } fails { Fault } {
 //     defer db.finish()
 //     ...
 //     db.commit()?
-pub fn Db.begin(db: Db) needs { Sqlite } fails { Fault } { db.batch("BEGIN IMMEDIATE")? }
-pub fn Db.begin_deferred(db: Db) needs { Sqlite } fails { Fault } { db.batch("BEGIN DEFERRED")? }
+pub fn Db.begin(db: Db) needs { Sqlite } fails { Fault } { let _ = db.run_cached("BEGIN IMMEDIATE", [])? }
+pub fn Db.begin_deferred(db: Db) needs { Sqlite } fails { Fault } { let _ = db.run_cached("BEGIN DEFERRED", [])? }
 // One snapshot for all lookups of a list, unless the caller has a transaction.
 // Otherwise each lookup locks the file again and may see a later state.
 //     let own = db.begin_snapshot()?
@@ -310,8 +320,12 @@ pub fn Db.begin_snapshot(db: Db) -> bool needs { Sqlite } fails { Fault } {
     if own { db.begin_deferred()? }
     own
 }
-pub fn Db.commit(db: Db) needs { Sqlite } fails { Fault } { db.batch("COMMIT")? }
-pub fn Db.finish(db: Db) needs { Sqlite } { if !db.is_autocommit() { db.attempt("ROLLBACK") } }
+pub fn Db.commit(db: Db) needs { Sqlite } fails { Fault } { let _ = db.run_cached("COMMIT", [])? }
+pub fn Db.finish(db: Db) needs { Sqlite } {
+    if !db.is_autocommit() {
+        let _ = db.run_cached("ROLLBACK", []) catch { Fault { .. } => 0i64 }
+    }
+}
 
 pub fn Db.open_blob(db: Db, table: str, column: str, row: i64) -> Blob needs { Sqlite } fails { Fault } {
     let handle = provide { std.mem.Arena } {

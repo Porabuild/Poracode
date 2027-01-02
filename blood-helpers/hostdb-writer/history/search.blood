@@ -99,8 +99,8 @@ priv fn search_conversations(conn: hostdb.Db, params: hostdb.J) -> hostdb.J need
         let rows = conn.cached(sql, args)?
         defer rows.end()
         while rows.next()? {
+            if found.len().to_i64() == limit { more = true; break }
             let hit = read_hit(rows)?
-            if found.len().to_i64() == limit { more = true; continue }
             last = .Some(rows.int(0)?)
             found.push(hit)
         }

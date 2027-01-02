@@ -69,34 +69,62 @@ priv fn tone(kind: syntax.Tone) -> Highlight {
     }
 }
 
-pub fn code_lines(text: str, language: str) -> Vec<RichLine> {
+priv fn scalar_count(text: str) -> u64 {
+    let bytes: [u8] = text
+    let n = bytes.len()
+    let count = 0u64
+    for i in 0..n {
+        if (bytes[i] & 0xc0u8) != 0x80u8 { count += 1 }
+    }
+    count
+}
+
+priv fn code_lines_with_longest(text: str, language: str) -> (Vec<RichLine>, u64) {
     let highlighter = syntax.start(if language.is_empty() { "generic" } else { language.clone() })
     let lines: Vec<RichLine> = []
     let spans: Vec<syntax.Span> = []
+    let bytes: [u8] = text
+    let total = bytes.len()
+    let longest = 0u64
     let offset = 0u64
-    while offset < text.len() {
-        let end = text.find_from("\n", offset) ?? text.len()
-        let raw = text[offset..end].clone()
-        let line = RichLine {}
+    while offset < total {
+        let end = std.bytes.find_byte(bytes, offset, total, 10u8)
+        let raw: view str = text[offset..end]
+        let raw_bytes = bytes[offset..end]
+        let line_chars = scalar_count(raw)
+        if line_chars > longest { longest = line_chars }
         spans.clear()
         syntax.lex_line(mut highlighter, raw, mut spans)
-        let previous = ""
+        let parts = Vec.with_capacity<RichPiece>(spans.len())
+        let prev_kind: u8 = 0u8
         for span in spans {
-            let item = raw[span.start..span.end].clone()
             let color = tone(span.tone)
             // A contextual word after a member selector can be an
             // identifier even if the lexer recognized it as a keyword.
             if span.tone != .Space && span.tone != .Comment && span.tone != .StringLit {
-                if previous == "." {
-                    color = if span.end < raw.len() && raw.byte(span.end) == 40 { .Call } else { .Property }
-                } else if previous == "let" || previous == "const" || previous == "var" { color = .Name }
-                previous = item.clone()
+                if prev_kind == 1u8 {
+                    color = if span.end < raw_bytes.len() && raw_bytes[span.end] == 40u8 { .Call } else { .Property }
+                } else if prev_kind == 2u8 { color = .Name }
+                let slen = span.end - span.start
+                if slen == 1 && raw_bytes[span.start] == 46u8 {
+                    prev_kind = 1u8
+                } else if (slen == 3 && (raw[span.start..span.end] == "let" || raw[span.start..span.end] == "var")) ||
+                    (slen == 5 && raw[span.start..span.end] == "const") {
+                    prev_kind = 2u8
+                } else {
+                    prev_kind = 0u8
+                }
             }
-            line.parts.push(RichPiece { text: move item, monospace: true, tone: color })
+            parts.push(RichPiece { text: raw[span.start..span.end].clone(), monospace: true, tone: color })
         }
-        lines.push(move line)
+        lines.push(RichLine { parts: move parts })
         offset = end + 1
     }
+    (move lines, longest)
+}
+
+pub fn code_lines(text: str, language: str) -> Vec<RichLine> {
+    let (lines, _) = code_lines_with_longest(text, language)
     move lines
 }
 
@@ -197,10 +225,16 @@ priv fn list_item(mut layers: Vec<ListLevel>, kind: md.ListKind, position: md.It
 }
 
 pub fn Markdown.parse(text: str) -> Markdown {
+    let empty: Vec<RichBlock> = []
+    markdown_parse_reusing(text, mut empty, false)
+}
+
+priv fn markdown_parse_reusing(text: str, mut prior_blocks: Vec<RichBlock>, default_wrap: bool) -> Markdown {
     let doc = Markdown { raw: text.clone() }
     let depth = 0u64
     let levels: Vec<ListLevel> = []
     let marker = ""
+    let prior_code_idx = 0u64
     md.parse_events(text, .Gfm) { batch, mut parser =>
         for i in 0..batch.events.len() {
             let item = RichBlock { depth, indent: levels.len() }
@@ -235,13 +269,34 @@ pub fn Markdown.parse(text: str) -> Markdown {
                     let data = std.text.from_utf8_slice(span.slice(batch.text)) ?? ""
                     item.source = if data.ends_with("\n") { data[0..data.len() - 1].clone() } else { move data }
                     if item.source.is_empty() { continue }
-                    item.lines = code_lines(item.source,item.language)
-                    for line in item.lines {
-                        let count = 0u64
-                        for span in line.parts {
-                            for _c in span.text.chars() { count += 1 }
+                    item.wrap = default_wrap
+                    // Reuse already-lexed lines for settled code blocks when streaming appends later content.
+                    while prior_code_idx < prior_blocks.len() && prior_blocks[prior_code_idx].kind != .Code {
+                        prior_code_idx += 1
+                    }
+                    let reused = false
+                    if prior_code_idx < prior_blocks.len() {
+                        let prev_match = prior_blocks[prior_code_idx].language == item.language &&
+                            prior_blocks[prior_code_idx].source == item.source
+                        if prev_match {
+                            item.lines = std.mem.replace(mut prior_blocks[prior_code_idx].lines, [])
+                            item.longest = prior_blocks[prior_code_idx].longest
+                            item.wrap = prior_blocks[prior_code_idx].wrap
+                            item.left = std.num.min(prior_blocks[prior_code_idx].left, item.longest)
+                            item.resolved_language = std.mem.replace(mut prior_blocks[prior_code_idx].resolved_language, "")
+                            reused = true
+                        } else if item.source.starts_with(prior_blocks[prior_code_idx].source) ||
+                            prior_blocks[prior_code_idx].source.starts_with(item.source) {
+                            item.wrap = prior_blocks[prior_code_idx].wrap
+                            item.left = prior_blocks[prior_code_idx].left
                         }
-                        item.longest = std.num.max(item.longest, count)
+                        prior_code_idx += 1
+                    }
+                    if !reused {
+                        let (lexed, longest) = code_lines_with_longest(item.source, item.language)
+                        item.lines = move lexed
+                        item.longest = longest
+                        item.left = std.num.min(item.left, item.longest)
                     }
                 }
                 .Raw(span) => {
@@ -293,13 +348,16 @@ pub fn Item.typeset(mut item: Item, wrap: bool) {
         item.rich = .Some(Markdown { raw: source, blocks: [move block] })
         return
     }
-    let fresh = prose_policy_parse_markdown(source)
+    let prepared = prose_policy_prepare_markdown(source)
+    let prior_blocks: Vec<RichBlock> = if std.mem.replace(mut item.rich, .None) is .Some(old) { move old.blocks } else { [] }
+    let fresh = markdown_parse_reusing(prepared, mut prior_blocks, wrap)
     for entry in mut fresh.blocks {
         if entry.kind == .Code {
-            entry.wrap = wrap
-            let lang_arg: Option<str> = if entry.language.is_empty() { .None } else { .Some(entry.language.clone()) }
-            entry.resolved_language = prose_policy_normalize_highlight_language(lang_arg) ??
-                prose_policy_detect_language_from_path(.None)
+            if entry.resolved_language.is_empty() {
+                let lang_arg: Option<str> = if entry.language.is_empty() { .None } else { .Some(entry.language.clone()) }
+                entry.resolved_language = prose_policy_normalize_highlight_language(lang_arg) ??
+                    prose_policy_detect_language_from_path(.None)
+            }
         }
         for line in mut entry.lines {
             for part in mut line.parts {
@@ -308,20 +366,6 @@ pub fn Item.typeset(mut item: Item, wrap: bool) {
                     if !label.is_empty() { part.text = move label }
                 }
             }
-        }
-    }
-    if item.rich is .Some(old) {
-        let n = 0u64
-        for block in mut fresh.blocks {
-            if block.kind != .Code { continue }
-            while n < old.blocks.len() && old.blocks[n].kind != .Code { n += 1 }
-            if n == old.blocks.len() { break }
-            let previous = old.blocks[n]
-            if block.source.starts_with(previous.source) || previous.source.starts_with(block.source) {
-                block.wrap = previous.wrap
-                block.left = std.num.min(previous.left, block.longest)
-            }
-            n += 1
         }
     }
     item.rich = .Some(move fresh)

@@ -6,8 +6,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 
 import catalogs
@@ -107,7 +109,22 @@ def provider_commands(stage):
                     str(stage / "provider-commands.json")], cwd=REPO, check=True)
 
 
-def web():
+def wasm_flags(dev=False):
+    if dev:
+        return ["--emit", "cdylib", "--target", "wasm32-unknown-unknown"]
+    return ["--release", "--opt", "z", "--lto", "thin", "--emit", "cdylib", "--target", "wasm32-unknown-unknown"]
+
+
+def desktop_flags(dev=False):
+    if dev:
+        return []
+    flags = ["--release", "--opt", "3"]
+    if sys.platform == "darwin" or (sys.platform == "linux" and shutil.which("ld.lld")):
+        flags.extend(["--lto", "thin"])
+    return flags
+
+
+def web(dev=False):
     destination = REPO / "dist" / "web-blood"
     destination.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".web-blood-", dir=destination.parent) as tmp:
@@ -119,12 +136,10 @@ def web():
         file_marks(stage)
         subprocess.run(["node", str(ROOT / "scripts/speech.mjs"), str(stage)], cwd=REPO, check=True)
         public_content(stage)
-        blood("build", "app_web", "--emit", "cdylib", "--target", "wasm32-unknown-unknown",
-              "-o", str(stage / "surface.wasm"))
+        blood("build", "app_web", *wasm_flags(dev), "-o", str(stage / "surface.wasm"))
         # Camera frames and image files use a pure portable module on a
         # disposable worker. Only a decoded candidate crosses into the app.
-        blood("build", "kodaqr", "--emit", "cdylib", "--target", "wasm32-unknown-unknown",
-              "-o", str(stage / "kodaqr.wasm"))
+        blood("build", "kodaqr", *wasm_flags(dev), "-o", str(stage / "kodaqr.wasm"))
         for name in ("abi.js", "editor.js", "host.js", "render.js", "trap.js", "window.js"):
             (stage / name).write_text(runtime(name))
         (stage / "ui.wgsl").write_text(web_shader())
@@ -189,14 +204,14 @@ def web():
     print(f"{destination} ({(destination / 'assets' / key / 'surface.wasm').stat().st_size} Wasm bytes)")
 
 
-def desktop():
+def desktop(dev=False):
     from desktop import registry, stage_helpers
     from speech_native import stage as stage_speech
     registry()
     dest = REPO / "dist" / "desktop-blood"
     dest.mkdir(parents=True, exist_ok=True)
     output = dest / ("Poracode.exe" if os.name == "nt" else "Poracode")
-    blood("build", "shell_desktop.main", "-o", str(output))
+    blood("build", "shell_desktop.main", *desktop_flags(dev), "-o", str(output))
     desktop_fonts.stage(dest)
     stage_helpers(dest)
     stage_speech(dest)
@@ -216,6 +231,7 @@ def desktop():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", choices=["desktop", "web", "all"], default="all", nargs="?")
+    parser.add_argument("--dev", action="store_true", help="Build unoptimized dev artifacts for faster local iteration")
     args = parser.parse_args()
     if any(p.is_symlink() for p in ROOT.rglob("*")):
         raise SystemExit("A Blood checkout cannot contain symbolic links")
@@ -226,13 +242,17 @@ def main():
         if Path(os.environ["BLOOD_DB"]).resolve().is_relative_to(REPO):
             raise SystemExit("Set BLOOD_DB outside the repository")
         if os.name != "nt":
-            os.environ["BLOOD_CC"] = str(ROOT / "scripts/blood-cc")
+            # UPSTREAM(blood/thinlto-cc-basename): wrap blood-cc under a *-clang basename so --lto thin accepts it.
+            clang_wrapper = Path(temp) / "poracode-clang"
+            clang_wrapper.write_text(f"#!/bin/sh\nexec {shlex.quote(str(ROOT / 'scripts/blood-cc'))} \"$@\"\n", encoding="utf-8")
+            clang_wrapper.chmod(0o755)
+            os.environ["BLOOD_CC"] = str(clang_wrapper)
         blood("pkg", "fetch")
         blood("load", ".")
         if args.target != "web":
-            desktop()
+            desktop(dev=args.dev)
         if args.target != "desktop":
-            web()
+            web(dev=args.dev)
 
 
 if __name__ == "__main__":

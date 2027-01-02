@@ -170,9 +170,10 @@ pub fn next(handle: u64, mut out: [u8]) -> u32 {
         let .Some(req) = s.model.connection.take() else { return 0u32 }
         s.outgoing = std.json.encode(req)
     }
-    let n = s.outgoing.len()
+    let bytes: [u8] = s.outgoing
+    let n = bytes.len()
     if out.len() >= n {
-        for i in 0..n { out[i] = s.outgoing.byte(i) }
+        for i in 0..n { out[i] = bytes[i] }
         s.outgoing = ""
     }
     n.to_u32()

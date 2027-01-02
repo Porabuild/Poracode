@@ -14,13 +14,92 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { CACHED = 64 };
+enum { CACHED = 256, HT_SIZE = 512, HT_MASK = HT_SIZE - 1 };
+typedef struct Store Store;
+typedef struct Query { Store *store; sqlite3_stmt *stmt; int slot; } Query;
 typedef struct {
+    sqlite3_stmt *stmt;
+    char *sql;
+    size_t size;
+    uint64_t hash;
+    uint64_t used;
+    int busy;
+    Query q;
+} CacheSlot;
+struct Store {
     sqlite3 *db;
     uint64_t clock;
-    struct { sqlite3_stmt *stmt; char *sql; size_t size; uint64_t used; int busy; } kept[CACHED];
-} Store;
-typedef struct { Store *store; sqlite3_stmt *stmt; int slot; } Query;
+    int ht[HT_SIZE]; // 0 = empty, >0 = slot + 1
+    CacheSlot kept[CACHED];
+};
+
+static uint64_t sql_hash(const char *sql, size_t size) {
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < size; ++i) {
+        h ^= (uint8_t)sql[i];
+        h *= 1099511628211ULL;
+    }
+    return h ? h : 1;
+}
+
+static void ht_rebuild(Store *s) {
+    memset(s->ht, 0, sizeof(s->ht));
+    for (int i = 0; i < CACHED; ++i) {
+        if (!s->kept[i].stmt) continue;
+        uint32_t b = (uint32_t)(s->kept[i].hash & HT_MASK);
+        while (s->ht[b] != 0) b = (b + 1) & HT_MASK;
+        s->ht[b] = i + 1;
+    }
+}
+
+static void flush_idle_cache(Store *s) {
+    int dropped = 0;
+    for (int i = 0; i < CACHED; ++i) {
+        if (s->kept[i].stmt && !s->kept[i].busy) {
+            sqlite3_finalize(s->kept[i].stmt);
+            free(s->kept[i].sql);
+            s->kept[i].stmt = NULL;
+            s->kept[i].sql = NULL;
+            s->kept[i].size = 0;
+            s->kept[i].hash = 0;
+            s->kept[i].used = 0;
+            dropped = 1;
+        }
+    }
+    if (dropped) ht_rebuild(s);
+}
+
+static int batch_needs_flush(const char *sql, size_t size) {
+    for (size_t i = 0; i < size; ++i) {
+        unsigned char c = (unsigned char)sql[i];
+        if (c == 'v' || c == 'V') {
+            if (i + 6 <= size &&
+                (sql[i+1] == 'a' || sql[i+1] == 'A') &&
+                (sql[i+2] == 'c' || sql[i+2] == 'C') &&
+                (sql[i+3] == 'u' || sql[i+3] == 'U') &&
+                (sql[i+4] == 'u' || sql[i+4] == 'U') &&
+                (sql[i+5] == 'm' || sql[i+5] == 'M')) return 1;
+        } else if (c == 'd' || c == 'D') {
+            if (i + 4 <= size &&
+                (sql[i+1] == 'r' || sql[i+1] == 'R') &&
+                (sql[i+2] == 'o' || sql[i+2] == 'O') &&
+                (sql[i+3] == 'p' || sql[i+3] == 'P')) return 1;
+            if (i + 6 <= size &&
+                (sql[i+1] == 'e' || sql[i+1] == 'E') &&
+                (sql[i+2] == 't' || sql[i+2] == 'T') &&
+                (sql[i+3] == 'a' || sql[i+3] == 'A') &&
+                (sql[i+4] == 'c' || sql[i+4] == 'C') &&
+                (sql[i+5] == 'h' || sql[i+5] == 'H')) return 1;
+        } else if (c == 'a' || c == 'A') {
+            if (i + 5 <= size &&
+                (sql[i+1] == 'l' || sql[i+1] == 'L') &&
+                (sql[i+2] == 't' || sql[i+2] == 'T') &&
+                (sql[i+3] == 'e' || sql[i+3] == 'E') &&
+                (sql[i+4] == 'r' || sql[i+4] == 'R')) return 1;
+        }
+    }
+    return 0;
+}
 
 // `at` is the start of the statement that failed inside a batch.
 static PER_THREAD struct { int code, offset, at; char *text; } last;
@@ -74,6 +153,7 @@ void pc_sq_close(Store *s) {
 int32_t pc_sq_batch(Store *s, const uint8_t *sql, size_t size) {
     const char *at = (const char *)sql, *end = at + size;
     if (size > INT_MAX) return fail(NULL, SQLITE_TOOBIG, -1);
+    if (batch_needs_flush(at, size)) flush_idle_cache(s);
     while (at < end) {
         sqlite3_stmt *stmt = NULL;
         const char *tail = NULL;
@@ -108,6 +188,9 @@ static sqlite3_stmt *compile(Store *s, const char *sql, size_t size, int keep, i
     if (rc != SQLITE_OK) { fail(s->db, rc, sqlite3_error_offset(s->db)); return NULL; }
     if (!stmt) { *status = 1; return NULL; }
     if (tail && tail < end) {
+        while (tail < end && (*tail == ' ' || *tail == '\t' || *tail == '\n' || *tail == '\r')) ++tail;
+    }
+    if (tail && tail < end) {
         rc = sqlite3_prepare_v3(s->db, tail, (int)(end - tail), 0, &more, NULL);
         if (rc != SQLITE_OK) {
             fail(s->db, rc, sqlite3_error_offset(s->db));
@@ -119,54 +202,99 @@ static sqlite3_stmt *compile(Store *s, const char *sql, size_t size, int keep, i
     return stmt;
 }
 
-static int recall(Store *s, const char *sql, size_t size) {
+static int lookup_slot(Store *s, const char *sql, size_t size, uint64_t hash) {
+    uint32_t b = (uint32_t)(hash & HT_MASK);
+    while (s->ht[b] != 0) {
+        int i = s->ht[b] - 1;
+        CacheSlot *slot = &s->kept[i];
+        if (!slot->busy && slot->hash == hash && slot->size == size && !memcmp(slot->sql, sql, size)) {
+            return i;
+        }
+        b = (b + 1) & HT_MASK;
+    }
+    return -1;
+}
+
+static int pick_victim(Store *s) {
     int best = -1;
     for (int i = 0; i < CACHED; ++i) {
         if (s->kept[i].busy) continue;
-        if (s->kept[i].stmt && s->kept[i].size == size && !memcmp(s->kept[i].sql, sql, size)) return i;
+        if (!s->kept[i].stmt) return i;
         if (best < 0 || s->kept[i].used < s->kept[best].used) best = i;
     }
     return best;
 }
 
+static int64_t alloc_query(Store *s, sqlite3_stmt *stmt) {
+    Query *q = malloc(sizeof *q);
+    if (!q) { sqlite3_finalize(stmt); fail(NULL, SQLITE_NOMEM, -1); return 0; }
+    q->store = s;
+    q->stmt = stmt;
+    q->slot = -1;
+    return (int64_t)(intptr_t)q;
+}
+
 int64_t pc_sq_prepare(Store *s, const uint8_t *sql, size_t size, uint8_t keep, int32_t *status) {
     const char *text = (const char *)sql;
-    Query *q = calloc(1, sizeof *q);
-    if (!q) { *status = 0; fail(NULL, SQLITE_NOMEM, -1); return 0; }
-    q->store = s;
-    q->slot = keep ? recall(s, text, size) : -1;
     *status = 0;
-    int i = q->slot;
-    if (i >= 0 && s->kept[i].stmt && s->kept[i].size == size && !memcmp(s->kept[i].sql, text, size)) {
-        q->stmt = s->kept[i].stmt;
-    } else {
-        q->stmt = compile(s, text, size, i >= 0, status);
-        if (!q->stmt) { free(q); return 0; }
+    if (keep) {
+        uint64_t hash = sql_hash(text, size);
+        int i = lookup_slot(s, text, size, hash);
         if (i >= 0) {
+            CacheSlot *slot = &s->kept[i];
+            slot->busy = 1;
+            slot->used = ++s->clock;
+            slot->q.store = s;
+            slot->q.stmt = slot->stmt;
+            slot->q.slot = i;
+            return (int64_t)(intptr_t)&slot->q;
+        }
+        int victim = pick_victim(s);
+        sqlite3_stmt *stmt = compile(s, text, size, victim >= 0, status);
+        if (!stmt) return 0;
+        if (victim >= 0) {
             char *copy = malloc(size ? size : 1);
             if (copy) {
                 memcpy(copy, text, size);
-                sqlite3_finalize(s->kept[i].stmt);
-                free(s->kept[i].sql);
-                s->kept[i].stmt = q->stmt;
-                s->kept[i].sql = copy;
-                s->kept[i].size = size;
-            } else q->slot = -1;
+                int replaced = s->kept[victim].stmt != NULL;
+                sqlite3_finalize(s->kept[victim].stmt);
+                free(s->kept[victim].sql);
+                s->kept[victim].stmt = stmt;
+                s->kept[victim].sql = copy;
+                s->kept[victim].size = size;
+                s->kept[victim].hash = hash;
+                s->kept[victim].busy = 1;
+                s->kept[victim].used = ++s->clock;
+                s->kept[victim].q.store = s;
+                s->kept[victim].q.stmt = stmt;
+                s->kept[victim].q.slot = victim;
+                if (replaced) {
+                    ht_rebuild(s);
+                } else {
+                    uint32_t b = (uint32_t)(hash & HT_MASK);
+                    while (s->ht[b] != 0) b = (b + 1) & HT_MASK;
+                    s->ht[b] = victim + 1;
+                }
+                return (int64_t)(intptr_t)&s->kept[victim].q;
+            }
         }
+        return alloc_query(s, stmt);
     }
-    if (q->slot >= 0) { s->kept[i].busy = 1; s->kept[i].used = ++s->clock; }
-    return (int64_t)(intptr_t)q;
+    sqlite3_stmt *stmt = compile(s, text, size, 0, status);
+    if (!stmt) return 0;
+    return alloc_query(s, stmt);
 }
 
 void pc_sq_end(Query *q) {
     if (!q) return;
-    if (q->slot < 0) sqlite3_finalize(q->stmt);
-    else {
+    if (q->slot < 0) {
+        sqlite3_finalize(q->stmt);
+        free(q);
+    } else {
         sqlite3_reset(q->stmt);
         sqlite3_clear_bindings(q->stmt);
         q->store->kept[q->slot].busy = 0;
     }
-    free(q);
 }
 
 static int bound(Query *q, int rc) { return rc == SQLITE_OK ? rc : fail(q->store->db, rc, -1); }

@@ -30,6 +30,23 @@ pub fn ws_parse_close_payload(payload: [u8]) -> (Option<u16>, str) {
     (.Some(code), reason)
 }
 
+priv fn xor_mask_in_place(mut buf: [u8], m0: u8, m1: u8, m2: u8, m3: u8) {
+    let n = buf.len()
+    let m32 = m0.to_u64() | (m1.to_u64() << 8) | (m2.to_u64() << 16) | (m3.to_u64() << 24)
+    let m64 = m32 | (m32 << 32)
+    let i: u64 = 0
+    while i + 8 <= n {
+        let v = std.bytes.load_u64_le(buf, i) ^ m64
+        std.bytes.store_u64_le_slice(mut buf, i, v)
+        i += 8
+    }
+    let mask: [u8; 4] = [m0, m1, m2, m3]
+    while i < n {
+        buf[i] = buf[i] ^ mask[i & 3]
+        i += 1
+    }
+}
+
 pub fn ws_encode_frame(opcode: u8, payload: [u8], mask_opt: Option<[u8]>) -> Vec<u8> {
     let n = payload.len()
     let extra = if mask_opt.is_some() { 14u64 } else { 10u64 }
@@ -46,8 +63,10 @@ pub fn ws_encode_frame(opcode: u8, payload: [u8], mask_opt: Option<[u8]>) -> Vec
         out.push_u64_be(n)
     }
     if mask_opt is .Some(mask) {
-        for i in 0..4 { out.push_byte(mask[i]) }
-        for i in 0..n { out.push_byte(payload[i] ^ mask[i & 3]) }
+        out.push_bytes(mask[0..4])
+        let start = out.len()
+        out.push_bytes(payload)
+        xor_mask_in_place(mut out.slice_mut(start, start + n), mask[0], mask[1], mask[2], mask[3])
     } else {
         out.push_bytes(payload)
     }
@@ -101,17 +120,14 @@ pub fn ws_decode_frame(input: [u8], expect_masked: bool, max_message: u64) -> Ws
     if length > max_message { return .Error(WS_CLOSE_MESSAGE_TOO_BIG) }
     let mask_bytes: u64 = if expect_masked { 4 } else { 0 }
     if input.len() - pos < mask_bytes + length { return .More }
-    let payload = Vec.filled<u8>(length, 0)
+    let out = std.bytes.Bytes.with_capacity(length)
     if expect_masked {
-        for i in 0..length {
-            payload[i] = input[pos + 4 + i] ^ input[pos + (i & 3)]
-        }
+        out.push_bytes(input[pos + 4..pos + 4 + length])
+        xor_mask_in_place(mut out.slice_mut(0, length), input[pos], input[pos + 1], input[pos + 2], input[pos + 3])
     } else {
-        for i in 0..length {
-            payload[i] = input[pos + i]
-        }
+        out.push_bytes(input[pos..pos + length])
     }
-    .Frame { fin, opcode, payload, consumed: pos + mask_bytes + length }
+    .Frame { fin, opcode, payload: std.bytes.Bytes.into_vec(move out), consumed: pos + mask_bytes + length }
 }
 
 pub fn validate_ws_upgrade_headers(head: [u8], key: str, disallow_ext_and_proto: bool) -> Result<Map<str, str>, str>

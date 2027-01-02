@@ -2,7 +2,11 @@ namespace hostd_remote_http_bridge
 
 priv fn write_line_stdout(line: str) -> bool needs { std.sys.Stdio } {
     try {
-        std.sys.Stdio.write_out_no_sigpipe("$line\n")?
+        if line.ends_with("\n") {
+            std.sys.Stdio.write_out_no_sigpipe(line)?
+        } else {
+            std.sys.Stdio.write_out_no_sigpipe("$line\n")?
+        }
         true
     } catch { std.sys.IoError { .. } => false }
 }
