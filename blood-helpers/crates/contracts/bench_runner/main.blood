@@ -1,0 +1,6 @@
+namespace bench_runner
+
+// UPSTREAM(blood/entry-capabilities): Blood 0.0.30 refuses `needs` on `main`
+// in non-root packages; `bench` is shared with `bench_delivery`, so this root
+// package owns the release benchmark entry point.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } { bench.run() }

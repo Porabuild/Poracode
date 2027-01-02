@@ -36,9 +36,9 @@
     "upstream.forwarder.binary_hello_matches_prepare_contract": 1,
     "upstream.forwarder.binary_retries_and_survives_failures": 1
   },
-  "source": "7021e712e5188665cd576f37701717384e5ba500ec0d5b037b292496e4a0eaa2",
-  "reference": "2bf2c65f9a5e8bf94fb6bab2fb7edf1fee7f475f8e5de9c51444e48905e16bef",
-  "rust": "99c9c4c9170098ba0c52149053c87f9a269c3a5b79bc9336a74fbc3889b091df",
-  "blood": "0e7f9962beb0470a5e9132291783e352d52e30a67ae9b40e73cb6573969943b7",
-  "hostd": "b4185595e7f6f744b4a5f63abe3113629003963051dd3dd9ece68e27b9924393"
+  "source": "852b9a9b50216d088fcb1b92b80c78f4be181424aff9685718ffcda4395fb708",
+  "reference": "eb12d8a6397f8da5130c471167f452d7431aedc5d1c1137a590e3ac0a3678f22",
+  "rust": "46347c8e7c708426d3e322648bb92bc6e2f5bdfc218e97acac7c693f960ca44a",
+  "blood": "ca80f0d9d023ff7a7ee4ef4922ce061ccc52fa7789c3988be812bad337adb277",
+  "hostd": "b094877e5d09e9d22ba45422e694f9c8a1689f44cae31994b76a498ec9dad392"
 }

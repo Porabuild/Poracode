@@ -140,6 +140,7 @@ priv fn inventory(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
             row.set_text("executablePath", exe)
             for prev in previous { seed_status(mut row, prev) }
         }
+        supervisor_host_providers.apply_detected_instance_overrides(mut row, entry)
         rows.push(move row)
     }
     owner.inventory = hostdb.record([("windows", rows), ("wsl", wsl), ("updatedAt", .Str(hostd_core.now_iso(now)))])

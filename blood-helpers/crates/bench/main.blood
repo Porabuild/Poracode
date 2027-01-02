@@ -35,7 +35,7 @@ priv fn workload(name: str, input: [u8], passes: u64) -> Totals fails { Invalid 
 
 // Keep this entry flat. Sharing the helpers of delivery() below slowed the
 // borrowed decode loop by 70% with the same decoder.
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
     if args.len() == 1 && args[0] == "--hello" { return wire.emit("wave-3b") }
     if args.len() != 2 { return 2 }

@@ -79,6 +79,17 @@ pub struct ConfigureResult {
     pub expected_store: Option<str>
 }
 
+priv fn strip_trailing_separators(raw: str) -> str {
+    let end = raw.len()
+    while end > 1 {
+        let last = raw.byte(end - 1)
+        if last != 47 && last != 92 { break }
+        if end == 3 && raw.byte(1) == 58 { break }
+        end -= 1
+    }
+    raw[0..end].clone()
+}
+
 pub fn configure(
     mut cfg: ExecdClientConfig,
     db_shared: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
@@ -89,18 +100,36 @@ pub fn configure(
     temp_dir: Option<str>
 ) -> Result<(), str>
     needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostdb.Engine, hostdb.custody.Files } {
-    if permit.root != root {
+    // SQLite NOFOLLOW rejects links above the profile. Resolve the owned
+    // directory once without following a final symlink (even with trailing slash).
+    let clean_root = strip_trailing_separators(root)
+    let root_ok = match try std.sys.Fs.lstat(clean_root) {
+        .Ok(meta) => meta.kind is .Dir,
+        .Err(_) => false,
+    }
+    if !root_ok {
         hostd_db.EnvironmentWritePermit.release(move permit)
         return .Err(CONFLICT)
     }
+    let canon_root = hostd_core.canonicalize_path(clean_root) ?? ""
+    if canon_root.is_empty() {
+        hostd_db.EnvironmentWritePermit.release(move permit)
+        return .Err("failed to canonicalize profile root")
+    }
+    let permit_canon = hostd_core.canonicalize_path(strip_trailing_separators(permit.root)) ?? permit.root.clone()
+    if permit_canon != canon_root {
+        hostd_db.EnvironmentWritePermit.release(move permit)
+        return .Err(CONFLICT)
+    }
+    cfg.state_dir = std.path.join(canon_root, "execd-state")
     let canon_db = hostd_core.canonicalize_path(database_path) ?? ""
     if canon_db.is_empty() {
         hostd_db.EnvironmentWritePermit.release(move permit)
         return .Err("failed to canonicalize database path")
     }
-    let db_dir = std.path.parent_in(std.path.host_flavor(), canon_db) ?? root
+    let db_dir = std.path.parent_in(std.path.host_flavor(), canon_db) ?? canon_root
     let writer_path = std.path.join(db_dir, WRITER_FILE)
-    let binding_path = std.path.join(root, BINDING_FILE)
+    let binding_path = std.path.join(canon_root, BINDING_FILE)
     let store_path = std.path.join(cfg.state_dir, STORE_FILE)
     let host_hex = guard.host_root_id_hex.clone()
 
@@ -109,7 +138,16 @@ pub fn configure(
         dir_or_missing(cfg.state_dir)?
         let has_store = regular_file(store_path)?
         let has_writer = regular_file(writer_path)?
-        if !regular_file(binding_path)? {
+        let has_binding = regular_file(binding_path)?
+        // Recover a 0-byte first-boot binding only when no custody exists yet.
+        let unfinished = has_binding
+            && !has_writer
+            && !has_store
+            && match hostd_core.lstat_info(binding_path) {
+                .Ok(.Some(meta)) => meta.is_file() && meta.size == 0,
+                _ => false,
+            }
+        if !has_binding || unfinished {
             let legacy: Option<LegacyWitness> = if has_writer {
                 .Some(legacy_witness(writer_path, store_path)?)
             } else {
@@ -122,6 +160,9 @@ pub fn configure(
             if archive_needed {
                 archive_unused_store(cfg.state_dir)?
                 has_store = false
+            }
+            if unfinished {
+                std.sys.Fs.remove(binding_path) catch { std.sys.IoError { .. } => return .Err(CONFLICT) }
             }
             let .Some(mig_id) = oscrypto.uuid() else { return .Err(CONFLICT) }
             let .Some(own_id) = oscrypto.uuid() else { return .Err(CONFLICT) }
@@ -214,7 +255,7 @@ pub fn configure(
     cfg.root_epoch = next_epoch.to_u64()
     cfg.authority_instance_id = auth_inst.to_owned()
 
-    let journal = Journal.new(move session, root, move permit, writer_path, binding_path, binding.migration, move authority)
+    let journal = Journal.new(move session, canon_root, move permit, writer_path, binding_path, binding.migration, move authority)
     if reconnect {
         let req = hostdb.J.object()
         req.set("authority", journal.authority.clone())

@@ -1,0 +1,283 @@
+namespace supervisor_host_providers
+
+// Mirrors native_supervisor/detection/providers/claude_profile_capabilities.rs,
+// claude.rs base capability helpers, opencode.rs::apply_local_profile, and
+// detection_usage.rs::apply_local_profile.
+
+priv const ULTRACODE: str = "ultracode"
+priv const OPENCODE_LOCAL_PROVIDER_ID: str = "poracode-profile"
+
+priv fn string_list(value: hostdb.J) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in value.as_array() ?? [] {
+        if item.as_str() is .Some(text) { out.push(text.to_owned()) }
+    }
+    out
+}
+
+priv fn keep_allowed(value: hostdb.J, allowed: Vec<str>) -> hostdb.J {
+    let kept: Vec<str> = []
+    for item in string_list(value) {
+        if allowed.contains(item) { kept.push(item.clone()) }
+    }
+    hostdb.J.strings(kept)
+}
+
+pub fn claude_context_managed_model_id(raw: str) -> Option<str> {
+    let trimmed = raw.trim()
+    if !trimmed.ends_with("]") { return .None }
+    let bracket: Option<u64> = .None
+    for i in 0..trimmed.len() {
+        if trimmed.byte(i) == 91 { bracket = .Some(i) }
+    }
+    let .Some(idx) = bracket else { return .None }
+    if idx + 3 > trimmed.len() { return .None }
+    let inner = trimmed[idx + 1..trimmed.len() - 1]
+    let last = inner.byte(inner.len() - 1)
+    let unit_ok = last == 109 || last == 77 || last == 107 || last == 75
+    if !unit_ok || inner.len() < 2 { return .None }
+    for i in 0..inner.len() - 1 {
+        let b = inner.byte(i)
+        if b < 48 || b > 57 { return .None }
+    }
+    let base = trimmed[0..idx]
+    let lower = std.text.lower(base)
+    if lower == "sonnet" || lower.starts_with("claude-") {
+        return .Some(base.clone())
+    }
+    .None
+}
+
+pub fn is_external_long_context_model(id: str) -> bool {
+    id.ends_with("[1m]") || id.ends_with("[1M]")
+}
+
+pub fn apply_claude_builtin_capabilities(mut caps: hostdb.J) {
+    let premium = hostdb.J.strings(["low", "medium", "high", "xHigh", "max"])
+    let opus46 = hostdb.J.strings(["low", "medium", "high", "max"])
+    let model_efforts = hostdb.J.object()
+    for id in [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-fable-5-2",
+        "claude-fable-5-1",
+        "claude-fable-5",
+        "claude-opus-5",
+        "claude-opus-4-8",
+        "claude-opus-4-7",
+        "claude-sonnet-5",
+    ] {
+        model_efforts.set(id, premium.clone())
+    }
+    model_efforts.set("claude-opus-4-6", opus46)
+    model_efforts.set("claude-haiku-5-5", hostdb.J.array())
+    model_efforts.set("haiku", hostdb.J.array())
+
+    let long_sizes = hostdb.J.strings(["400k", "1m"])
+    let model_ctx = hostdb.J.object()
+    for id in [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-fable-5-2",
+        "claude-fable-5-1",
+        "claude-fable-5",
+        "claude-opus-5",
+        "claude-opus-4-8",
+        "claude-opus-4-7",
+        "claude-opus-4-6",
+        "claude-sonnet-5",
+        "sonnet",
+    ] {
+        model_ctx.set(id, long_sizes.clone())
+    }
+    let workflow: Vec<str> = []
+    for id in model_efforts.keys() {
+        if string_list(model_efforts.copy_at(id)).contains("xHigh") {
+            workflow.push(id.clone())
+        }
+    }
+    caps.set("modelEfforts", move model_efforts)
+    caps.set("contextSizes", .Arr([
+        hostdb.record([("id", .Str("1m")), ("label", .Str("1M"))]),
+        hostdb.record([("id", .Str("400k")), ("label", .Str("400k"))]),
+        hostdb.record([("id", .Str("200k")), ("label", .Str("200k"))]),
+    ]))
+    caps.set("modelContextSizes", move model_ctx)
+    caps.set_text("defaultContextSize", "200k")
+    caps.set("contextSizeChangeReloadsSession", .Bool(true))
+    caps.set("fastModels", .strings([
+        "claude-opus-5-5",
+        "claude-opus-5",
+        "claude-opus-4-8",
+        "claude-opus-4-7",
+        "claude-opus-4-6",
+    ]))
+    caps.set("workflowModels", .strings(workflow))
+    caps.set_text("workflowLabel", "Ultracode")
+    caps.set_text("defaultApprovalPolicy", "auto")
+    caps.set("bypassPermissions", hostdb.tagged("approvalPolicy", "bypassPermissions"))
+    caps.set("autoApproval", hostdb.tagged("approvalPolicy", "auto"))
+    caps.set("supportsTextOnlyOneShot", .Bool(true))
+    caps.set("supportsReadOnlyOneShotWorkspace", .Bool(true))
+}
+
+priv fn restrict_efforts(mut caps: hostdb.J, allowed: Vec<str>) {
+    let next = keep_allowed(caps.copy_at("efforts"), allowed)
+    let kept = string_list(next)
+    if kept.is_empty() { return }
+    caps.set("efforts", move next)
+    let current_default = caps.owned_at("defaultEffort") ?? ""
+    if current_default.is_empty() || !allowed.contains(current_default) {
+        if kept.get_view(0) is .Some(first) {
+            caps.set_text("defaultEffort", first)
+        }
+    }
+    let per_model = caps.copy_at("modelEfforts")
+    if per_model.is_object() {
+        let updated = hostdb.J.object()
+        for model in per_model.keys() {
+            updated.set(model, keep_allowed(per_model.copy_at(model), allowed))
+        }
+        caps.set("modelEfforts", move updated)
+    }
+}
+
+priv fn add_profile_models(mut caps: hostdb.J, configured: hostdb.J) {
+    let .Some(items) = configured.as_array() else { return }
+    let seen: Set<str> = Set.new()
+    let long_context: Vec<str> = []
+    let models = if caps.array_at("models").is_some() { caps.copy_at("models") } else { hostdb.J.array() }
+    for model in items {
+        let raw_id = (model.owned_at("id") ?? "").trim()
+        if raw_id.is_empty() || !seen.insert(raw_id.clone()) { continue }
+        let raw_label = (model.owned_at("label") ?? "").trim()
+        let label = if raw_label.is_empty() { raw_id.clone() } else { raw_label }
+        let option = hostdb.record([("id", .string(raw_id)), ("label", .string(label))])
+        let replaced = false
+        let next_models = hostdb.J.array()
+        for existing in models.as_array() ?? [] {
+            if !replaced && existing.is_text("id", raw_id) {
+                next_models.push(option.clone())
+                replaced = true
+            } else {
+                next_models.push(existing.clone())
+            }
+        }
+        if !replaced { next_models.push(move option) }
+        models = move next_models
+        if claude_context_managed_model_id(raw_id).is_none() && is_external_long_context_model(raw_id) {
+            long_context.push(raw_id)
+        }
+    }
+    caps.set("models", move models)
+    if long_context.is_empty() { return }
+    let sizes = if caps.object_at("modelContextSizes").is_some() {
+        caps.copy_at("modelContextSizes")
+    } else {
+        hostdb.J.object()
+    }
+    for id in long_context {
+        if !sizes.has(id) {
+            sizes.set(id, .strings(["400k", "1m"]))
+        }
+    }
+    caps.set("modelContextSizes", move sizes)
+}
+
+priv fn set_profile_model_efforts(mut caps: hostdb.J, per_model: hostdb.J, known: Vec<str>) {
+    let workflow = string_list(caps.copy_at("workflowModels"))
+    for model in per_model.keys() {
+        let list = string_list(per_model.copy_at(model))
+        let offers = list.contains(ULTRACODE)
+        let filtered: Vec<str> = []
+        for listed in workflow {
+            if listed != model { filtered.push(listed.clone()) }
+        }
+        if offers { filtered.push(model.clone()) }
+        workflow = move filtered
+    }
+    caps.set("workflowModels", .strings(workflow))
+    let current = if caps.object_at("modelEfforts").is_some() {
+        caps.copy_at("modelEfforts")
+    } else {
+        hostdb.J.object()
+    }
+    for model in per_model.keys() {
+        current.set(model, keep_allowed(per_model.copy_at(model), known))
+    }
+    caps.set("modelEfforts", move current)
+}
+
+pub fn apply_claude_profile_capabilities(mut caps: hostdb.J, config: hostdb.J) {
+    if !caps.is_object() || !config.is_object() { return }
+    let efforts = string_list(config.copy_at("efforts"))
+    if !efforts.is_empty() {
+        restrict_efforts(mut caps, efforts)
+    }
+    add_profile_models(mut caps, config.copy_at("models"))
+    let known = string_list(caps.copy_at("efforts"))
+    if config.owned_at("defaultEffort") is .Some(default_effort) && known.contains(default_effort) {
+        caps.set_text("defaultEffort", default_effort)
+    }
+    let per_model = config.copy_at("modelEfforts")
+    if per_model.is_object() {
+        set_profile_model_efforts(mut caps, per_model, known)
+    }
+    if !efforts.is_empty() && !efforts.contains(ULTRACODE) {
+        caps.set("workflowModels", hostdb.J.array())
+    }
+}
+
+pub fn apply_opencode_local_profile(mut status: hostdb.J, config: hostdb.J, label: str) {
+    if !status.is_object() || !config.is_object() { return }
+    if !config.is_text("connection", "local") { return }
+    let model = (config.owned_at("model") ?? "").trim()
+    if model.is_empty() { return }
+    status.set_text("authState", "authenticated")
+    for key in ["providerMetadata", "loginCommand", "loginCommandDisplay", "authMethods", "authLogoutSupported"] {
+        status.drop(key)
+    }
+    let caps = status.copy_at("capabilities")
+    if !caps.is_object() { return }
+    for key in [
+        "defaultEffort", "defaultHiddenModels", "modelDefaultEfforts", "modelSubProvider",
+        "modelFamilies", "contextSizes", "modelContextSizes", "defaultContextSize",
+        "fastModels", "thinkingModels", "slashCommands",
+    ] {
+        caps.drop(key)
+    }
+    let route = "$OPENCODE_LOCAL_PROVIDER_ID/$model"
+    caps.set("models", .Arr([hostdb.record([("id", .string(route)), ("label", .string(model))])]))
+    caps.set("efforts", hostdb.J.array())
+    caps.set("modelEfforts", hostdb.J.object())
+    caps.set("subProviders", .Arr([hostdb.record([("id", .Str(OPENCODE_LOCAL_PROVIDER_ID)), ("label", .string(label))])]))
+    status.set("capabilities", move caps)
+}
+
+pub fn apply_local_model_profile(mut status: hostdb.J, driver: str, config: hostdb.J) {
+    if !status.is_object() || !config.is_object() { return }
+    let local = config.copy_at("local")
+    if local.is_null() { return }
+    let local_model = (local.owned_at("model") ?? "").trim()
+    let active = (driver == "codex") || (driver == "claude" && !local_model.is_empty())
+    if !active { return }
+    status.set_text("authState", "authenticated")
+    for key in ["providerMetadata", "loginCommand", "loginCommandDisplay", "authMethods", "authLogoutSupported"] {
+        status.drop(key)
+    }
+    if local_model.is_empty() { return }
+    let caps = status.copy_at("capabilities")
+    if !caps.is_object() { return }
+    caps.set("models", .Arr([hostdb.record([("id", .string(local_model)), ("label", .string(local_model))])]))
+    caps.set("efforts", hostdb.J.array())
+    caps.set("modelEfforts", hostdb.J.object())
+    for key in [
+        "defaultEffort", "defaultHiddenModels", "modelDefaultEfforts", "subProviders",
+        "modelSubProvider", "modelFamilies", "contextSizes", "modelContextSizes",
+        "defaultContextSize", "fastModels", "fastDisabledReason", "thinkingModels",
+        "workflowModels", "workflowLabel",
+    ] {
+        caps.drop(key)
+    }
+    status.set("capabilities", move caps)
+}

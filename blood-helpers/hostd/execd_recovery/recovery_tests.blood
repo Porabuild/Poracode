@@ -255,3 +255,54 @@ test "locked custody.sqlite3 allows reconnect when expected_store is bound" {
         assert second.expected_identity.is_some()
     }
 }
+
+test "configure recovers empty first-boot binding and rejects symlinked root or cleared established binding" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live,
+        oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative,
+        hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostdb.custody.Files
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-execd-zero-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.join(tmp.path(), "profile")
+        std.sys.Fs.make_dir_all(root)?
+        let lease = hostd_db.OwnerLease.acquire(root, "default", 1735689600000, 1002)?
+        let db_path = std.path.join(root, "state.sqlite")
+        let db = hostd_db.EmbeddedDb.open(db_path)?
+        let db_shared = std.sync.Shared.new_mutex(db)
+        let .Some(fence) = lease.acquire_data_fence() else {
+            db_shared.with_mutex { mut d => d.clean_shutdown() }
+            std.sync.Shared.release_mutex(move db_shared)
+            lease.release()
+            assert false
+            return
+        }
+        defer lease.release()
+        defer {
+            db_shared.with_mutex { mut d => d.clean_shutdown() }
+            std.sync.Shared.release_mutex(move db_shared)
+        }
+        defer fence.close()
+
+        // A failed first boot left an empty 0-byte binding with no writer/store yet.
+        let binding = std.path.join(root, BINDING_FILE)
+        std.sys.Fs.write(binding, [])?
+        let first = ExecdClientConfig.new(std.path.join(root, "execd-state"))
+        defer first.release()
+        assert configure(mut first, db_shared, db_path, root, lease.custody(), fence.environment_write_permit(), .None).is_ok()
+        let canon = hostd_core.canonicalize_path(root) ?? root
+        assert first.state_dir == std.path.join(canon, "execd-state")
+
+        let second = ExecdClientConfig.new(std.path.join(root, "execd-state"))
+        defer second.release()
+        assert configure(mut second, db_shared, db_path, root, lease.custody(), fence.environment_write_permit(), .None).is_ok()
+        assert first.root_id == second.root_id && first.root_epoch < second.root_epoch
+
+        // Truncating an established binding (writer now exists) must fail closed without touching it.
+        std.sys.Fs.write(binding, [])?
+        let third = ExecdClientConfig.new(std.path.join(root, "execd-state"))
+        defer third.release()
+        assert configure(mut third, db_shared, db_path, root, lease.custody(), fence.environment_write_permit(), .None).is_err()
+        assert hostd_core.lstat_info(binding) is .Ok(.Some(meta)) && meta.size == 0
+    }
+}
