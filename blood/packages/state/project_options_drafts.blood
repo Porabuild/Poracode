@@ -83,5 +83,6 @@ priv fn po_finish_edit(mut s:ProjectOptions,c:Connection,op:ProjectOptionsPendin
     if move parsed is .Some(data) {
         s.raw=move raw
         s.apply_data(move data)
+        s.sync_plugins(c)
     }
 }

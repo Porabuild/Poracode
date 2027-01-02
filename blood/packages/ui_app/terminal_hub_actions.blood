@@ -191,8 +191,8 @@ pub fn terminal_hub_active_terminal(s: Model) -> Option<str> {
     if s.terminal_hub.tabs.dev.source == .Global {
         let global = s.terminal_hub.tabs.global
         let .Some(id) = global.active_tab_id else { return .None }
-        let .Some(tab) = terminal_hub_find_tab(global.tabs, id) else { return .None }
-        return .Some(tab.id.clone())
+        let active = terminal_hub_find_tab(global.tabs, id)
+        return state.terminal_tabs_active_terminal_id(active)
     }
     let dev = s.terminal_hub.tabs.dev
     let tabs = terminal_hub_scoped_tabs(dev)

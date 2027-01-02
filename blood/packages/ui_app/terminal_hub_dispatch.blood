@@ -51,34 +51,21 @@ pub fn Model.terminal_hub_action(mut s: Model, action: TerminalHubAction, mut cm
             }
         }
         .SplitTab { id } => {
-            if s.terminal_hub.tabs.dev.source == .Global {
-                let _ = state.terminal_tabs_global_split_tab(mut s.terminal_hub.tabs.global, id)
-            } else {
-                let scoped = terminal_hub_scoped_tabs(s.terminal_hub.tabs.dev)
-                if terminal_hub_find_tab(scoped, id) is .Some(tab) {
-                    let _ = state.terminal_tabs_dev_panel_context_action(mut s.terminal_hub.tabs.dev,
-                        mut s.terminal_hub.tabs.launches, mut s.terminal_hub.tabs.actions,
-                        mut s.terminal_hub.panel, env, projects, tab, "split-terminal", saved,
-                        override_layout, mut effects)
-                }
+            let scoped = terminal_hub_scoped_tabs(s.terminal_hub.tabs.dev)
+            if terminal_hub_find_tab(scoped, id) is .Some(tab) {
+                let _ = state.terminal_tabs_dev_panel_context_action(mut s.terminal_hub.tabs.dev,
+                    mut s.terminal_hub.tabs.launches, mut s.terminal_hub.tabs.actions,
+                    mut s.terminal_hub.panel, env, projects, tab, "split-terminal", saved,
+                    override_layout, mut effects)
             }
         }
         .CloseSplit { id } => {
-            if s.terminal_hub.tabs.dev.source == .Global {
-                let _ = state.terminal_tabs_global_close_split(mut s.terminal_hub.tabs.global,
-                    mut s.terminal_hub.tabs.launches, id, mut effects)
-                if s.terminal_hub.tabs.global.tabs.is_empty() {
-                    state.terminal_tabs_dev_close_panel(mut s.terminal_hub.tabs.dev)
-                    terminal_hub_compact_close_panel(mut s)
-                }
-            } else {
-                let scoped = terminal_hub_scoped_tabs(s.terminal_hub.tabs.dev)
-                if terminal_hub_find_tab(scoped, id) is .Some(tab) {
-                    let result = state.terminal_tabs_dev_panel_close_split(mut s.terminal_hub.tabs.dev,
-                        mut s.terminal_hub.tabs.launches, mut s.terminal_hub.tabs.actions,
-                        mut s.terminal_hub.panel, env, tab, saved, override_layout, mut effects)
-                    if result.hidden { terminal_hub_compact_close_panel(mut s) }
-                }
+            let scoped = terminal_hub_scoped_tabs(s.terminal_hub.tabs.dev)
+            if terminal_hub_find_tab(scoped, id) is .Some(tab) {
+                let result = state.terminal_tabs_dev_panel_close_split(mut s.terminal_hub.tabs.dev,
+                    mut s.terminal_hub.tabs.launches, mut s.terminal_hub.tabs.actions,
+                    mut s.terminal_hub.panel, env, tab, saved, override_layout, mut effects)
+                if result.hidden { terminal_hub_compact_close_panel(mut s) }
             }
         }
         .Collapse => {
@@ -94,24 +81,11 @@ pub fn Model.terminal_hub_action(mut s: Model, action: TerminalHubAction, mut cm
         .ContextDismiss => s.terminal_hub.menu_tab = "",
         .ContextAction { id, key } => {
             s.terminal_hub.menu_tab = ""
-            if s.terminal_hub.tabs.dev.source == .Global {
-                if key == "split-terminal" {
-                    let _ = state.terminal_tabs_global_split_tab(mut s.terminal_hub.tabs.global, id)
-                } else if key == "close-split" {
-                    let _ = state.terminal_tabs_global_close_split(mut s.terminal_hub.tabs.global,
-                        mut s.terminal_hub.tabs.launches, id, mut effects)
-                    if s.terminal_hub.tabs.global.tabs.is_empty() {
-                        state.terminal_tabs_dev_close_panel(mut s.terminal_hub.tabs.dev)
-                        terminal_hub_compact_close_panel(mut s)
-                    }
-                }
-            } else {
-                let scoped = terminal_hub_scoped_tabs(s.terminal_hub.tabs.dev)
-                if terminal_hub_find_tab(scoped, id) is .Some(tab) {
-                    let _ = state.terminal_tabs_dev_panel_context_action(mut s.terminal_hub.tabs.dev,
-                        mut s.terminal_hub.tabs.launches, mut s.terminal_hub.tabs.actions,
-                        mut s.terminal_hub.panel, env, projects, tab, key, saved, override_layout, mut effects)
-                }
+            let scoped = terminal_hub_scoped_tabs(s.terminal_hub.tabs.dev)
+            if terminal_hub_find_tab(scoped, id) is .Some(tab) {
+                let _ = state.terminal_tabs_dev_panel_context_action(mut s.terminal_hub.tabs.dev,
+                    mut s.terminal_hub.tabs.launches, mut s.terminal_hub.tabs.actions,
+                    mut s.terminal_hub.panel, env, projects, tab, key, saved, override_layout, mut effects)
             }
         }
         .SidebarKey { key } => {
@@ -220,14 +194,41 @@ fn Model.terminal_hub_global_action(mut s: Model, action: TerminalHubAction, mut
                 mut s.terminal_hub.panel, env, id, mut effects)
             if layout == .Mobile { terminal_hub_compact_close_panel(mut s) }
         }
-        .SplitTab | .CloseSplit => ()
+        .SplitTab { id } => {
+            let _ = state.terminal_tabs_global_split_tab(mut s.terminal_hub.tabs.global, id)
+        }
+        .CloseSplit { id } => {
+            let _ = state.terminal_tabs_global_close_split(mut s.terminal_hub.tabs.global,
+                mut s.terminal_hub.tabs.launches, id, mut effects)
+            if s.terminal_hub.tabs.global.tabs.is_empty() {
+                let _ = state.terminal_tabs_hide_global_terminal(mut s.terminal_hub.tabs.dev, mut s.terminal_hub.panel, env)
+                if layout == .Mobile { terminal_hub_compact_close_panel(mut s) }
+            }
+        }
         .Collapse => {
             state.terminal_tabs_dev_close_panel(mut s.terminal_hub.tabs.dev)
             terminal_hub_compact_close_panel(mut s)
+            s.terminal_hub.menu_tab = ""
         }
         .ContextDismiss => s.terminal_hub.menu_tab = "",
-        .ContextMenu { .. } => ()
-        .ContextAction { .. } => s.terminal_hub.menu_tab = "",
+        .ContextMenu { id, x, y } => {
+            s.terminal_hub.menu_tab = id.clone()
+            s.terminal_hub.menu_x = x
+            s.terminal_hub.menu_y = y
+        }
+        .ContextAction { id, key } => {
+            s.terminal_hub.menu_tab = ""
+            if key == "split-terminal" {
+                let _ = state.terminal_tabs_global_split_tab(mut s.terminal_hub.tabs.global, id)
+            } else if key == "close-split" {
+                let _ = state.terminal_tabs_global_close_split(mut s.terminal_hub.tabs.global,
+                    mut s.terminal_hub.tabs.launches, id, mut effects)
+                if s.terminal_hub.tabs.global.tabs.is_empty() {
+                    let _ = state.terminal_tabs_hide_global_terminal(mut s.terminal_hub.tabs.dev, mut s.terminal_hub.panel, env)
+                    if layout == .Mobile { terminal_hub_compact_close_panel(mut s) }
+                }
+            }
+        }
         .SidebarKey { key } => {
             if state.terminal_tabs_sidebar_key_width(s.terminal_hub.sidebar_width, key) is .Some(width) {
                 s.terminal_hub.set_sidebar_width(width)
@@ -255,7 +256,23 @@ fn Model.terminal_hub_global_action(mut s: Model, action: TerminalHubAction, mut
                 s.terminal_hub.set_split_percent(percent)
             }
         }
-        .SplitDrag { .. } => ()
+        .SplitDrag { phase, x, total } => {
+            if phase == 0 {
+                s.terminal_hub.split_drag = .Some(state.terminal_tabs_split_drag_begin(total.to_f64(), s.terminal_hub.split_percent, x.to_f64()))
+            } else if phase == 1 {
+                if s.terminal_hub.split_drag is .Some(drag) {
+                    let moved = drag
+                    let next = state.terminal_tabs_split_drag_move(mut moved, x.to_f64())
+                    s.terminal_hub.split_drag = .Some(moved)
+                    s.terminal_hub.set_split_percent(next)
+                }
+            } else if phase == 2 {
+                if s.terminal_hub.split_drag is .Some(drag) {
+                    s.terminal_hub.set_split_percent(state.terminal_tabs_split_drag_end(drag))
+                }
+                s.terminal_hub.split_drag = .None
+            } else { s.terminal_hub.split_drag = .None }
+        }
         .Input { id, data } => {
             let id2 = id.clone()
             if s.terminal_hub_write(id, data) { cmds.focus(terminal_hub_grid_focus_id(s, id2)) }

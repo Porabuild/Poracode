@@ -163,6 +163,29 @@ test "Experimental renders clickable Restart to apply locally, disables switches
     assert !h.model.form.runtime_restarting && h.model.form.runtime_restart_failed
     assert h.find("surface/settings/detail/page/runtimes/restart-failure").is_some()
 
+    // Same-host reconnect (epoch bump) clears restart failure state.
+    h.model.connection.epoch += 1
+    h.model.form.populate(h.model.connection, h.model.prefs, "experimental", true, false)
+    assert !h.model.form.runtime_restart_failed && !h.model.form.runtime_restarting && !h.model.form.runtime_restart_requested
+
+    // Settings reload where neither backend nor frontend is pending clears restart flags.
+    h.model.form.runtime_restarting = true
+    h.model.form.runtime_restart_failed = true
+    h.model.form.runtime_restart_requested = true
+    h.model.connection.settings = r#"{"bloodFrontend":false,"bloodHelpersBackend":"rust","experimentalRuntime":{"environmentOverride":false,"available":true,"activeBackend":"rust","frontendAvailable":true,"activeFrontend":"electron"}}"#
+    h.model.connection.model_revision += 1
+    h.model.form.populate(h.model.connection, h.model.prefs, "experimental", true, false)
+    assert !h.model.form.runtime_restarting && !h.model.form.runtime_restart_failed && !h.model.form.runtime_restart_requested
+
+    // Closing/leaving Settings on Experimental clears restart flags; remote view hides failure alert.
+    h.model.form.runtime_restart_failed = true
+    h.model.remote_session = true
+    h.redraw()
+    assert h.find("surface/settings/detail/page/runtimes/restart-failure").is_none()
+    h.model.remote_session = false
+    h.model.leave_section()
+    assert !h.model.form.runtime_restarting && !h.model.form.runtime_restart_failed && !h.model.form.runtime_restart_requested
+
     let remote=provide {std.sys.Host} {prepared_composer_model(.Browser,true)?}
     remote.managed=false
     remote.remote_session=true

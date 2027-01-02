@@ -855,4 +855,21 @@ test "GlobalTerminalPanel: home splits survive single PTY exit, wire split/close
     assert settled.settled && settled.removed
     assert terminal_tabs_global_remove_tab(mut g2, mut launches2, first.id, mut effects2)
     assert g2.tabs.len() == 1 && g2.tabs[0].id == other.id
+
+    // Closing a split by split_id when main_exited == true delegates to remove_tab
+    // (no dangling active_tab_id, owner flight cleaned up) and split starts restore focus.
+    let dev3 = terminal_tabs_dev_new()
+    terminal_tabs_dev_open_global_panel(mut dev3)
+    let .Some(s3) = terminal_tabs_global_split_tab(mut g2, other.id) else { assert false; return }
+    let third = terminal_tabs_global_add_tab(mut g2)
+    assert terminal_tabs_global_set_active_tab(mut g2, other.id)
+    assert terminal_tabs_global_should_focus_after_start(dev3, g2, TerminalTabsGlobalFocusCheck {
+        visible: true, terminal_id: s3.clone(), focus_before: "body", focus_now: "body"
+    })
+    let .Some(owner_req) = terminal_tabs_global_ensure_started(mut g2, mut launches2, other.id, TerminalTabsSize { cols: 80, rows: 24 }, mut effects2) else { assert false; return }
+    assert terminal_tabs_global_mark_main_exited(mut g2, other.id)
+    assert terminal_tabs_global_close_split(mut g2, mut launches2, s3, mut effects2)
+    assert g2.tabs.len() == 1 && g2.tabs[0].id == third.id && g2.active_tab_id == .Some(third.id.clone())
+    let owner_settled = terminal_tabs_global_start_result(mut g2, mut launches2, owner_req, TerminalTabsStartOutcome { success: true, error: "" }, mut effects2)
+    assert owner_settled.settled && owner_settled.removed
 }

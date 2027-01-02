@@ -27,7 +27,7 @@ Completed on Blood 0.0.30 + PoraUI v0.5.0 without touching `blood-helpers/`, `bl
 - **Honest parity ledgers (`blood/parity/{evidence,feature-ledger,test-parity-ledger}.json`):**
   - Refreshed the 5 pre-existing stale suite digests from `master` (shifting inserted case indices in `ProjectTreeView.test.tsx` and `SidebarProjectFilter.test.tsx`).
   - Recorded `complete: false` partial proofs for genuinely live-wired `shell_desktop` subsystems (`tray.blood`, `updater.blood`, `attach.blood`, `managed_desktop.blood`, `privacy.blood`, `window_bounds.blood`); kept non-wired desktop shell capabilities (detached secondary windows, computer-use overlay/admin, POSIX CLI rc installer, Windows Job Objects, Electron-only IPC/preload/RemoteHttpBridgeSupervisor) and partial views/components honestly unpromoted.
-  - Counts: `688/824` features verified, `31` partial; `650/1525` suites verified, `131` partial; `6,919/14,913` declarations verified.
+  - Counts: `688/824` features verified, `84` partial; `650/1525` suites verified, `162` partial; `6,919/14,913` declarations verified.
 
 ### Blood 0.0.30 and PoraUI 0.5.0 (2027-01-02)
 

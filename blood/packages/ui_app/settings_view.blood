@@ -46,6 +46,11 @@ fn Model.leave_section(mut s:Model) {
     if s.directory.active=="shortcuts" {s.shortcut_settings_leave()}
     if s.directory.active=="audio" {s.speech_setup_leave_audio()}
     if s.directory.active=="import" {s.session_import_leave()}
+    if s.directory.active=="experimental" {
+        s.form.runtime_restarting=false
+        s.form.runtime_restart_failed=false
+        s.form.runtime_restart_requested=false
+    }
 }
 
 /// The closing page is drawn from live section data, so release it after the

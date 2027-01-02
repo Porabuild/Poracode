@@ -587,6 +587,16 @@ test "project plugins stay visible on remote web sessions, hide only on paired r
     assert h.find("surface/project-options/shell/content/scroll/center/inner/plugin/#0").is_some()
     assert h.find("surface/project-options/shell/content/scroll/center/inner/paired-notice").is_none()
 
+    // Settling a plugin override save updates cached plugin_choices on the same frame without model_revision changing.
+    h.model.update_project_options(.SetPlugin { name: "alpha", choice: "off" })
+    let .Some(plug_req) = h.model.connection.take() else { assert false; return }
+    assert plug_req.operation == "project-command"
+    let updated_raw = h.model.connection.workspace.projects[0].raw.replace("\"scripts\":", "\"pluginOverrides\":{\"alpha\":false},\"scripts\":")
+    h.model.connection.workspace.projects[0].raw = move updated_raw
+    assert h.model.connection.accept(plug_req, 200, "{\"ok\":true}", "")
+    h.model.project_options.reconcile(mut h.model.connection)
+    assert h.model.project_options.plugin_choices.any { p => p.id == "alpha" && p.global_enabled && p.override_state == "off" }
+
     // 2. Icon picker tint swatches render compactly inside 360px with disambiguated labels and zero overflow.
     h.model.update_project_options(.Section { section: .General })
     h.model.update_project_options(.ToggleIcon)
