@@ -1,10 +1,10 @@
 {
   "formatVersion": 1,
   "inventory": {
-    "renderer": 1364,
-    "main": 137,
+    "renderer": 1369,
+    "main": 139,
     "protocol": 17,
-    "declarations": 14850
+    "declarations": 14913
   },
   "suites": [
     {
@@ -541,6 +541,25 @@
       "status": "verified"
     },
     {
+      "source": "src/main/backend/bloodControl.test.ts",
+      "domain": "src/main/backend",
+      "digest": "2134a2c392bc15314ea4817079952dee16979af75ec61734f4a16b58f87665d0",
+      "cases": [
+        "projects only borrowed settings and never consent",
+        "refuses consent writes, lifecycle operations and unlisted services",
+        "forwards a borrowed settings write and returns only its status",
+        "serves one authenticated desktop and rejects a wrong capability",
+        "answers a later call while an earlier one is still running",
+        "names a failed call without leaking its cause",
+        "keeps an authenticated idle desktop and drops peers that never finish a hello",
+        "refuses a large frame before the token is checked",
+        "keeps the desktop capability additive to the v1 bootstrap"
+      ],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
+    },
+    {
       "source": "src/main/backend/bloodFrontendVerification.test.ts",
       "domain": "src/main/backend",
       "digest": "b02ffa0196fbbbbd652d2cbcc29fd119c016c011ad906c0e8ff626f1bad90053",
@@ -554,12 +573,30 @@
       "status": "planned"
     },
     {
+      "source": "src/main/backend/bloodPrivacy.test.ts",
+      "domain": "src/main/backend",
+      "digest": "e5f96f25e5b96d7b0b2cd920b52dee60100ca3d93d297d3ef72aa47d70c94f2d",
+      "cases": [
+        "projects just desktop consent and reads back the authoritative revision after commit",
+        "rejects hard-off, unrelated writes, mixed transactions and raw dumps without crash consent",
+        "keeps the picker projection separate from private consent and fences stale edits",
+        "normalizes pre-consent or partial desktop settings %j",
+        "commits typed picker edits without dropping forward-compatible fields",
+        "pushes the initial picker state and rejects only concurrent work of the same kind",
+        "keeps oversized replies bounded and rejects malformed requests only for positive safe ids",
+        "suppresses late replies and new work after retirement"
+      ],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
+    },
+    {
       "source": "src/main/backend/delegatedDesktopSettings.test.ts",
       "domain": "src/main/backend",
       "digest": "2162e44d86084ef0584bb4305d4e14b227c95bdfc40725c5ed13631f1e49d239",
       "cases": [
         "uses the pre-upgrade preference until a durable shell choice exists",
-        "round-trips React \u2192 delegated Blood \u2192 React through owner-backed state"
+        "round-trips React → delegated Blood → React through owner-backed state"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -604,7 +641,7 @@
     {
       "source": "src/main/backend/desktopBloodFrontend.test.ts",
       "domain": "src/main/backend",
-      "digest": "fe76eb8429bf250f00b8a83c48c6c9700df5b1717c98b00e482dd8adeae46547",
+      "digest": "ffd3a8396e3d1f5c95c6f44b089754b1c45db844f98c1e88bbca8237a64aa37e",
       "cases": [
         "reports unavailable without fallback when resources/blood-frontend is absent and saved is false",
         "latches missing fallback when resources/blood-frontend is absent and saved is true",
@@ -623,6 +660,10 @@
         "scrubs inherited attach and host secrets from --hello and --managed-desktop",
         "runs real --hello child execution and enforces timeout cleanly",
         "launches with delegated-client lease args/env, assigns job PID, focuses via stdin, and disposes cleanly",
+        "does not record a fallback when quitting while desktop control opens",
+        "sees a host exit while desktop control opens without a saved preference",
+        "refuses to spawn when the lease is lost while desktop control opens",
+        "closes the control endpoint when the frontend is disposed",
         "passes --start-hidden and env flag for start-minimized / login launches",
         "invokes launch-phase fallback (afterReady: false) when a start-hidden launch fails",
         "refuses to launch when the parent host owner lease is inactive",
@@ -636,7 +677,8 @@
         "closes stdin first during dispose so active children exit cleanly without SIGTERM",
         "queues pre-launch focus() to suppress --start-hidden and prevents duplicate windows",
         "flushes focus() queued during launching immediately upon ready and tracks hidden crash visibility",
-        "delivers bootstrap pairingUrl privately over stdin before ready and never in argv or env",
+        "multiplexes same-chunk ready, update actions and bounded settings until host loss",
+        "delivers private bootstrap and ignores invalid optional status (invalid=%s)",
         "rejects invalid or oversized bootstrap before spawn (case %#)",
         "refuses a ready acknowledgement from a different PID",
         "keeps bootstrap credentials out of crash details",
@@ -858,7 +900,7 @@
       "cases": [
         "pairs a pinned extension that proves the native-host token, without weakening bearer authentication",
         "also accepts the existing ?token= query as authentication",
-        "never issues a credential or a server proof to a pinned origin without a valid proof (%s) \u2014 any local process can forge the Origin header",
+        "never issues a credential or a server proof to a pinned origin without a valid proof (%s) — any local process can forge the Origin header",
         "refuses other extensions and web origins at the upgrade when they have no token",
         "does not issue chat credentials to token-authenticated non-extension or unpinned clients",
         "does not let an unauthenticated origin displace an authenticated extension",
@@ -1830,9 +1872,10 @@
     {
       "source": "src/main/desktopAppLifecycle.test.ts",
       "domain": "src/main",
-      "digest": "21bb2fa146fb4ebd6875cca444f8746d81a812d940a08edcab55743c62c1bc84",
+      "digest": "5786240bb3ddf424d387979e4a500cfb13c830de44a280a1d6e7438093ced9fa",
       "cases": [
         "restarts the supervisor for new contents, not for other file changes",
+        "prevents a second quit while backend cleanup is pending",
         "takes the UI off screen first and quits only after the shutdown joined",
         "still quits when a shutdown participant never settles",
         "still exits when a teardown step throws after the UI left",
@@ -1843,7 +1886,10 @@
         "ignores a Dock click while the app is quitting",
         "brings the main window back while the app is running",
         "focuses an active Blood Frontend on activate instead of opening Electron",
-        "disposes the Blood Frontend child during before-quit shutdown"
+        "disposes the Blood Frontend child during before-quit shutdown",
+        "reads the delegated tray labels from the selected Blood catalog and tolerates older packages",
+        "keeps Electron-only tray text in sync with all non-English renderer catalogs",
+        "discards obsolete tray catalog completions on a live language switch"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -1852,14 +1898,17 @@
     {
       "source": "src/main/desktopAppReady.test.ts",
       "domain": "src/main",
-      "digest": "632b263e4a662e1dcea763b667f7fa7af1c865f42689c1e93d4dc12dba7a0c9b",
+      "digest": "aa635d87583d8bdcb57e2bf977997b3a580bae5b062e98013acbcc36c03b3b80",
       "cases": [
         "fetches managed loopback bootstrap and passes pairingUrl to bloodFrontend.launch",
         "falls back cleanly to Electron and latches fallback when getManagedLoopbackBootstrap rejects",
         "falls back cleanly to Electron and latches fallback when bootstrap returns %s",
         "honors Show queued during a failed hidden bootstrap",
         "does not launch or open a fallback window if the app starts quitting while fetching bootstrap",
-        "keeps --start-hidden post-ready fallback hidden when never shown, and focuses when user requested show"
+        "keeps --start-hidden post-ready fallback hidden when never shown, and focuses when user requested show",
+        "joins delegated retirement before an update",
+        "recovers a visible Electron fallback when install fails after delegated retirement",
+        "refreshes the tray on entering a download but only streams subsequent ticks to Blood"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -1868,7 +1917,7 @@
     {
       "source": "src/main/desktopAppShell.test.ts",
       "domain": "src/main",
-      "digest": "d7b4d6e0491dcc002498c26e23ae35764ed5715ef5548d060ece603aa474d915",
+      "digest": "d6c1078eada93e8edfc13afe285f5b565b402aab1df83780a7a1fd58144dbe5f",
       "cases": [
         "seeds the cache from native-shell startup and never re-reads on thread events",
         "falls back to one read when a reaction runs before the shell seeds the cache",
@@ -1884,7 +1933,8 @@
         "unlocks the shell without starting the optional frontend probe",
         "authorizes a fresh os-native key for a promoted database root on the real OS store",
         "seals mock-agent credstore records into a disposable vault inside the owned root",
-        "does not authorize an unclaimed database that still carries a secret-key file"
+        "does not authorize an unclaimed database that still carries a secret-key file",
+        "propagates committed locale changes to the desktop tray"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -2809,7 +2859,7 @@
     {
       "source": "src/main/tray.test.ts",
       "domain": "src/main",
-      "digest": "9ca1963191bff641513a44b65ee12046bc3512f10f3a6d4d5f31d54148405460",
+      "digest": "9a070c6c24cf3efc9d1ace9213d107943e383af95b78dddd9f0b4c2bc55d9a36",
       "cases": [
         "prefers the nightly icon in dev nightly builds",
         "uses the stable icon in dev stable builds",
@@ -2817,6 +2867,7 @@
         "falls back to the moon glyph when the ink variant is missing",
         "swaps the tray glyph when the shell theme flips and unregisters on destroy",
         "falls back to no tray when the icon is missing",
+        "places updates before Exit and only rebuilds for visible changes",
         "adds a quick composer entry with the registered shortcut",
         "shows unread and recent threads and opens the selected thread",
         "uses the macOS template glyph without resizing"
@@ -2828,9 +2879,15 @@
     {
       "source": "src/main/updates/autoUpdater.test.ts",
       "domain": "src/main/updates",
-      "digest": "a7a5ceabe77e62bd5525236e1ebdc7367fcac427fd793df33bfbd798909cee8d",
+      "digest": "a444c2fedc3389b8549f9451818a8671ca356be5a6209558f7559399da4aadf2",
       "cases": [
         "retains safe cause fields for an unexpected emitted failure without its payload",
+        "initializes before an early %s",
+        "settles an inactive updater and keeps a previous good stage",
+        "normalizes invalid progress before any subscriber receives it",
+        "rolls back a failed install (%s) and reports sanitized diagnostics",
+        "blocks overlapping actions and cancels a pending restart on manual quit",
+        "waits exactly once for the delegated window to close",
         "runs the install hook before quitAndInstall",
         "keeps automatic delivery controller-owned and installs on app quit",
         "retries a stalled differential download as a full download",
@@ -4169,7 +4226,7 @@
         "splits the right panel without switching the active tab",
         "moves a bottom-docked tab back into the right panel as a split",
         "does not split the active tab with itself",
-        "ignores the terminal in the bottom row \u2014 it already owns the middle",
+        "ignores the terminal in the bottom row — it already owns the middle",
         "keeps the terminal on the free side when a panel is dropped into the left slot",
         "keeps the terminal when a panel is dropped into the right slot",
         "closes the terminal when a panel is dropped into the free slot beside an existing dock",
@@ -5552,6 +5609,18 @@
       "status": "planned"
     },
     {
+      "source": "src/renderer/bootstrap.pairing.test.ts",
+      "domain": "src/renderer",
+      "digest": "1af54e874aac3b7a6d284834ba22f36fc09ccae38d3dddf0b2358df0246d01aa",
+      "cases": [
+        "scrubs before exchange and accepts Retry and replacement links without a reload",
+        "uses the last pre-mount link and coalesces in-flight replacements without stale Retry"
+      ],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
+    },
+    {
       "source": "src/renderer/bridge.test.ts",
       "domain": "src/renderer",
       "digest": "7022b02c957ab464e4de41a2cca44970f78574c7e3798ebe88b0a392e3233c23",
@@ -5936,6 +6005,17 @@
         "reports no bridge on a preload-less surface without installing a runtime",
         "reads the Electron shell fact from the preload bridge, runtime installed or not",
         "reads a browser-only bridge through hasAnyClientBridge without an Electron shell"
+      ],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
+    },
+    {
+      "source": "src/renderer/commands/CommandPalette.chromium.test.tsx",
+      "domain": "src/renderer/commands",
+      "digest": "a2f432a6dae9b00712cb3283fc25003115968a37bd323d6f7f505bde5fc4fc5a",
+      "cases": [
+        "paints Search above Home on the first compact frame when already opened by shortcut"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -6734,7 +6814,7 @@
         "head-truncates the directory with a leading ellipsis when it does not fit",
         "preserves a whole %s at the truncation boundary",
         "hides a directory whose only glyph exceeds the available width",
-        "drops the directory when only a 1-char tail would fit (no '\u2026_' noise)",
+        "drops the directory when only a 1-char tail would fit (no '…_' noise)",
         "omits the directory (no lone ellipsis) when the basename fills the row"
       ],
       "mapped": {
@@ -6749,6 +6829,20 @@
       },
       "verifiedCases": 8,
       "status": "verified"
+    },
+    {
+      "source": "src/renderer/components/common/PickerDismissal.chromium.test.tsx",
+      "domain": "src/renderer/components/common",
+      "digest": "a7824a3ac19209993ca802797bff458d51f64295562d9ada8ef7d2c2a55867cc",
+      "cases": [
+        "tabs once per trigger and dismisses New crew and Effort from a focused option",
+        "shows keyboard focus on compact actions and leaves disabled sheet rows unchanged",
+        "uses the row hover color on compact headers and leaves pending buttons unchanged",
+        "cancels a keyboard reorder with Escape before dismissing the model picker"
+      ],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/components/common/PixelLoader.test.tsx",
@@ -6933,7 +7027,7 @@
     {
       "source": "src/renderer/components/common/ProviderModelMenu/ProviderModelMenu.shortcuts.test.tsx",
       "domain": "src/renderer/components/common",
-      "digest": "d394dbb451c4df583b46c94956979d383f26d1ca2b9f258e2ef73002da683a1d",
+      "digest": "c4f64a32a11f84c9a4d679acfc71aeb755e8d06fa79bd2ce6ecb7ad47826c66a",
       "cases": [
         "reorders favorites immediately and retains the order after reopening without selecting a model",
         "reorders locked-provider favorites in saved order",
@@ -6944,6 +7038,7 @@
         "keeps a canceled drag and an unchanged drop from persisting or selecting",
         "isolates handle activation and favorite keyboard actions from model selection",
         "allows Escape on a focused reorder handle to dismiss the picker",
+        "delivers an unhandled Escape to the document drag sensor before picker dismissal",
         "keeps the picker open when the drag sensor has handled Escape",
         "keeps the drag source mounted when scrolling to distant favorite targets",
         "places favorite and recent provider icons before labels and removes selected checkmarks",
@@ -7219,11 +7314,12 @@
     {
       "source": "src/renderer/components/common/ResponsiveMenuSurface.test.tsx",
       "domain": "src/renderer/components/common",
-      "digest": "bda19b762176329acb210f5e927bd45ed89bf9838530ac1d8482616364d6c7a7",
+      "digest": "c5e81e37bce4ef1d63f50e2d739b4452219631fdf2e9cc5e14a560fcd89c752f",
       "cases": [
         "keeps %s menus anchored despite a narrow or coarse pointer media query",
         "keeps drawers available to ordinary remote clients without desktop pointer media",
-        "forwards fullScreen to the mobile BottomSheet and reports expanded=true to children"
+        "forwards fullScreen to the mobile BottomSheet and reports expanded=true to children",
+        "keeps one %s button as the trigger and Escape focus target"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -7262,8 +7358,12 @@
     {
       "source": "src/renderer/components/common/WelcomeAppIcon.styles.test.ts",
       "domain": "src/renderer/components/common",
-      "digest": "a4afe7c9e02e0d1024d3a03c8ddcc614a1a2bf07a00f147825b77bb90bedbef5",
-      "cases": ["pauses the ring's infinite movers when the window is hidden or unfocused"],
+      "digest": "050efc2f7baa3c4caf72c9abb2b64be8f3a822f7c427c8bdcdf59d98ec45ba39",
+      "cases": [
+        "restricts %s to a composited property",
+        "screen-blends the stationary mask and second arc and skips the re-entry delay",
+        "pauses %s in the background and stops it for reduced motion"
+      ],
       "mapped": {},
       "verifiedCases": 0,
       "status": "planned"
@@ -7814,10 +7914,10 @@
         "snaps back at once",
         "focuses the close button, traps Tab, and restores focus on close",
         "keeps Tab inside when the focused control became disabled",
-        "reads Loading full resolution\u2026 while the card paints ahead of the original",
+        "reads Loading full resolution… while the card paints ahead of the original",
         "reads Full resolution unavailable after a decode failure and keeps the card",
         "reads Full resolution unavailable when the painted original errors",
-        "shows no status for a plain image or while only a Loading\u2026 stage waits"
+        "shows no status for a plain image or while only a Loading… stage waits"
       ],
       "mapped": {
         "1": ["image-motion-imagelightbox-pager-partial", "m2c2-harvest-image-motion-pager"],
@@ -8418,7 +8518,7 @@
         "commits from a quarter of the width",
         "commits a flick only when it is fast, long enough and agrees with the drag",
         "never commits without a measurable width",
-        "scales with distance over speed and clamps to 160\u2013320 ms",
+        "scales with distance over speed and clamps to 160–320 ms",
         "measures over the samples of the last 100 ms",
         "ignores samples older than the window",
         "has no velocity from a single sample or a zero time span",
@@ -11204,9 +11304,9 @@
       "domain": "src/renderer/components/providers",
       "digest": "5970fc1b46b393682d7d9f071ada1627d296e62ccedab6b0c2ebd18c0da30195",
       "cases": [
-        "falls back to registered defaults (Claude \u2192 Opus)",
-        "falls back to registered defaults (Codex \u2192 GPT-5.6 Sol medium)",
-        "falls back to registered defaults (Grok Build profile \u2192 Grok 4.5)",
+        "falls back to registered defaults (Claude → Opus)",
+        "falls back to registered defaults (Codex → GPT-5.6 Sol medium)",
+        "falls back to registered defaults (Grok Build profile → Grok 4.5)",
         "preserves user-selected model when it exists in capabilities",
         "falls back to default when user-selected model is not in capabilities",
         "returns empty for undefined agent",
@@ -11420,7 +11520,7 @@
         "seeds all-keep for a config without cloud defaults",
         "seeds stored choices, including the meaningful empty persona",
         "seeds an empty repository list as the explicit no-repositories mode",
-        "roundtrips form \u2192 value \u2192 form for every mode combination",
+        "roundtrips form → value → form for every mode combination",
         "\"\"",
         "\" acme/web , ,acme/api,\"",
         "reports no issues for savable forms",
@@ -14194,7 +14294,7 @@
         "marks only the current empty thought as live while the turn is active",
         "does not read list geometry when estimating ordinary streamed rows",
         "uses browser-supplied resize geometry and retains the observer across callback changes",
-        "uses the library baseline on first delivery ($cached \u2192 $delivered)",
+        "uses the library baseline on first delivery ($cached → $delivered)",
         "provides a stable initial size for intrinsic inline images",
         "reserves host-held image rows only when the pane can render a pending image card",
         "defers fixed sizing for live-tail or incomplete image_group entries and estimates settled mosaics",
@@ -14523,7 +14623,7 @@
         "reserves the slot from intrinsic size so the timeline cannot shift on load",
         "paints the blurred stand-in until the real image loads, then drops it",
         "keeps %s visible before load events, including after a thread remount",
-        "shows an inline data image immediately \u2014 no fade, no flash",
+        "shows an inline data image immediately — no fade, no flash",
         "drops the stand-in if the image fails to load",
         "replaces only the image on URL changes so pending replacements cannot retain old pixels",
         "uses current image metadata for preview, copy and download after URL replacement",
@@ -15365,7 +15465,7 @@
         "falls back to label/title when no domain-specific key is present",
         "uses generic '2 results' when no labeled fields are present",
         "renders plain text in a message surface without a group disclosure",
-        "renders nothing for a tool_use_error block \u2014 error is surfaced via tooltip on the row icon",
+        "renders nothing for a tool_use_error block — error is surfaced via tooltip on the row icon",
         "renders a parsed JSON object without a list as a formatted code block",
         "renders nothing when given empty input",
         "renders structured results after mounting with empty input",
@@ -15589,7 +15689,7 @@
         "preserves Windows paths in PowerShell Get-Content -LiteralPath",
         "uses Check: for lint/typecheck scripts",
         "labels oxfmt via pnpm exec",
-        "strips PowerShell cd \u2026; before intent",
+        "strips PowerShell cd …; before intent",
         "describes sed -n ranges as viewed lines",
         "does not include a statement separator in a batched sed view path",
         "describes ripgrep commands as searches",
@@ -18182,7 +18282,7 @@
     {
       "source": "src/renderer/components/thread/ThreadComposer.test.tsx",
       "domain": "src/renderer/components/thread",
-      "digest": "65348a4e8fe059ff73c9785c7479fa07533c2f45cc3787231dfd4b9dad13f7ce",
+      "digest": "dfd3222ab601ded77366243eb173a3cf16883e59c4a8c8e1554dbdb1bf87d27a",
       "cases": [
         "mounts the voice button only in the visible toolbar so its shared ref is the live one",
         "keeps Fast visible while moving lower-priority mobile controls into overflow",
@@ -18215,6 +18315,7 @@
         "takes the empty composer's send slot",
         "gives way to Stop while a turn runs",
         "purges multi-property react-aria transition tracking when unmounted mid-transition",
+        "leaves keyboard dismissal on the only model trigger after the close frame",
         "does not dismiss a reopened toolbar menu when a prior close focus-return rAF flushes",
         "does not steal focus from another overlay opened before the close rAF flushes, while still refocusing on normal close"
       ],
@@ -19372,7 +19473,7 @@
         "renders numbered answer rows and submits the underlying option id",
         "can clear an optional choice by pressing its selected row again",
         "keeps disabled answer rows from changing their value",
-        "keeps Submit disabled until every required key \u2014 array included \u2014 is filled",
+        "keeps Submit disabled until every required key — array included — is filled",
         "still reads oneOf item schemas and plain enums",
         "submits typed values and excludes hidden and empty optional fields",
         "accepts custom multi-select values and enforces cardinality",
@@ -19623,7 +19724,7 @@
         "describes the workspace, noting when it is open for this thread",
         "adds model, context, and updated rows with copy feedback on copyable rows",
         "omits an unknown context and shows no copy buttons outside the card",
-        "shows Creating worktree\u2026 for git, files, and terminal while worktreePending without reading base checkout"
+        "shows Creating worktree… for git, files, and terminal while worktreePending without reading base checkout"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -20035,7 +20136,7 @@
         "keeps a matching aspect intact",
         "96, 64, 2",
         "96, 64, 1.5",
-        "treats a missing or invalid DPR as 1\u00d7",
+        "treats a missing or invalid DPR as 1×",
         "1920, 1080, 320, 192",
         "800, 1200, 320, 192",
         "100, 60, 320, 192",
@@ -21963,7 +22064,7 @@
       "digest": "1fde2a2b3ded81a0977af452c8f313e6696064e5a0332a8cdaa6ed6dd19fd418",
       "cases": [
         "returns a stable setScrollContainer identity across renders",
-        "does not cycle scrollEl null\u2192element when its host re-renders",
+        "does not cycle scrollEl null→element when its host re-renders",
         "publishes the latest scroll element via both scrollRef and scrollEl",
         "keeps the top fade at zero while a row is flush at the top, then ramps in on scroll",
         "does not rewrite identical fade CSS vars on repeated scroll updates"
@@ -22802,7 +22903,7 @@
         "routes a persisted owner whose desktop id equals the managed routing identity through the persisted host",
         "reports paired desktop ids for persisted owners and releases them by server key",
         "clears managed ownership when the managed start fails",
-        "routes the smoke gate's global-source import through the actual stamp\u2192route path"
+        "routes the smoke gate's global-source import through the actual stamp→route path"
       ],
       "mapped": {
         "1": ["procedure-access-remoteProcedureRouter-1-covered"],
@@ -23555,9 +23656,9 @@
         "closePane navigates home when last pane is closed",
         "deleteThread removes from panes array",
         "deleteProject and purgeStaleArchivedThreads clear finished background tasks for removed threads",
-        "working\u2192idle on non-visible thread sets finished",
-        "working\u2192idle on a thread open in its own window stays idle",
-        "working\u2192idle on visible thread stays idle",
+        "working→idle on non-visible thread sets finished",
+        "working→idle on a thread open in its own window stays idle",
+        "working→idle on visible thread stays idle",
         "preserves the stored session ref when runtime re-emits the same provider id",
         "retains opaque execution metadata when the live reference keeps its native session id",
         "openThread on finished thread transitions to idle",
@@ -24862,7 +24963,7 @@
         "replaces PR details when check timing changes",
         "returns false for a non-summary incoming status",
         "returns false when every summary row matches a previous entry",
-        "returns true when a file moved sections (external git add) \u2014 key no longer matches",
+        "returns true when a file moved sections (external git add) — key no longer matches",
         "returns true when the previous snapshot is missing entirely",
         "treats a brand-new untracked row as a miss (full refresh fills its counts)",
         "publishes a branch list whose only change is the remote default branch"
@@ -24955,7 +25056,7 @@
     {
       "source": "src/renderer/state/globalTerminalStore.test.ts",
       "domain": "src/renderer/state",
-      "digest": "bfe1b15ada756550de7d7f0a5b97b625c35807f9fa70c88c76e0568ada175c7d",
+      "digest": "7fcf61ba48a43e05776bc1ab7a91bdbb10641e82c7b49d9e4475dfb865e65b9a",
       "cases": [
         "allocates the first tab lazily and preserves tabs and selection when reopened",
         "starts each measured tab at native home and keeps its shell across repeated opens",
@@ -24967,22 +25068,30 @@
         "removes only owned shells, clears their launch marks and selects a remaining tab",
         "never spawns a removed tab after the shared home lookup resolves",
         "waits for a pending spawn before closing a removed tab",
-        "still cleans up a removed tab after its pending start rejects"
+        "still cleans up a removed tab after its pending start rejects",
+        "starts a single independent home split and closes both shells with their tab",
+        "keeps the active store snapshot for either pane and closes a split by tab id",
+        "closes a split only after its pending launch settles (reject %s)",
+        "removes just the surviving split when its main shell has already exited"
       ],
       "mapped": {
-        "2": ["reviewed-pty-tabs"],
-        "3": ["reviewed-pty-tabs"],
-        "4": ["reviewed-pty-tabs"],
-        "5": ["reviewed-pty-tabs"],
-        "8": ["reviewed-pty-tabs"],
-        "9": ["reviewed-pty-tabs"],
-        "10": ["reviewed-pty-tabs"],
-        "11": ["reviewed-pty-tabs"],
-        "1": ["reviewed-terminal-tabs"],
-        "6": ["reviewed-terminal-tabs"],
-        "7": ["reviewed-terminal-tabs"]
+        "2": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "3": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "4": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "5": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "8": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "9": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "10": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "11": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "1": ["reviewed-terminal-tabs", "reviewed-b-terminal_tabs"],
+        "6": ["reviewed-terminal-tabs", "reviewed-b-terminal_tabs"],
+        "7": ["reviewed-terminal-tabs", "reviewed-b-terminal_tabs"],
+        "12": ["reviewed-b-terminal_tabs"],
+        "13": ["reviewed-b-terminal_tabs"],
+        "14": ["reviewed-b-terminal_tabs"],
+        "15": ["reviewed-b-terminal_tabs"]
       },
-      "verifiedCases": 11,
+      "verifiedCases": 15,
       "status": "verified"
     },
     {
@@ -25321,7 +25430,7 @@
         "lets an explicit page inventory win over the resident one",
         "does not carry the inventory to a page owned by a new session or provider",
         "does not resurrect the inventory on an inactive or archived page row",
-        "keeps the carry for an error-status page row \u2014 a live runtime can still own it",
+        "keeps the carry for an error-status page row — a live runtime can still own it",
         "treats a done page row as still session-eligible, not retired"
       ],
       "mapped": {
@@ -25559,7 +25668,7 @@
     {
       "source": "src/renderer/state/managedRootCatalog/threadRemoval.integration.test.ts",
       "domain": "src/renderer/state/managedRootCatalog",
-      "digest": "ba69b6ade1229ca019bf488eeb029ab3fb7098e3e4bf591aff888ed7726eaeba",
+      "digest": "dc06469229a5c6c1c1ccf8cbefa217a7cc7a27924e5921b0082ae0d7491f78c8",
       "cases": [
         "deletes %s selected threads while preserving a worktree with an unloaded archived sibling",
         "still rejects explicit worktree deletion when an unloaded sibling remains",
@@ -28423,6 +28532,15 @@
       "status": "partial"
     },
     {
+      "source": "src/renderer/state/remoteServers/transportFactories.test.ts",
+      "domain": "src/renderer/state/remoteServers",
+      "digest": "046f0dac116eba412c8d5ccfc0ea346783b21b7fd43967792f757097507e6e6f",
+      "cases": ["validates the %s host descriptor", "still rejects invalid descriptors %j"],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
+    },
+    {
       "source": "src/renderer/state/remoteServers/useReachableProjectFilter.test.ts",
       "domain": "src/renderer/state/remoteServers",
       "digest": "d0e1a44936a086af104032de74e4faf4dab774493e27ab34c71d2e0aa7be94ca",
@@ -30080,7 +30198,7 @@
     {
       "source": "src/renderer/theme/baseControlStyles.test.ts",
       "domain": "src/renderer/theme",
-      "digest": "f6fb629851e42a4f64c9953dd1c817711405fe34d1dcb5be5c29d568cf025ebe",
+      "digest": "424d049419b722f347ba11414ecefb1a45a3abe9920f47a34b0319cd25183e76",
       "cases": [
         "clears native titlebar inset on the desktop web client",
         "keeps neutral button variants on the theme foreground",
@@ -30111,6 +30229,8 @@
         "keeps dark sidebar selection, glass override, and compact press tokens scoped",
         "defers bottom-sheet enter keyframes until the backdrop is revealed",
         "stacks bottom sheets at HeroUI's overlay z-index level",
+        "scopes both compact focus selectors and keeps the desktop active wash",
+        "keeps menu search off the rows and shares the sidebar field surface",
         "styles mobile drawer separators, split active rows, and search capsule cleanly",
         "hides header swap outgoing ghosts under prefers-reduced-motion",
         "defines right window-controls clearance and narrow hover-reveal rules",
@@ -30623,7 +30743,7 @@
       "cases": [
         "decodes through the native detector when the browser ships one",
         "reports no code when the native detector finds nothing usable",
-        "falls back to jsQR where there is no native detector \u2014 the iOS Safari path",
+        "falls back to jsQR where there is no native detector — the iOS Safari path",
         "reports no code when jsQR finds nothing",
         "skips empty frames rather than rasterizing a zero-sized canvas",
         "reuses one canvas across frames instead of allocating per decode"
@@ -30715,7 +30835,7 @@
         "clears the mark when the shell exits",
         "clearEagerShellStart also forgets the deferred mark",
         "clears the mark when the supervisor reports the shell exited",
-        "marks only the wrapper \u2014 plain startShell stays unmarked"
+        "marks only the wrapper — plain startShell stays unmarked"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -31406,12 +31526,13 @@
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.test.tsx",
       "domain": "src/renderer/views/FileEditorOverlay",
-      "digest": "1f7e510b148d79218f39ab950661d15ffad499ca5e56e0afae883fcc84d4e70e",
+      "digest": "bd40a7cce64924744433d20fe13374b09cb80c5bc4c0d92716e1f5e14187645e",
       "cases": [
         "closes and clears search when the input blurs",
         "closes and clears search when iOS hides the keyboard without blurring",
         "puts file creation in the bottom-right add menu",
         "keeps non-empty search open on blur and closes it on mobile back",
+        "uses only the foreground utility for selected and open files",
         "omits folder chevrons on compact rows while preserving desktop chevrons"
       ],
       "mapped": {
@@ -31419,7 +31540,7 @@
         "2": ["tree-ops-projecttreeview-partial"],
         "3": ["tree-ops-projecttreeview-partial"],
         "4": ["tree-ops-projecttreeview-partial"],
-        "5": ["tree-ops-projecttreeview-partial"]
+        "6": ["tree-ops-projecttreeview-partial"]
       },
       "verifiedCases": 0,
       "status": "partial"
@@ -31830,6 +31951,18 @@
       },
       "verifiedCases": 4,
       "status": "verified"
+    },
+    {
+      "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileRow.test.tsx",
+      "domain": "src/renderer/views/GitReviewOverlay",
+      "digest": "c616a35263ef027be79257485061f92160c2b4a52befcda1ae5db174b52c818a",
+      "cases": [
+        "restores the revert action after Escape without editing the file",
+        "leaves focus on an input reached before the restore frame"
+      ],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.test.tsx",
@@ -32332,22 +32465,26 @@
     {
       "source": "src/renderer/views/GlobalTerminalPanel/GlobalTerminalPanel.test.tsx",
       "domain": "src/renderer/views/GlobalTerminalPanel",
-      "digest": "f932aeccd1b331b02caceba27f433d1696bbf05d5abdf213c80896b8202328ec",
+      "digest": "496eb39e24fe2c2fe4aea966fadb428ffed6c6edf000a735d25c1ae12198ab14",
       "cases": [
         "uses the existing bottom terminal layout and tab actions",
         "uses the existing right terminal layout without a duplicate header",
         "closes only the selected shell and hides the panel after its last tab",
         "preserves a project panel when the last hidden home shell exits",
-        "requests focus after startup while respecting other inputs (%s)"
+        "requests focus after startup while respecting other inputs (%s)",
+        "keeps the surviving pane after either PTY exits (main first %s)",
+        "wires both split actions to the selected home tab"
       ],
       "mapped": {
-        "1": ["reviewed-pty-panel"],
-        "2": ["reviewed-pty-panel"],
-        "3": ["reviewed-pty-panel"],
-        "4": ["reviewed-pty-panel"],
-        "5": ["reviewed-b-terminal_tabs"]
+        "1": ["reviewed-pty-panel", "reviewed-b-terminal_tabs"],
+        "2": ["reviewed-pty-panel", "reviewed-b-terminal_tabs"],
+        "3": ["reviewed-pty-panel", "reviewed-b-terminal_tabs"],
+        "4": ["reviewed-pty-panel", "reviewed-b-terminal_tabs"],
+        "5": ["reviewed-b-terminal_tabs"],
+        "6": ["reviewed-b-terminal_tabs"],
+        "7": ["reviewed-b-terminal_tabs"]
       },
-      "verifiedCases": 5,
+      "verifiedCases": 7,
       "status": "verified"
     },
     {
@@ -32446,7 +32583,7 @@
         "exposes a single-pane draft without drag-button semantics",
         "activates multi-pane dragging on the dedicated header handle",
         "keeps the draft registered as a live drop target while single",
-        "keeps draft content mounted across 1\u21922\u21921 while restoring clean semantics"
+        "keeps draft content mounted across 1→2→1 while restoring clean semantics"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -32471,7 +32608,7 @@
         "does not open the Thread actions menu from a trailing click after dragging the title",
         "withdraws drag semantics while renaming so the input stays selectable",
         "keeps the pane registered as a live drop target while single",
-        "keeps pane content mounted across 1\u21922\u21921 while restoring clean semantics",
+        "keeps pane content mounted across 1→2→1 while restoring clean semantics",
         "unregisters prior pane entities across in-place thread switches and releases DOM on unmount",
         "registers and unregisters the secondary scrolled-prompt pane draggable cleanly"
       ],
@@ -33175,7 +33312,7 @@
     {
       "source": "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.test.tsx",
       "domain": "src/renderer/views/MainView",
-      "digest": "eccd1c07e6bc72dd86a0313d3ee7b3f318b5521877cf168bbff133d78aa0d0f0",
+      "digest": "c83899bb9b3e72a572888635ba937e57945cdb0f43d48c4839b75b7dae853f6f",
       "cases": [
         "shows the project and worktree scope in the header",
         "renders project-independent tabs with the same %s layout controls",
@@ -33900,7 +34037,7 @@
     {
       "source": "src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.test.tsx",
       "domain": "src/renderer/views/MainView",
-      "digest": "f2efb6396a1dd17307adaf35d452b33eb0285ed02c3b9fa2ca10609e8f318c97",
+      "digest": "7cf242329b70d5212e1a9e4a295c363be32337347a0c6e427ce37c51c9c2f797",
       "cases": [
         "moves the hosting machine into a connection tooltip while preserving the selected label",
         "lists a project on several environments as one row that toggles every environment",
@@ -33947,6 +34084,7 @@
         "dismisses both menus on a press outside them",
         "swallows the overflow press so the row neither toggles nor takes focus",
         "dismisses through its backdrop without disturbing the filter",
+        "lets Git consume its own Escape before closing project actions",
         "peels the stack top-down on Escape, wherever focus sits",
         "offers no overflow button for the Home project",
         "renders All workspaces and workspace rows in the mobile filter drawer and highlights when filtered"
@@ -34132,10 +34270,6 @@
           "workspace-picker-sidebarprojectfilter-partial",
           "m2c2-harvest-workspace-picker-filter"
         ],
-        "46": [
-          "workspace-picker-sidebarprojectfilter-partial",
-          "m2c2-harvest-workspace-picker-filter"
-        ],
         "47": [
           "workspace-picker-sidebarprojectfilter-partial",
           "m2c2-harvest-workspace-picker-filter"
@@ -34143,10 +34277,14 @@
         "48": [
           "workspace-picker-sidebarprojectfilter-partial",
           "m2c2-harvest-workspace-picker-filter"
+        ],
+        "49": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
         ]
       },
       "verifiedCases": 48,
-      "status": "verified"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectHeader.test.tsx",
@@ -37436,7 +37574,7 @@
         "deduplicates multi-surface CLI and Chat providers, honors providerOrder, and scopes surface tabs",
         "supports keyboard ArrowDown/ArrowUp/Space navigation, search scope reset on backspace, and single-provider surface search",
         "scopes providers and model catalogs to the selected native, WSL, or remote machine",
-        "disambiguates the 'All' filter chip in Japanese so it translates to '\u3059\u3079\u3066' rather than '\u5168\u671f\u9593'",
+        "disambiguates the 'All' filter chip in Japanese so it translates to 'すべて' rather than '全期間'",
         "renders a compact bottom sheet with non-orphaned provider chips on mobile",
         "scopes Hide all and Show all to the focused provider, surface tab, and scope label",
         "scopes Hide all and Show all to cross-provider search, narrowed rail selection, and disables on zero matches",

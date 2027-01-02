@@ -138,3 +138,64 @@ test "System choices are local desktop only and preserve other device fields" {
         assert std.json.Cursor.new(h.model.prefs.local).field("locale")?.as_str()?=="en"
     }
 }
+
+test "Experimental renders clickable Restart to apply locally, disables switches while restarting, and keeps remote read only" {
+    let m=provide {std.sys.Host} {prepared_composer_model(.Desktop,true)?}
+    m.managed=true
+    m.remote_session=false
+    m.connection.settings=r#"{"bloodFrontend":true,"bloodHelpersBackend":"blood","experimentalRuntime":{"environmentOverride":false,"available":true,"activeBackend":"rust","frontendAvailable":true,"activeFrontend":"electron"}}"#
+    m.connection.model_revision+=1
+    m.open_options("experimental",true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,900.0,true)
+    h.redraw()
+    let restart_btn="surface/settings/detail/page/runtimes/restart/action/action"
+    assert h.find(restart_btn).is_some()
+    assert !h.model.form.runtime_restarting && !h.model.take_runtime_relaunch()
+    assert h.click(restart_btn)
+    assert h.model.form.runtime_restarting
+    assert h.model.take_runtime_relaunch()
+    assert !h.model.take_runtime_relaunch()
+    let rows="surface/settings/detail/page/runtimes/rows"
+    let _=h.click("$rows/experimental.backend/toggle/action")
+    assert !h.model.prefs.pending
+    h.model.runtime_relaunch_failed()
+    h.redraw()
+    assert !h.model.form.runtime_restarting && h.model.form.runtime_restart_failed
+    assert h.find("surface/settings/detail/page/runtimes/restart-failure").is_some()
+
+    // Same-host reconnect (epoch bump) clears restart failure state.
+    h.model.connection.epoch += 1
+    h.model.form.populate(h.model.connection, h.model.prefs, "experimental", true, false)
+    assert !h.model.form.runtime_restart_failed && !h.model.form.runtime_restarting && !h.model.form.runtime_restart_requested
+
+    // Settings reload where neither backend nor frontend is pending clears restart flags.
+    h.model.form.runtime_restarting = true
+    h.model.form.runtime_restart_failed = true
+    h.model.form.runtime_restart_requested = true
+    h.model.connection.settings = r#"{"bloodFrontend":false,"bloodHelpersBackend":"rust","experimentalRuntime":{"environmentOverride":false,"available":true,"activeBackend":"rust","frontendAvailable":true,"activeFrontend":"electron"}}"#
+    h.model.connection.model_revision += 1
+    h.model.form.populate(h.model.connection, h.model.prefs, "experimental", true, false)
+    assert !h.model.form.runtime_restarting && !h.model.form.runtime_restart_failed && !h.model.form.runtime_restart_requested
+
+    // Closing/leaving Settings on Experimental clears restart flags; remote view hides failure alert.
+    h.model.form.runtime_restart_failed = true
+    h.model.remote_session = true
+    h.redraw()
+    assert h.find("surface/settings/detail/page/runtimes/restart-failure").is_none()
+    h.model.remote_session = false
+    h.model.leave_section()
+    assert !h.model.form.runtime_restarting && !h.model.form.runtime_restart_failed && !h.model.form.runtime_restart_requested
+
+    let remote=provide {std.sys.Host} {prepared_composer_model(.Browser,true)?}
+    remote.managed=false
+    remote.remote_session=true
+    remote.connection.settings=r#"{"bloodFrontend":true,"bloodHelpersBackend":"blood","experimentalRuntime":{"environmentOverride":false,"available":true,"activeBackend":"rust","frontendAvailable":true,"activeFrontend":"electron","frontendFallbackReason":"crashed","frontendEnvironmentOverride":true}}"#
+    remote.connection.model_revision+=1
+    remote.open_options("experimental",true)
+    let hr=poraui.scene.Harness.open<Model,Msg>(move remote,390.0,844.0,true)
+    hr.redraw()
+    assert hr.find("surface/settings/detail/page/runtimes/restart/action/action").is_none()
+    assert hr.find("surface/settings/detail/page/runtimes/restart").is_some()
+    assert hr.find("surface/settings/detail/page/runtimes/frontend-warning").is_none()
+    assert hr.find("surface/settings/detail/page/runtimes/frontend-override").is_none()
+}

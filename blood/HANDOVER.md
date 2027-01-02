@@ -16,6 +16,19 @@ python3 blood/scripts/resume.py --pending suite --match Terminal
 
 Read `AGENTS.md` and `blood/AGENTS.md`. The current checkout, its uncommitted changes and both parity ledgers are authoritative for progress. This note records the last review. The live command prints the actual HEAD, modified and untracked paths, local test locks, kit fingerprint status and exact counts by domain. It also supports `--json`. A partial or planned entry still needs proof. Never restore over newer work or stage someone else's changes.
 
+### Desktop shell & partial views/components parity wave (2027-01-02)
+
+Completed on Blood 0.0.30 + PoraUI v0.5.0 without touching `blood-helpers/`, `blood/parity/kit-results.json`, `src/main/browser*`, `src/main/usageLogin*`, or `native/Cargo.{toml,lock}`:
+
+- **Live-wired runtime & UI parity changes:**
+  - **Experimental runtime controls (`catalog:settings:experimental` — kept `partial` until Electron parent accepts delegated relaunch):** single-pass `managed_bootstrap_metadata` parses `bootstrap.experimentalRuntime` for TLS loopback sessions; `state.Directory.refresh` threads `bootstrap_runtime` so `"Experimental"` stays visible in the local sidebar; `ui_app/experimental.blood` renders a clickable primary `"Restart to apply"` button with `runtime_restarting` switch-lock, host-scoped `SettingsForm` reset, immediate failure repaint (`relaunch == 1` in zero-wait pump condition), and dedicated standalone post-shutdown relaunch (`RUNTIME_RELAUNCH` + `pc_relaunch_self()`) that cleanly disposes any armed update stage via `UpdateFiles.finish(2)` without corrupting or double-applying updates.
+  - **Project Settings (`view:ProjectSettingsOverlay` — `partial`):** caches `ProjectOptions.plugin_choices` & `project_is_paired` on `state.ProjectOptions` (rebuilt only on settings/project changes, zero per-frame JSON parsing), detects paired-host projects via `remoteServerId` (preserving project plugin management on remote web/PWA/attached clients connected to the owning host), and renders compact 24×24 circular `ProjectIconColorRow` tint swatches inside the 360px icon picker modal using `ProjectOptions.icon_key`/`icon_tint` and shared `PROJECT_ICON_TINT_IDS`/`PROJECT_ICON_TINT_LABELS` (zero per-frame `Vec` allocations, localized disambiguated labels).
+  - **Global Home Terminal Splits (`view:GlobalTerminalPanel` — `verified`):** wired live home terminal split/close/exit-survival (`terminal_tabs_global_split_tab`, `terminal_tabs_global_close_split`, `terminal_tabs_global_mark_main_exited`) through `state/terminal_tabs_global.blood`, `state/terminal_tabs_actions.blood`, and `ui_app/terminal_hub_dispatch.blood`, covering `GlobalTerminalPanel.test.tsx#6–7` and `globalTerminalStore.test.ts#12–15`.
+- **Honest parity ledgers (`blood/parity/{evidence,feature-ledger,test-parity-ledger}.json`):**
+  - Refreshed the 5 pre-existing stale suite digests from `master` (shifting inserted case indices in `ProjectTreeView.test.tsx` and `SidebarProjectFilter.test.tsx`).
+  - Recorded `complete: false` partial proofs for genuinely live-wired `shell_desktop` subsystems (`tray.blood`, `updater.blood`, `attach.blood`, `managed_desktop.blood`, `privacy.blood`, `window_bounds.blood`); kept non-wired desktop shell capabilities (detached secondary windows, computer-use overlay/admin, POSIX CLI rc installer, Windows Job Objects, Electron-only IPC/preload/RemoteHttpBridgeSupervisor) and partial views/components honestly unpromoted.
+  - Counts: `688/824` features verified, `84` partial; `650/1525` suites verified, `162` partial; `6,919/14,913` declarations verified.
+
 ### Blood 0.0.30 and PoraUI 0.5.0 (2027-01-02)
 
 The desktop app, web app and `blood/libs/*` pin Blood 0.0.30 and PoraUI v0.5.0. Every edge that reaches `ui` or `ui.web` needs `allow_ffi: true`.

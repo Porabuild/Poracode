@@ -15,7 +15,7 @@
     "procedure": 212,
     "pwa": 12,
     "runtime": 16,
-    "shell": 164,
+    "shell": 167,
     "shortcut": 56,
     "view": 17,
     "ws-client": 13,
@@ -3684,6 +3684,14 @@
       "proofs": ["desktop-diagnostics-policy"]
     },
     {
+      "id": "shell:src/main/backend/bloodControl.ts",
+      "source": "src/main/backend/bloodControl.ts",
+      "digest": "cb76ba704d87cf954f2474e14dab08d98a8f8e2774efaeb8bf450324a37e994f",
+      "exports": ["forwardBloodControl", "openBloodControl"],
+      "status": "partial",
+      "proofs": ["desktop-delegated-managed-live-partial"]
+    },
+    {
       "id": "shell:src/main/backend/bloodFrontendVerification.ts",
       "source": "src/main/backend/bloodFrontendVerification.ts",
       "digest": "360b24512b5efef399af72921a5815678ba3ce599fe001c61c625fcda82c8f5f",
@@ -3697,8 +3705,16 @@
         "verifyEnvOverrideBinary",
         "verifyStagedBinary"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-delegated-managed-live-partial"]
+    },
+    {
+      "id": "shell:src/main/backend/bloodPrivacy.ts",
+      "source": "src/main/backend/bloodPrivacy.ts",
+      "digest": "f04cb55e92f6742bdee78eebceb25220574050da68aeb9e4548ca17d13c890bb",
+      "exports": ["desktopPickerReply", "desktopPrivacyReply", "desktopSettingsReceiver"],
+      "status": "partial",
+      "proofs": ["desktop-delegated-managed-live-partial"]
     },
     {
       "id": "shell:src/main/backend/delegatedDesktopSettings.ts",
@@ -3741,15 +3757,15 @@
     {
       "id": "shell:src/main/backend/desktopBloodFrontend.ts",
       "source": "src/main/backend/desktopBloodFrontend.ts",
-      "digest": "6647fdee993f6db09abb09df32e61f7658290c06e520b9d206f06a466424868e",
+      "digest": "6a34a91817bc4f6d64d353543a0d0c085f15b248d3d9682ad5d99dadf22c82d7",
       "exports": [
         "DesktopBloodFrontend",
         "electronFrontendStatus",
         "frontendOverride",
         "resolveDesktopBloodFrontend"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-delegated-managed-live-partial"]
     },
     {
       "id": "shell:src/main/backend/desktopFrontendPreference.ts",
@@ -3812,8 +3828,8 @@
         "peekStandaloneOwnerDiscovery",
         "requestStandalonePairing"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-standalone-attach-live-partial"]
     },
     {
       "id": "shell:src/main/backend/standaloneAttachBootstrap.ts",
@@ -3828,8 +3844,8 @@
         "resolveDesktopBaseDir",
         "shouldDeferLeaseForAttachProbe"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-standalone-attach-live-partial"]
     },
     {
       "id": "shell:src/main/backend/standaloneAttachIpc.ts",
@@ -4207,7 +4223,7 @@
       "digest": "a2e751703504780ed74837aac4da1a02be74f099617e65c746a1e1421173e28e",
       "exports": ["canEnumerateLocalFonts", "registerLocalFontRenderer"],
       "status": "partial",
-      "proofs": ["desktop-browser-policy-partial"]
+      "proofs": ["desktop-browser-policy-partial", "terminal-window-effects"]
     },
     {
       "id": "shell:src/main/browser/mcp/toolRegistry.ts",
@@ -4416,11 +4432,12 @@
     {
       "id": "shell:src/main/desktopAppLifecycle.ts",
       "source": "src/main/desktopAppLifecycle.ts",
-      "digest": "9e7ff8175626b80be0bde34d5d280e70e3bfd65c7828febbc236c3f0af80e83a",
+      "digest": "ed5bb283ccf0c27d1ee8e518cfadea30cb9c90d4169bf977b8f621992ca96dd8",
       "exports": [
         "createDesktopTray",
         "publishDesktopOwnerServices",
-        "registerDesktopAppLifecycle"
+        "registerDesktopAppLifecycle",
+        "trayUpdateLabels"
       ],
       "status": "planned",
       "proofs": []
@@ -4428,20 +4445,27 @@
     {
       "id": "shell:src/main/desktopAppReady.ts",
       "source": "src/main/desktopAppReady.ts",
-      "digest": "559668fe50398903f543d3a6ba17529be61902ccb9d37f1488586a4fe4f3d9fe",
-      "exports": ["launchManagedBloodFrontend", "startDesktopApp"],
+      "digest": "b3e7e5759c54ce515845f395eb02e452c682c7e3a8790ca663511181a0b8cc2a",
+      "exports": [
+        "desktopUpdateProjection",
+        "launchManagedBloodFrontend",
+        "prepareDesktopUpdate",
+        "restoreDesktopAfterFailedInstall",
+        "startDesktopApp"
+      ],
       "status": "partial",
       "proofs": ["managed"]
     },
     {
       "id": "shell:src/main/desktopAppShell.ts",
       "source": "src/main/desktopAppShell.ts",
-      "digest": "c792d9db34a1def52546d27d41f424ddc21156c43bb235049866ef9213017079",
+      "digest": "dd2c60c52d3d8e6f1b14c136a9fb3175a66bf8b4cd7196f12bb9ad7ca10886f6",
       "exports": [
         "applyThreadActivity",
         "handleSharedSettingsChanged",
         "prepareDesktopNativeShell",
         "resetThreadActivity",
+        "resolveCommittedSharedSettings",
         "resolveDesktopResourceDirs",
         "setComputerUseThreads",
         "updatePowerSaveBlocker"
@@ -4657,6 +4681,14 @@
       ],
       "status": "verified",
       "proofs": ["desktop-promotion-locale"]
+    },
+    {
+      "id": "shell:src/main/i18n/trayUpdateMessages.ts",
+      "source": "src/main/i18n/trayUpdateMessages.ts",
+      "digest": "499a5bd9625b484664dbc677589b860201ecff6b35f3f08a2da278aa6f9f142a",
+      "exports": ["trayUpdateMessages"],
+      "status": "partial",
+      "proofs": ["desktop-tray-live-partial"]
     },
     {
       "id": "shell:src/main/ipc/localHandlers.ts",
@@ -4909,8 +4941,8 @@
       "source": "src/main/standaloneAttachMode.ts",
       "digest": "df6b6a21d65692fa44f13750ef460b88fec78a07d95d32246de4a108bc9cec4b",
       "exports": ["startStandaloneAttachMode"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-standalone-attach-live-partial"]
     },
     {
       "id": "shell:src/main/startupFailureDialog.ts",
@@ -4950,18 +4982,18 @@
     {
       "id": "shell:src/main/tray.ts",
       "source": "src/main/tray.ts",
-      "digest": "c7f50cf0afddf910024b3e30da3894fa77b5f3dad24d3c617d4b704f93ec3963",
+      "digest": "c4c9e422592940f2305ea4e6f4c3f5643edbc5f621db6727e43a3e91d7ac3436",
       "exports": ["createTray", "resolveTrayIconPath"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-tray-live-partial"]
     },
     {
       "id": "shell:src/main/updates/autoUpdater.ts",
       "source": "src/main/updates/autoUpdater.ts",
-      "digest": "0082a749bb2f32bd704d28c2c578717336eaae4401ece96c555f17a0de9baeaf",
+      "digest": "f8b4f9ff86b1f054e988958daf7441c93666164c9f91bda8a27b7aae71567ff7",
       "exports": ["createAutoUpdaterController"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-updater-live-partial"]
     },
     {
       "id": "shell:src/main/updates/updateDownload.ts",
@@ -4975,13 +5007,13 @@
         "createUpdaterCancellationToken",
         "downloadUpdateWithStallFallback"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-updater-live-partial"]
     },
     {
       "id": "shell:src/main/updates/updateErrorPolicy.ts",
       "source": "src/main/updates/updateErrorPolicy.ts",
-      "digest": "588fb18422b8bcf2a762f254260c4d760bfd633e7f68e7feb6d971e5991aadd5",
+      "digest": "1ac345aa3e25a3143910ae937468b95a8e328fbf9d194b4af15704b9c89627e4",
       "exports": ["UpdateDiagnosticError", "buildUpdateDiagnosticTags", "classifyUpdateFailure"],
       "status": "verified",
       "proofs": ["desktop-diagnostics-policy"]
@@ -5081,8 +5113,8 @@
       "source": "src/main/window/createMainWindow.ts",
       "digest": "fd0ec1fb99de95910537f330f6a0da86bf2d39b77f63288d1fb1c3638047e136",
       "exports": ["createMainWindow", "saveWindowBounds"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-delegated-managed-live-partial"]
     },
     {
       "id": "shell:src/main/window/createQuickComposerWindow.ts",

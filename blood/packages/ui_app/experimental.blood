@@ -8,7 +8,7 @@ priv fn Model.runtime_writable(s:Model,frontend:bool) -> bool {
     s.page==.Settings && s.directory.active=="experimental" && !s.directory.suspended &&
         s.form.model==s.connection.model_revision && s.directory.host==s.connection.host_id &&
         s.connection.phase==.Live && !s.connection.awaiting_baseline() &&
-        s.connection.permits("settings-write") && !s.prefs.pending &&
+        s.connection.permits("settings-write") && !s.prefs.pending && !s.form.runtime_restarting &&
         (if frontend {s.local_runtime() && s.form.runtime.frontend.enabled} else {s.form.runtime.backend.enabled})
 }
 
@@ -18,7 +18,29 @@ fn Model.toggle_runtime(mut s:Model,frontend:bool,revision:u64,epoch:u64) {
     let value=if frontend {
         if s.form.runtime.frontend.selected {"false"} else {"true"}
     } else if s.form.runtime.backend.selected {"\"rust\""} else {"\"blood\""}
+    s.form.runtime_restart_failed=false
     if !s.prefs.start(mut s.connection,key,value) {s.prefs.failed=true}
+}
+
+fn Model.restart_runtime(mut s:Model,revision:u64,epoch:u64) {
+    if revision!=s.form.revision || epoch!=s.connection.epoch || !s.local_runtime() {return}
+    if s.prefs.pending || s.form.runtime_restarting {return}
+    if !s.form.runtime.backend.pending && !s.form.runtime.frontend.pending {return}
+    s.form.runtime_restarting=true
+    s.form.runtime_restart_failed=false
+    s.form.runtime_restart_requested=true
+}
+
+pub fn Model.take_runtime_relaunch(mut s:Model) -> bool {
+    if !s.form.runtime_restart_requested {return false}
+    s.form.runtime_restart_requested=false
+    true
+}
+
+pub fn Model.runtime_relaunch_failed(mut s:Model) {
+    s.form.runtime_restarting=false
+    s.form.runtime_restart_requested=false
+    s.form.runtime_restart_failed=true
 }
 
 priv fn runtime_row(s:Model,mut v:ui.View<Msg>,choice:state.RuntimeChoice,frontend:bool) {
@@ -57,9 +79,21 @@ priv fn experimental_settings(s:Model,mut v:ui.View<Msg>) {
         }
         runtime_notices(s,mut v,runtime.backend,false)
         if s.local_runtime() {runtime_notices(s,mut v,runtime.frontend,true)}
+        if s.local_runtime() && s.form.runtime_restart_failed {
+            inline_alert(s,mut v,"restart-failure",InlineAlert {tone:.Danger},ui.Box {},
+                s.catalog.text("Could not restart Poracode."))
+        }
         if !s.prefs.pending && (runtime.backend.pending || (s.local_runtime() && runtime.frontend.pending)) {
-            inline_alert(s,mut v,"restart",InlineAlert {},ui.Box {},s.catalog.text(
-                if s.local_runtime() {"Restart to apply"} else {"Restart the host to apply this change."}))
+            if s.local_runtime() {
+                v.row("restart",ui.Box {align:.Center}) {mut v=>
+                    app_button(s,mut v,"action",s.catalog.text("Restart to apply"),page_theme(s),
+                        poraui.Button {variant:.Primary,size:.Sm,disabled:s.form.runtime_restarting},
+                        .Options(.RestartRuntime {revision:s.form.revision,epoch:s.connection.epoch}))
+                }
+            } else {
+                inline_alert(s,mut v,"restart",InlineAlert {},ui.Box {},
+                    s.catalog.text("Restart the host to apply this change."))
+            }
         }
     }
 }

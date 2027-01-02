@@ -3,9 +3,9 @@ namespace ui_app
 /// Context menu for a bottom-layout tab row (Split Terminal / Close Split).
 fn terminal_hub_context_menu(s: Model, mut v: ui.View<Msg>, layout: state.TerminalTabsLayoutKind) {
     if s.terminal_hub.menu_tab.is_empty() { return }
-    if s.terminal_hub.tabs.dev.source == .Global { return }
     let labels = s.terminal_hub.labels
-    let .Some(tab) = terminal_hub_find_tab(s.terminal_hub.tabs.dev.tabs, s.terminal_hub.menu_tab) else { return }
+    let tabs = if s.terminal_hub.tabs.dev.source == .Global { s.terminal_hub.tabs.global.tabs } else { s.terminal_hub.tabs.dev.tabs }
+    let .Some(tab) = terminal_hub_find_tab(tabs, s.terminal_hub.menu_tab) else { return }
     let items = state.terminal_tabs_dev_panel_context_items(layout, tab, labels)
     if items.is_empty() { return }
     let small=compact(s.surface,v.width())

@@ -563,3 +563,67 @@ test "project glyphs match growth, empty search and Enter with the exact top hit
         assert body.field("patch")?.field("icon")?.as_str()?==entry.2
     }
 }
+
+test "project plugins stay visible on remote web sessions, hide only on paired remoteServerId projects, and icon tints fit cleanly inside 360px" {
+    // 1. Remote web/PWA client connected to a host still manages that host's project plugins.
+    let web_model = provide { std.sys.Host } { po_model(.Browser)? }
+    web_model.remote_session = true
+    web_model.connection.settings = r#"{"installedPlugins":{"alpha":{"enabled":true},"beta":{"enabled":false}}}"#
+    web_model.connection.model_revision += 1
+    let p_raw = web_model.connection.workspace.projects[0].raw
+    web_model.connection.workspace.projects[0].raw = p_raw.replace("\"scripts\":", "\"icon\":\"lucide:rocket:red\",\"scripts\":")
+    web_model.open_project_options()
+    web_model.update_project_options(.Section { section: .Plugins })
+    let h = poraui.scene.Harness.open<Model, Msg>(move web_model, 1280.0, 800.0, true)
+    h.redraw()
+    let .Some(list) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(list, 200, po_repos_answer(), "")
+    h.model.project_options.reconcile(mut h.model.connection)
+    h.redraw()
+    assert !h.model.project_options.project_is_paired
+    assert h.model.project_options.plugin_choices.len() == 2
+    assert h.model.project_options.plugin_choices.any { p => p.id == "alpha" && p.global_enabled && p.override_state == "inherit" }
+    assert h.model.project_options.plugin_choices.any { p => p.id == "beta" && !p.global_enabled && p.override_state == "inherit" }
+    assert h.find("surface/project-options/shell/content/scroll/center/inner/plugin/#0").is_some()
+    assert h.find("surface/project-options/shell/content/scroll/center/inner/paired-notice").is_none()
+
+    // Settling a plugin override save updates cached plugin_choices on the same frame without model_revision changing.
+    h.model.update_project_options(.SetPlugin { name: "alpha", choice: "off" })
+    let .Some(plug_req) = h.model.connection.take() else { assert false; return }
+    assert plug_req.operation == "project-command"
+    let updated_raw = h.model.connection.workspace.projects[0].raw.replace("\"scripts\":", "\"pluginOverrides\":{\"alpha\":false},\"scripts\":")
+    h.model.connection.workspace.projects[0].raw = move updated_raw
+    assert h.model.connection.accept(plug_req, 200, "{\"ok\":true}", "")
+    h.model.project_options.reconcile(mut h.model.connection)
+    assert h.model.project_options.plugin_choices.any { p => p.id == "alpha" && p.global_enabled && p.override_state == "off" }
+
+    // 2. Icon picker tint swatches render compactly inside 360px with disambiguated labels and zero overflow.
+    h.model.update_project_options(.Section { section: .General })
+    h.model.update_project_options(.ToggleIcon)
+    h.redraw()
+    let _ = h.settle(120)
+    let root = "surface/project-icon-picker/place/panel"
+    let .Some(panel_rect) = h.find(root) else { assert false; return }
+    let .Some(clear_rect) = h.find("$root/tints/swatches/clear-tint/action") else { assert false; return }
+    let .Some(last_rect) = h.find("$root/tints/swatches/swatch/#7/action") else { assert false; return }
+    assert h.speak("$root/tints/swatches/clear-tint/action").contains("Icon color")
+    assert h.speak("$root/tints/swatches/swatch/#0/action").contains("Red")
+    assert clear_rect.x >= panel_rect.x && last_rect.x + last_rect.w <= panel_rect.x + panel_rect.w
+    assert h.click("$root/tints/swatches/swatch/#5/action")
+    h.redraw()
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert req.operation == "project-command" && req.body.contains("lucide:rocket:blue")
+
+    // 3. A paired project carrying `remoteServerId` shows the paired-host notice instead of local plugins.
+    let paired_model = provide { std.sys.Host } { po_model(.Desktop)? }
+    paired_model.connection.settings = r#"{"installedPlugins":{"alpha":{"enabled":true}}}"#
+    paired_model.connection.model_revision += 1
+    let paired_raw = paired_model.connection.workspace.projects[0].raw
+    paired_model.connection.workspace.projects[0].raw = paired_raw.replace("\"kind\":\"posix\"", "\"kind\":\"posix\",\"remoteServerId\":\"peer-1\"")
+    paired_model.open_project_options()
+    paired_model.update_project_options(.Section { section: .Plugins })
+    let hp = poraui.scene.Harness.open<Model, Msg>(move paired_model, 1280.0, 800.0, true)
+    hp.redraw()
+    assert hp.model.project_options.project_is_paired && hp.model.project_options.plugin_choices.is_empty()
+    assert hp.find("surface/project-options/shell/content/scroll/center/inner/paired-notice").is_some()
+}

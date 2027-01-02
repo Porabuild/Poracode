@@ -37,15 +37,48 @@ priv fn project_update(mut current:state.UpdateState,move next:state.UpdateState
     current=move next
 }
 
-priv fn managed_updates(mut current:state.UpdateState,line:str,channel:str) fails {std.json.Bad} {
-    let boot=std.json.Cursor.new(line)
-    let version=boot.str_or("appVersion",APP_VERSION)?
-    if release_ids(version).is_some() {current.app_version=move version}
-    current.electron_version=boot.str_or("electronVersion","")?
-    current.channel=if boot.str_or("channel",channel)?=="nightly" {"nightly"} else {"stable"}
-    if boot.get_field("updateStatus")? is .Some(status) && managed_update_status(status)? is .Some(next) {
-        project_update(mut current,move next)
+priv const RUNTIME_RELAUNCH: u8 = 76
+
+priv fn parse_bootstrap_runtime_cursor(boot: std.json.Cursor) -> Option<state.BootstrapFrontendRuntime> {
+    let parsed: Option<state.BootstrapFrontendRuntime> = try {
+        let .Some(rt) = boot.get_field("experimentalRuntime")? else { return .None }
+        let available = rt.bool_or("frontendAvailable", false)?
+        let active = rt.str_or("activeFrontend", "")?
+        let requested = rt.str_or("requestedFrontend", "")?
+        let forced = rt.bool_or("frontendEnvironmentOverride", false)?
+        let version = rt.str_or("frontendVersion", "")?
+        if !available || active != "blood" { return .None }
+        state.BootstrapFrontendRuntime {
+            available: true
+            active_blood: true
+            requested_blood: requested == "blood"
+            forced
+            version
+        }
     }
+    parsed
+}
+
+/// Parse managed bootstrap update metadata and experimental runtime status in one JSON pass.
+priv fn managed_bootstrap_metadata(
+    mut current: state.UpdateState,
+    line: str,
+    channel: str,
+) -> Option<state.BootstrapFrontendRuntime> fails { std.json.Bad } {
+    let boot = std.json.Cursor.new(line)
+    let version = boot.str_or("appVersion", APP_VERSION)?
+    if release_ids(version).is_some() { current.app_version = move version }
+    current.electron_version = boot.str_or("electronVersion", "")?
+    current.channel = if boot.str_or("channel", channel)? == "nightly" { "nightly" } else { "stable" }
+    if boot.get_field("updateStatus")? is .Some(status) && managed_update_status(status)? is .Some(next) {
+        project_update(mut current, move next)
+    }
+    if line.len() > MANAGED_STDIN_LINE_MAX { return .None }
+    parse_bootstrap_runtime_cursor(boot)
+}
+
+priv fn managed_updates(mut current:state.UpdateState,line:str,channel:str) fails {std.json.Bad} {
+    let _ = managed_bootstrap_metadata(mut current, line, channel)?
 }
 
 priv fn managed_action(action:str)->str {
@@ -57,4 +90,25 @@ priv fn update_line(text:str)->Option<state.UpdateState> fails {std.json.Bad} {
     let record=std.json.Cursor.new(text)
     if record.field("type")?.as_str()?!="updateStatus" {return .None}
     managed_update_status(record.field("status")?)?
+}
+
+/// Plan a runtime relaunch without touching `UpdateFiles` inside `pump()`.
+/// Standalone non-dry sessions exit with `RUNTIME_RELAUNCH` so `main()` respawns
+/// only after `launch()` joins all workers and releases the host owner lease.
+/// Delegated and dry-run sessions fail closed and schedule an immediate repaint.
+priv fn plan_runtime_relaunch(mut model: ui_app.Model, delegated: bool, dry: bool) -> u8 {
+    if !model.take_runtime_relaunch() { return 0u8 }
+    if !delegated && !dry { return RUNTIME_RELAUNCH }
+    model.runtime_relaunch_failed()
+    1u8
+}
+
+/// Compute the `UpdateFiles.finish` mode for an exit status from `launch()`.
+/// `UPDATE_RESTART` (77) applies and restarts the armed update; `0` applies a
+/// pending quit-time update; `RUNTIME_RELAUNCH` (76) and error exits pass `2`
+/// so any armed update stage is cleanly closed without double-launching or failing.
+priv fn update_finish_mode_for_exit(status: u8) -> u32 {
+    if status == UPDATE_RESTART { 1u32 }
+    else if status == 0u8 { 0u32 }
+    else { 2u32 }
 }

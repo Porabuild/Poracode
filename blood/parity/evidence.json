@@ -2734,7 +2734,8 @@
       "packages/ui_app/project_options_worktrees.blood",
       "packages/ui_app/navigation.blood",
       "packages/ui_app/shortcuts.blood",
-      "packages/ui_app/drafts.blood"
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/project_marks.blood"
     ],
     "checks": [
       "packages/protocol/project_options_tests.blood#project-options-data: parse nested scripts, search, plugins and MCP without dropping fields",
@@ -2761,7 +2762,8 @@
       "packages/ui_app/project_options_tests.blood#project settings from Search consumes Escape before the underlying composer shortcut",
       "packages/ui_app/project_options_tests.blood#project name has a single field and commits exactly once on Enter or blur",
       "packages/ui_app/project_options_tests.blood#one machine has no machine scope and the compact repository page follows the host layout",
-      "tests/project-options.test.mjs#a project rename commits once"
+      "tests/project-options.test.mjs#a project rename commits once",
+      "packages/ui_app/project_options_tests.blood#project plugins stay visible on remote web sessions, hide only on paired remoteServerId projects, and icon tints fit cleanly inside 360px"
     ]
   },
   "open-project-options": {
@@ -7700,8 +7702,8 @@
     ],
     "suites": {
       "src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.test.tsx": {
-        "digest": "1f7e510b148d79218f39ab950661d15ffad499ca5e56e0afae883fcc84d4e70e",
-        "cases": [1, 2, 3, 4, 5]
+        "digest": "bd40a7cce64924744433d20fe13374b09cb80c5bc4c0d92716e1f5e14187645e",
+        "cases": [1, 2, 3, 4, 6]
       }
     }
   },
@@ -9893,10 +9895,10 @@
     ],
     "suites": {
       "src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.test.tsx": {
-        "digest": "f2efb6396a1dd17307adaf35d452b33eb0285ed02c3b9fa2ca10609e8f318c97",
+        "digest": "7cf242329b70d5212e1a9e4a295c363be32337347a0c6e427ce37c51c9c2f797",
         "cases": [
           1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48
+          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 47, 48, 49
         ]
       }
     }
@@ -28491,7 +28493,7 @@
         "cases": [1]
       },
       "src/renderer/views/GlobalTerminalPanel/GlobalTerminalPanel.test.tsx": {
-        "digest": "f932aeccd1b331b02caceba27f433d1696bbf05d5abdf213c80896b8202328ec",
+        "digest": "496eb39e24fe2c2fe4aea966fadb428ffed6c6edf000a735d25c1ae12198ab14",
         "cases": [1, 2, 3, 4]
       },
       "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/DevTerminalPanel.test.tsx": {
@@ -28499,7 +28501,7 @@
         "cases": [2, 3, 4, 5, 6, 7, 8, 9, 10]
       },
       "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.test.tsx": {
-        "digest": "eccd1c07e6bc72dd86a0313d3ee7b3f318b5521877cf168bbff133d78aa0d0f0",
+        "digest": "c83899bb9b3e72a572888635ba937e57945cdb0f43d48c4839b75b7dae853f6f",
         "cases": [1, 6, 7]
       },
       "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalAccessory.test.tsx": {
@@ -28561,7 +28563,7 @@
         "cases": [10, 11, 13, 14, 17]
       },
       "src/renderer/state/globalTerminalStore.test.ts": {
-        "digest": "bfe1b15ada756550de7d7f0a5b97b625c35807f9fa70c88c76e0568ada175c7d",
+        "digest": "7fcf61ba48a43e05776bc1ab7a91bdbb10641e82c7b49d9e4475dfb865e65b9a",
         "cases": [2, 3, 4, 5, 8, 9, 10, 11]
       }
     }
@@ -29146,7 +29148,7 @@
         "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 15, 16, 18]
       },
       "src/renderer/state/globalTerminalStore.test.ts": {
-        "digest": "bfe1b15ada756550de7d7f0a5b97b625c35807f9fa70c88c76e0568ada175c7d",
+        "digest": "7fcf61ba48a43e05776bc1ab7a91bdbb10641e82c7b49d9e4475dfb865e65b9a",
         "cases": [1, 6, 7]
       }
     }
@@ -29613,7 +29615,8 @@
       "packages/state/terminal_tabs_layout.blood",
       "packages/state/terminal_tabs_surfaces.blood",
       "packages/ui_app/terminal_hub.blood",
-      "packages/ui_app/terminal_hub_actions.blood"
+      "packages/ui_app/terminal_hub_actions.blood",
+      "packages/ui_app/terminal_hub_dispatch.blood"
     ],
     "checks": [
       "packages/state/terminal_tabs_views_tests.blood#BottomTerminalLayout: scope header, independent tabs, controls and localizable action status",
@@ -29630,19 +29633,20 @@
       "packages/ui_app/terminal_hub_tests.blood#terminal hub bottom layout renders scope, tabs, add/select/close, opaque collapse and persisted sidebar resize",
       "packages/ui_app/terminal_hub_tests.blood#terminal hub bottom split opens from the context menu, fills on main exit and closes the whole tab after split exit",
       "packages/ui_app/terminal_hub_tests.blood#terminal hub mobile layout exposes accessory keys, modifier chords, missing queue toast and keyboard focus toggle",
-      "packages/ui_app/terminal_hub_tests.blood#terminal hub right layout hides its duplicate header; global panel uses layouts and hides on last tab"
+      "packages/ui_app/terminal_hub_tests.blood#terminal hub right layout hides its duplicate header; global panel uses layouts and hides on last tab",
+      "packages/state/terminal_tabs_views_tests.blood#GlobalTerminalPanel: home splits survive single PTY exit, wire split/close actions, and clean up pending launches"
     ],
     "suites": {
       "src/renderer/views/GlobalTerminalPanel/GlobalTerminalPanel.test.tsx": {
-        "digest": "f932aeccd1b331b02caceba27f433d1696bbf05d5abdf213c80896b8202328ec",
-        "cases": [5]
+        "digest": "496eb39e24fe2c2fe4aea966fadb428ffed6c6edf000a735d25c1ae12198ab14",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
       },
       "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/DevTerminalPanel.test.tsx": {
         "digest": "afcb6a8e24c8762c7921920c5c32832299fab7f52ced3ea7252b98713b13d22b",
         "cases": [1, 11, 12]
       },
       "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.test.tsx": {
-        "digest": "eccd1c07e6bc72dd86a0313d3ee7b3f318b5521877cf168bbff133d78aa0d0f0",
+        "digest": "c83899bb9b3e72a572888635ba937e57945cdb0f43d48c4839b75b7dae853f6f",
         "cases": [2, 4, 5, 8]
       },
       "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalAccessory.test.tsx": {
@@ -29656,6 +29660,10 @@
       "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/TerminalSurfaces.test.tsx": {
         "digest": "7766a68f405eaa38d74d4bcc3c07b55102f72781551fe685b7b933d90fee2cca",
         "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      },
+      "src/renderer/state/globalTerminalStore.test.ts": {
+        "digest": "7fcf61ba48a43e05776bc1ab7a91bdbb10641e82c7b49d9e4475dfb865e65b9a",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
       }
     }
   },
@@ -29790,7 +29798,7 @@
     ],
     "suites": {
       "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.test.tsx": {
-        "digest": "eccd1c07e6bc72dd86a0313d3ee7b3f318b5521877cf168bbff133d78aa0d0f0",
+        "digest": "c83899bb9b3e72a572888635ba937e57945cdb0f43d48c4839b75b7dae853f6f",
         "cases": [3]
       }
     }
@@ -30136,10 +30144,10 @@
     ],
     "suites": {
       "src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.test.tsx": {
-        "digest": "f2efb6396a1dd17307adaf35d452b33eb0285ed02c3b9fa2ca10609e8f318c97",
+        "digest": "7cf242329b70d5212e1a9e4a295c363be32337347a0c6e427ce37c51c9c2f797",
         "cases": [
           1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48
+          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 47, 48, 49
         ]
       }
     }
@@ -38743,7 +38751,12 @@
       "packages/state/settings_search_index.blood",
       "packages/ui_app/experimental.blood",
       "packages/ui_app/settings_view.blood",
-      "packages/ui_app/settings_content.blood"
+      "packages/ui_app/settings_content.blood",
+      "packages/shell_desktop/managed_updates.blood",
+      "packages/shell_desktop/main.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/shell_desktop/desktop_actions.c",
+      "packages/state/setting_rows.blood"
     ],
     "checks": [
       "packages/shell_desktop/capture_tests.blood#capturing a host-backed settings page",
@@ -38754,7 +38767,11 @@
       "packages/ui_app/experimental_tests.blood#Experimental opt-in honors capability",
       "tests/experimental-browser.test.mjs#all shipped catalogs translate runtime choices",
       "tests/experimental-browser.test.mjs#paired runtime controls change only the backend",
-      "packages/ui_app/appearance_integration_tests.blood#disabled switch thumbs use the authored foreground"
+      "packages/ui_app/appearance_integration_tests.blood#disabled switch thumbs use the authored foreground",
+      "packages/state/experimental_tests.blood#Experimental runtime projects bootstrap frontend status, all fallback reasons, overrides, and rollback",
+      "packages/ui_app/experimental_tests.blood#Experimental renders clickable Restart to apply locally, disables switches while restarting, and keeps remote read only",
+      "packages/shell_desktop/managed_desktop_tests.blood#managed updates project v1 bootstrap and live status without leaking the pairing URL",
+      "packages/shell_desktop/managed_desktop_tests.blood#runtime relaunch separates standalone restart from armed updates and fails closed in delegated mode"
     ]
   },
   "settings-plugin-inventory": {
@@ -38864,6 +38881,74 @@
       "libs/poradiff/ui/viewport_tests.blood#whole replacement coverage ignores token boundaries",
       "packages/ui_app/patch_view_tests.blood#compact Git links only the current thread",
       "packages/ui_app/changes_tests.blood#narrow desktop Git covers the window"
+    ]
+  },
+  "desktop-tray-live-partial": {
+    "complete": false,
+    "features": ["shell:src/main/tray.ts", "shell:src/main/i18n/trayUpdateMessages.ts"],
+    "implementation": [
+      "packages/shell_desktop/tray.blood",
+      "packages/shell_desktop/tray_model.blood",
+      "packages/shell_desktop/desktop_policy.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/tray_tests.blood#desktop tray groups active threads, orders newest first and nests overflow by section",
+      "packages/shell_desktop/tray_tests.blood#desktop tray caches labels by phase version and locale and disables automatic downloads"
+    ]
+  },
+  "desktop-updater-live-partial": {
+    "complete": false,
+    "features": [
+      "shell:src/main/updates/autoUpdater.ts",
+      "shell:src/main/updates/updateDownload.ts"
+    ],
+    "implementation": [
+      "packages/shell_desktop/updater.blood",
+      "packages/shell_desktop/update_manifest.blood",
+      "packages/shell_desktop/update_transfer.blood",
+      "packages/shell_desktop/managed_updates.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/updater_tests.blood#updater compares strict release identifiers in the selected channel",
+      "packages/shell_desktop/updater_tests.blood#updater check coalesces startup hourly and manual work"
+    ]
+  },
+  "desktop-standalone-attach-live-partial": {
+    "complete": false,
+    "features": [
+      "shell:src/main/backend/standaloneAttach.ts",
+      "shell:src/main/backend/standaloneAttachBootstrap.ts",
+      "shell:src/main/standaloneAttachMode.ts"
+    ],
+    "implementation": [
+      "packages/shell_desktop/attach.blood",
+      "packages/shell_desktop/attach_control.blood",
+      "packages/shell_desktop/main.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/attach_tests.blood#attach never silently selects ownership and consumes no capture arguments"
+    ]
+  },
+  "desktop-delegated-managed-live-partial": {
+    "complete": false,
+    "features": [
+      "shell:src/main/backend/desktopBloodFrontend.ts",
+      "shell:src/main/backend/bloodFrontendVerification.ts",
+      "shell:src/main/backend/bloodControl.ts",
+      "shell:src/main/backend/bloodPrivacy.ts",
+      "shell:src/main/window/createMainWindow.ts"
+    ],
+    "implementation": [
+      "packages/shell_desktop/managed_desktop.blood",
+      "packages/shell_desktop/managed_updates.blood",
+      "packages/shell_desktop/privacy.blood",
+      "packages/shell_desktop/window_bounds.blood",
+      "packages/shell_desktop/main.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/managed_desktop_tests.blood#managed updates project v1 bootstrap and live status without leaking the pairing URL",
+      "packages/shell_desktop/managed_desktop_tests.blood#managed settings stay queued until ready and dispatch once even with a full device queue",
+      "packages/shell_desktop/managed_desktop_tests.blood#runtime relaunch separates standalone restart from armed updates and fails closed in delegated mode"
     ]
   },
   "desktop-browser-bookmarks": {

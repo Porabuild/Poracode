@@ -432,6 +432,28 @@ test "terminal hub right layout hides its duplicate header; global panel uses la
     assert h.click("$right/tabs/row/#0/close/action")
     h.redraw()
     assert h.model.terminal_hub.tabs.global.tabs.is_empty() && !h.model.terminal_hub.tabs.dev.is_open
+
+    // Global panel supports context menu split, active-terminal fallback on main_exited, and close-split hiding.
+    h.model.terminal_prefs.values.position = "bottom"
+    h.model.terminal_hub_toggle_global()
+    h.redraw()
+    let gtab = h.model.terminal_hub.tabs.global.tabs[0].id.clone()
+    let cmds = ui.Cmds.new<Msg>()
+    h.model.terminal_hub_action(.ContextMenu { id: gtab.clone(), x: 80.0, y: 520.0 }, mut cmds)
+    h.redraw()
+    let _ = h.settle(120)
+    h.redraw()
+    let split_item = "surface/workspace/body/terminal-hub/context/place/panel/items/split-terminal/action"
+    assert h.find(split_item).is_some()
+    assert h.click(split_item)
+    h.redraw()
+    let .Some(gsplit) = h.model.terminal_hub.tabs.global.tabs[0].split_id.clone() else { assert false; return }
+    assert terminal_hub_active_terminal(h.model) == .Some(gtab.clone())
+    h.model.terminal_hub.tabs.global.tabs[0].main_exited = true
+    assert terminal_hub_active_terminal(h.model) == .Some(gsplit.clone())
+    h.model.terminal_hub_action(.CloseSplit { id: gsplit }, mut cmds)
+    h.redraw()
+    assert h.model.terminal_hub.tabs.global.tabs.is_empty() && !h.model.terminal_hub.tabs.dev.is_open
 }
 
 test "terminal hub action tabs announce idle/running localized status and close buttons carry tab labels" {
