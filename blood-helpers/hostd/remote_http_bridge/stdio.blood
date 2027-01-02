@@ -182,7 +182,7 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
         for line in engine.abort_all(signals) {
             let _ = write_line_stdout(line)
         }
-        hostd_core.signal_shutdown(stop_tick, stop_wake)
+        hostd_core.mark_shutdown(stop_tick, stop_wake)
         wk0.close(); wk1.close(); wk2.close(); wk3.close()
         wk4.close(); wk5.close(); wk6.close(); wk7.close()
         wk8.close(); wk9.close(); wk10.close(); wk11.close()

@@ -105,7 +105,7 @@ pub fn disconnected_browser() -> DomainError {
 pub fn call_owner(
     shared: std.sync.Shared<std.sync.Mutex<RemovalsState>>,
     procedure: str, payload: hostdb.J
-) -> Result<hostdb.J, DomainError> needs { std.sys.Clock, hostd_core.SignalNative } {
+) -> Result<hostdb.J, DomainError> needs { std.sys.Clock } {
     let deadline = request_deadline(procedure, hostd_core.now_unix_ms())
     let browser = procedure == "browser-command" || procedure == "browser-state"
     let ticket = enqueue_owner(shared, procedure, payload, deadline)

@@ -8,7 +8,7 @@ priv fn desktop_update_status(ctx: ServerContext) -> hostdb.J {
 }
 
 priv fn system_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: str, body: hostdb.J)
-    -> hostd_transport.HttpResponse needs { std.sys.Clock, hostd_core.SignalNative } {
+    -> hostd_transport.HttpResponse needs { std.sys.Clock } {
     if id == "browser-command" || id == "browser-state" {
         match hostd_repositories.call_owner(ctx.removals, id, body) {
             .Ok(v) => return domain_ok(req, hostdb.record([("state", v)])),
@@ -150,7 +150,7 @@ priv fn experiment_route(ctx: ServerContext, req: hostd_transport.HttpRequest, i
 // Electron owns update installation. Share the reverse RPC queue with browser
 // commands so native replies and disconnects settle through the same tickets.
 priv fn desktop_update(ctx: ServerContext, op: str) -> Result<hostdb.J, str>
-    needs { std.sys.Clock, hostd_core.SignalNative } {
+    needs { std.sys.Clock } {
     let deadline = hostd_core.now_unix_ms() + 65000
     let ticket: Result<u64, str> = ctx.removals.with_mutex { mut state => {
         if !state.supervisor.attached { return .Err("unavailable") }

@@ -5,7 +5,7 @@ priv const NO_DESKTOP_PORTS: str = "Local port controls require the owning deskt
 // The desktop connection already drains this bounded reverse-RPC queue and
 // cancels the outstanding tickets on disconnect. Never read the socket here.
 priv fn worker_request(env: AppControlsEnv, operation: str, payload: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Clock, hostd_core.SignalNative } {
+    needs { std.sys.Clock } {
     let .Some(owner) = env.owner else { return .Err("No owning desktop is connected.") }
     let desktop = operation != "mcpWorkspace"
     if desktop && env.desktop_hook != .Live { return .Err("No owning desktop is connected.") }
@@ -55,7 +55,7 @@ priv fn worker_request(env: AppControlsEnv, operation: str, payload: hostdb.J) -
 }
 
 priv fn port_command(env: AppControlsEnv, name: str, args: hostdb.J) -> Result<hostdb.J, str>
-    needs { std.sys.Clock, hostd_core.SignalNative } {
+    needs { std.sys.Clock } {
     if env.desktop_hook != .Live { return .Err(NO_DESKTOP_PORTS) }
     let command = hostdb.J.object()
     if name == "list_local_ports" {
@@ -89,7 +89,7 @@ priv fn port_command(env: AppControlsEnv, name: str, args: hostdb.J) -> Result<h
 }
 
 pub fn dispatch_desktop_tool(env: AppControlsEnv, name: str, args: hostdb.J, identity: McpThreadIdentity)
-    -> Option<Result<hostdb.J, str>> needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine } {
+    -> Option<Result<hostdb.J, str>> needs { std.sys.Clock, hostdb.Engine } {
     match name {
         "open_thread" | "notify_user" => {
             let open = name == "open_thread"

@@ -35,15 +35,17 @@ priv enum WorkerJob {
 }
 
 priv fn wait_keepalive_readable(conn: hostd_transport.Conn, ctx: hostd_http_v3.ServerContext) -> bool
-    needs { hostd_transport.NetNative } {
-    let waited: u64 = 0
-    while waited < KEEP_ALIVE_IDLE_MS {
+    needs { hostd_transport.NetNative, std.sys.Clock } {
+    let deadline = std.sys.Clock.now().saturating_add(KEEP_ALIVE_IDLE_MS.saturating_mul(1_000_000u64))
+    while std.sys.Clock.now() < deadline {
         if (ctx.shutdown.with_mutex { mut s => s }) { return false }
         let wr = if conn.has_pending() { 1 } else { conn.wait_readable(0) }
         if wr == 1 { return true }
         if wr < 0 { return false }
-        if ctx.wait_shutdown_ms(10) { return false }
-        waited += 10
+        let rem_ns = deadline.saturating_sub(std.sys.Clock.now())
+        if rem_ns == 0 { return false }
+        let step_ms = std.num.min(10u64, std.num.max(1u64, (rem_ns + 999_999u64) / 1_000_000u64))
+        if ctx.wait_shutdown_ms(step_ms) { return false }
     }
     false
 }
@@ -189,15 +191,18 @@ priv fn drain_accept(
     listen_fd: i64,
     is_ipc: bool,
     job_ch: std.sync.Channel<WorkerJob>
-) needs { hostd_transport.NetNative } {
+) -> u64 needs { hostd_transport.NetNative } {
+    let accepted: u64 = 0
     for _ in 0..32 {
         let cfd = hostd_transport.NetNative.tcp_accept(listen_fd, 0)
         if cfd < 0 { break }
+        accepted += 1
         let job = if is_ipc { WorkerJob.Ipc(hostd_transport.Conn { fd: cfd }) } else { WorkerJob.Http(hostd_transport.Conn { fd: cfd }) }
         if job_ch.try_send(move job) is .Err(_) {
             hostd_transport.NetNative.tcp_close(cfd)
         }
     }
+    accepted
 }
 
 priv fn join_workers(move ws: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.tasks.Tasks } {
@@ -281,10 +286,7 @@ priv fn serve_with_supervisor(
                 while !check_shutdown_signals(params.exit_on_stdin_eof, bg_stop, bg_wake) {
                     let has_fwd = poll_and_enqueue_forwards(job_ch, bg_fwd)
                     let mask = hostd_transport.NetNative.tcp_poll2(params.listen_fd, -1, 0)
-                    if (mask & 1) != 0 {
-                        drain_accept(params.listen_fd, false, job_ch)
-                        continue
-                    }
+                    if mask > 0 && (mask & 1) != 0 && drain_accept(params.listen_fd, false, job_ch) >= 32 { continue }
                     if hostd_core.wait_shutdown_ms(bg_stop, bg_wake, if has_fwd { 15 } else { 25 }) { break }
                 }
             })
@@ -331,10 +333,10 @@ priv fn serve_with_supervisor(
                 while !check_shutdown_signals(params.exit_on_stdin_eof, shutdown, ctx.shutdown_wake) {
                     let has_fwd = poll_and_enqueue_forwards(job_ch, ctx.forwards)
                     let mask = hostd_transport.NetNative.tcp_poll2(params.listen_fd, poll_ipc, 0)
-                    let accepted = false
-                    if (mask & 1) != 0 { drain_accept(params.listen_fd, false, job_ch); accepted = true }
-                    if poll_ipc >= 0 && (mask & 2) != 0 { drain_accept(poll_ipc, true, job_ch); accepted = true }
-                    if !accepted && hostd_core.wait_shutdown_ms(shutdown, ctx.shutdown_wake, if has_fwd { 15 } else { 25 }) { break }
+                    let hit_cap = false
+                    if mask > 0 && (mask & 1) != 0 && drain_accept(params.listen_fd, false, job_ch) >= 32 { hit_cap = true }
+                    if poll_ipc >= 0 && mask > 0 && (mask & 2) != 0 && drain_accept(poll_ipc, true, job_ch) >= 32 { hit_cap = true }
+                    if !hit_cap && hostd_core.wait_shutdown_ms(shutdown, ctx.shutdown_wake, if has_fwd { 15 } else { 25 }) { break }
                 }
             }
             hostd_core.signal_shutdown(shutdown, ctx.shutdown_wake)

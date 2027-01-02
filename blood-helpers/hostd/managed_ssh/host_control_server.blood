@@ -158,7 +158,8 @@ priv fn handle_control_conn(
     handle: HostControlHandle,
     auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
     admin: hostd_admin.HostAdminService,
-    shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
+    shutdown_wake: std.sync.Shared<std.sync.WaitFlag>
 ) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative } {
     defer conn.close()
     let _ = hostd_transport.NetNative.tcp_set_timeout(conn.fd, 2000)
@@ -206,8 +207,7 @@ priv fn handle_control_conn(
     let _ = conn.write_all(std.bytes.of_str(head))
     let _ = conn.write_all(reply_bytes)
     if trigger_shutdown {
-        shutdown.with_mutex { mut s => { s = true } }
-        hostd_core.SignalNative.wake()
+        hostd_core.signal_shutdown(shutdown, shutdown_wake)
     }
 }
 
@@ -376,9 +376,11 @@ priv fn control_worker(
     move handle: HostControlHandle,
     move auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
     move admin: hostd_admin.HostAdminService,
-    move shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+    move shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
+    move shutdown_wake: std.sync.Shared<std.sync.WaitFlag>
 ) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative } {
     defer {
+        hostd_core.release_shutdown_wake(move shutdown_wake)
         std.sync.Shared.release_mutex(move shutdown)
         hostd_admin.HostAdminService.release(move admin)
         std.sync.Shared.release_mutex(move auth)
@@ -386,7 +388,7 @@ priv fn control_worker(
     }
     while true {
         let conn = ch.recv() catch { std.sync.ChannelClosed { .. } => return }
-        handle_control_conn(conn, handle, auth, admin, shutdown)
+        handle_control_conn(conn, handle, auth, admin, shutdown, shutdown_wake)
     }
 }
 
@@ -421,7 +423,7 @@ pub fn serve_control_loop_with_wake(
     scope {
         let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
         for _ in 0..std.num.min(MAX_CONTROL_WORKERS, std.num.max(1u64, worker_count)) {
-            workers.push(fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share()) })
+            workers.push(fork { control_worker(ch, move handle.share(), move auth.share(), move admin.share(), move shutdown.share(), move shutdown_wake.share()) })
         }
         while !(shutdown.with_mutex { mut s => s }) {
             let cfd = hostd_transport.NetNative.tcp_accept(handle.listen_fd, 0)

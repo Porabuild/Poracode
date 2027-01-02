@@ -8,10 +8,6 @@ pub fn release_shutdown_wake(move wake: std.sync.Shared<std.sync.WaitFlag>) {
     std.sync.Shared.release_with(move wake) { move f => std.sync.WaitFlag.close(move f) }
 }
 
-pub fn notify_shutdown_wake(wake: std.sync.Shared<std.sync.WaitFlag>) {
-    wake.with { f => f.notify_all() }
-}
-
 // Marks the shared shutdown mutex and wakes every WaitFlag waiter immediately.
 pub fn mark_shutdown(
     shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
@@ -40,7 +36,7 @@ pub fn wait_shutdown_ms(
 ) -> bool {
     if (shutdown.with_mutex { mut s => s }) { return true }
     if timeout_ms == 0 { return wake.with { f => f.is_set() } }
-    wake.with { f => f.wait_timeout(timeout_ms * 1_000_000u64) }
+    wake.with { f => f.wait_timeout(timeout_ms.saturating_mul(1_000_000u64)) }
 }
 
 // Parks up to `timeout_ms` while lending the calling task's PoolTasks carrier
@@ -49,6 +45,6 @@ pub fn wait_shutdown_ms(
 pub fn sleep_lending_ms(timeout_ms: u64) {
     if timeout_ms == 0 { return }
     let f = std.sync.WaitFlag.new()
-    let _ = f.wait_timeout(timeout_ms * 1_000_000u64)
+    let _ = f.wait_timeout(timeout_ms.saturating_mul(1_000_000u64))
     std.sync.WaitFlag.close(move f)
 }

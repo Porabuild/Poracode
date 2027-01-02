@@ -118,7 +118,7 @@ priv fn handle_runs(svc: HostAdminService, action: str, command: hostdb.J, now: 
                 let retired = svc.runs.with_mutex { mut reg => request_cancel(mut reg, id) }?
                 if retired is .Some(reply) { return .Ok(reply.clone()) }
                 if hostd_core.now_unix_ms() >= now + 32000 { return .Err("CLI run retirement was not confirmed.") }
-                let _ = hostd_core.SignalNative.wait(10)
+                hostd_core.sleep_lending_ms(10)
             }
         },
         "run-start" => start_run(svc, req_nonempty_str(command, "runId", 64)?, now),

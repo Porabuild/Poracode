@@ -69,7 +69,9 @@ priv fn send_hinge(port: u16, token: str, udid: str, angle: u16, op: OpContext)
     while hostd_core.now_unix_ms() < deadline && !cancel_flag_is_set(op.cancel) {
         match hostd_transport.ws_decode_frame(input, false, 65536) {
             .More => {
-                if conn.wait_readable(100) == 0 { continue }
+                let wr = conn.wait_readable(0)
+                if wr < 0 { return false }
+                if wr == 0 { hostd_core.sleep_lending_ms(10); continue }
                 let n = conn.read(mut buf.items.slice_mut(0, 8192))
                 if n <= 0 { return false }
                 input.append_move(buf.view_of()[0..n.to_u64()].to_vec())
