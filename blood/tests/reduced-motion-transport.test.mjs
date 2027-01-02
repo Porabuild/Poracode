@@ -129,7 +129,7 @@ function makePort(overrides) {
   });
 }
 
-test("reduced motion reaches Wasm at startup and on change until close", async (t) => {
+await test("reduced motion reaches Wasm at startup and on change until close", async (t) => {
   const queries = new Map();
   installBrowserEnv(t, queries);
   queries.set(REDUCED, target({ matches: true }));
