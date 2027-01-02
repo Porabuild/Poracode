@@ -51,21 +51,34 @@ pub fn Model.terminal_hub_action(mut s: Model, action: TerminalHubAction, mut cm
             }
         }
         .SplitTab { id } => {
-            let scoped = terminal_hub_scoped_tabs(s.terminal_hub.tabs.dev)
-            if terminal_hub_find_tab(scoped, id) is .Some(tab) {
-                let _ = state.terminal_tabs_dev_panel_context_action(mut s.terminal_hub.tabs.dev,
-                    mut s.terminal_hub.tabs.launches, mut s.terminal_hub.tabs.actions,
-                    mut s.terminal_hub.panel, env, projects, tab, "split-terminal", saved,
-                    override_layout, mut effects)
+            if s.terminal_hub.tabs.dev.source == .Global {
+                let _ = state.terminal_tabs_global_split_tab(mut s.terminal_hub.tabs.global, id)
+            } else {
+                let scoped = terminal_hub_scoped_tabs(s.terminal_hub.tabs.dev)
+                if terminal_hub_find_tab(scoped, id) is .Some(tab) {
+                    let _ = state.terminal_tabs_dev_panel_context_action(mut s.terminal_hub.tabs.dev,
+                        mut s.terminal_hub.tabs.launches, mut s.terminal_hub.tabs.actions,
+                        mut s.terminal_hub.panel, env, projects, tab, "split-terminal", saved,
+                        override_layout, mut effects)
+                }
             }
         }
         .CloseSplit { id } => {
-            let scoped = terminal_hub_scoped_tabs(s.terminal_hub.tabs.dev)
-            if terminal_hub_find_tab(scoped, id) is .Some(tab) {
-                let result = state.terminal_tabs_dev_panel_close_split(mut s.terminal_hub.tabs.dev,
-                    mut s.terminal_hub.tabs.launches, mut s.terminal_hub.tabs.actions,
-                    mut s.terminal_hub.panel, env, tab, saved, override_layout, mut effects)
-                if result.hidden { terminal_hub_compact_close_panel(mut s) }
+            if s.terminal_hub.tabs.dev.source == .Global {
+                let _ = state.terminal_tabs_global_close_split(mut s.terminal_hub.tabs.global,
+                    mut s.terminal_hub.tabs.launches, id, mut effects)
+                if s.terminal_hub.tabs.global.tabs.is_empty() {
+                    state.terminal_tabs_dev_close_panel(mut s.terminal_hub.tabs.dev)
+                    terminal_hub_compact_close_panel(mut s)
+                }
+            } else {
+                let scoped = terminal_hub_scoped_tabs(s.terminal_hub.tabs.dev)
+                if terminal_hub_find_tab(scoped, id) is .Some(tab) {
+                    let result = state.terminal_tabs_dev_panel_close_split(mut s.terminal_hub.tabs.dev,
+                        mut s.terminal_hub.tabs.launches, mut s.terminal_hub.tabs.actions,
+                        mut s.terminal_hub.panel, env, tab, saved, override_layout, mut effects)
+                    if result.hidden { terminal_hub_compact_close_panel(mut s) }
+                }
             }
         }
         .Collapse => {
@@ -81,11 +94,24 @@ pub fn Model.terminal_hub_action(mut s: Model, action: TerminalHubAction, mut cm
         .ContextDismiss => s.terminal_hub.menu_tab = "",
         .ContextAction { id, key } => {
             s.terminal_hub.menu_tab = ""
-            let scoped = terminal_hub_scoped_tabs(s.terminal_hub.tabs.dev)
-            if terminal_hub_find_tab(scoped, id) is .Some(tab) {
-                let _ = state.terminal_tabs_dev_panel_context_action(mut s.terminal_hub.tabs.dev,
-                    mut s.terminal_hub.tabs.launches, mut s.terminal_hub.tabs.actions,
-                    mut s.terminal_hub.panel, env, projects, tab, key, saved, override_layout, mut effects)
+            if s.terminal_hub.tabs.dev.source == .Global {
+                if key == "split-terminal" {
+                    let _ = state.terminal_tabs_global_split_tab(mut s.terminal_hub.tabs.global, id)
+                } else if key == "close-split" {
+                    let _ = state.terminal_tabs_global_close_split(mut s.terminal_hub.tabs.global,
+                        mut s.terminal_hub.tabs.launches, id, mut effects)
+                    if s.terminal_hub.tabs.global.tabs.is_empty() {
+                        state.terminal_tabs_dev_close_panel(mut s.terminal_hub.tabs.dev)
+                        terminal_hub_compact_close_panel(mut s)
+                    }
+                }
+            } else {
+                let scoped = terminal_hub_scoped_tabs(s.terminal_hub.tabs.dev)
+                if terminal_hub_find_tab(scoped, id) is .Some(tab) {
+                    let _ = state.terminal_tabs_dev_panel_context_action(mut s.terminal_hub.tabs.dev,
+                        mut s.terminal_hub.tabs.launches, mut s.terminal_hub.tabs.actions,
+                        mut s.terminal_hub.panel, env, projects, tab, key, saved, override_layout, mut effects)
+                }
             }
         }
         .SidebarKey { key } => {

@@ -438,25 +438,18 @@
         "completes the desktop-ipc handshake, initializes, queries DB and SSH, and disposes cleanly",
         "completes the Windows loopback TCP framed IPC handshake against real hostd --desktop-ipc"
       ],
-      "mapped": {
-        "1": ["desktop-backend-host-and-helpers-shell"],
-        "2": ["desktop-backend-host-and-helpers-shell"],
-        "3": ["desktop-backend-host-and-helpers-shell"],
-        "4": ["desktop-backend-host-and-helpers-shell"]
-      },
-      "verifiedCases": 4,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/backend/BackendHostClient.retirement.test.ts",
       "domain": "src/main/backend",
       "digest": "0e273a5dfe0913e0fcddadd808f5d805b30e7cc6c665e564f6e01eaf5421c625",
       "cases": ["admits a successor only after the SIGTERM-ignoring generation is confirmed dead"],
-      "mapped": {
-        "1": ["desktop-backend-host-and-helpers-shell"]
-      },
-      "verifiedCases": 1,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/backend/BackendHostClient.test.ts",
@@ -513,59 +506,9 @@
         "passes the staged %s %s Hub and Electron ABI only when present",
         "includes --build-version and desktop IPC arguments when launching native hostd"
       ],
-      "mapped": {
-        "1": ["desktop-backend-host-and-helpers-shell"],
-        "2": ["desktop-backend-host-and-helpers-shell"],
-        "3": ["desktop-backend-host-and-helpers-shell"],
-        "4": ["desktop-backend-host-and-helpers-shell"],
-        "5": ["desktop-backend-host-and-helpers-shell"],
-        "6": ["desktop-backend-host-and-helpers-shell"],
-        "7": ["desktop-backend-host-and-helpers-shell"],
-        "8": ["desktop-backend-host-and-helpers-shell"],
-        "9": ["desktop-backend-host-and-helpers-shell"],
-        "10": ["desktop-backend-host-and-helpers-shell"],
-        "11": ["desktop-backend-host-and-helpers-shell"],
-        "12": ["desktop-backend-host-and-helpers-shell"],
-        "13": ["desktop-backend-host-and-helpers-shell"],
-        "14": ["desktop-backend-host-and-helpers-shell"],
-        "15": ["desktop-backend-host-and-helpers-shell"],
-        "16": ["desktop-backend-host-and-helpers-shell"],
-        "17": ["desktop-backend-host-and-helpers-shell"],
-        "18": ["desktop-backend-host-and-helpers-shell"],
-        "19": ["desktop-backend-host-and-helpers-shell"],
-        "20": ["desktop-backend-host-and-helpers-shell"],
-        "21": ["desktop-backend-host-and-helpers-shell"],
-        "22": ["desktop-backend-host-and-helpers-shell"],
-        "23": ["desktop-backend-host-and-helpers-shell"],
-        "24": ["desktop-backend-host-and-helpers-shell"],
-        "25": ["desktop-backend-host-and-helpers-shell"],
-        "26": ["desktop-backend-host-and-helpers-shell"],
-        "27": ["desktop-backend-host-and-helpers-shell"],
-        "28": ["desktop-backend-host-and-helpers-shell"],
-        "29": ["desktop-backend-host-and-helpers-shell"],
-        "30": ["desktop-backend-host-and-helpers-shell"],
-        "31": ["desktop-backend-host-and-helpers-shell"],
-        "32": ["desktop-backend-host-and-helpers-shell"],
-        "33": ["desktop-backend-host-and-helpers-shell"],
-        "34": ["desktop-backend-host-and-helpers-shell"],
-        "35": ["desktop-backend-host-and-helpers-shell"],
-        "36": ["desktop-backend-host-and-helpers-shell"],
-        "37": ["desktop-backend-host-and-helpers-shell"],
-        "38": ["desktop-backend-host-and-helpers-shell"],
-        "39": ["desktop-backend-host-and-helpers-shell"],
-        "40": ["desktop-backend-host-and-helpers-shell"],
-        "41": ["desktop-backend-host-and-helpers-shell"],
-        "42": ["desktop-backend-host-and-helpers-shell"],
-        "43": ["desktop-backend-host-and-helpers-shell"],
-        "44": ["desktop-backend-host-and-helpers-shell"],
-        "45": ["desktop-backend-host-and-helpers-shell"],
-        "46": ["desktop-backend-host-and-helpers-shell"],
-        "47": ["desktop-backend-host-and-helpers-shell"],
-        "48": ["desktop-backend-host-and-helpers-shell"],
-        "49": ["desktop-backend-host-and-helpers-shell"]
-      },
-      "verifiedCases": 49,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/backend/BackendHostClient.watchdog.test.ts",
@@ -574,11 +517,9 @@
       "cases": [
         "force-kills a child that ignores dispose with a blocked event loop and frees its port"
       ],
-      "mapped": {
-        "1": ["desktop-backend-host-and-helpers-shell"]
-      },
-      "verifiedCases": 1,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/backend/BackendStateStore.test.ts",
@@ -614,19 +555,9 @@
         "refuses a large frame before the token is checked",
         "keeps the desktop capability additive to the v1 bootstrap"
       ],
-      "mapped": {
-        "1": ["desktop-blood-frontend-supervision-shell"],
-        "2": ["desktop-blood-frontend-supervision-shell"],
-        "3": ["desktop-blood-frontend-supervision-shell"],
-        "4": ["desktop-blood-frontend-supervision-shell"],
-        "5": ["desktop-blood-frontend-supervision-shell"],
-        "6": ["desktop-blood-frontend-supervision-shell"],
-        "7": ["desktop-blood-frontend-supervision-shell"],
-        "8": ["desktop-blood-frontend-supervision-shell"],
-        "9": ["desktop-blood-frontend-supervision-shell"]
-      },
-      "verifiedCases": 9,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/backend/bloodFrontendVerification.test.ts",
@@ -637,13 +568,9 @@
         "rejects symlinked assets root and symlinks nested inside assets/",
         "accepts darwin-universal and matching native arch replies from --hello"
       ],
-      "mapped": {
-        "1": ["desktop-blood-frontend-supervision-shell"],
-        "2": ["desktop-blood-frontend-supervision-shell"],
-        "3": ["desktop-blood-frontend-supervision-shell"]
-      },
-      "verifiedCases": 3,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/backend/bloodPrivacy.test.ts",
@@ -659,18 +586,9 @@
         "keeps oversized replies bounded and rejects malformed requests only for positive safe ids",
         "suppresses late replies and new work after retirement"
       ],
-      "mapped": {
-        "1": ["desktop-blood-frontend-supervision-shell"],
-        "2": ["desktop-blood-frontend-supervision-shell"],
-        "3": ["desktop-blood-frontend-supervision-shell"],
-        "4": ["desktop-blood-frontend-supervision-shell"],
-        "5": ["desktop-blood-frontend-supervision-shell"],
-        "6": ["desktop-blood-frontend-supervision-shell"],
-        "7": ["desktop-blood-frontend-supervision-shell"],
-        "8": ["desktop-blood-frontend-supervision-shell"]
-      },
-      "verifiedCases": 8,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/backend/delegatedDesktopSettings.test.ts",
@@ -680,12 +598,9 @@
         "uses the pre-upgrade preference until a durable shell choice exists",
         "round-trips React → delegated Blood → React through owner-backed state"
       ],
-      "mapped": {
-        "1": ["desktop-blood-frontend-supervision-shell"],
-        "2": ["desktop-blood-frontend-supervision-shell"]
-      },
-      "verifiedCases": 2,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/backend/desktopBackendInitialize.test.ts",
@@ -775,56 +690,9 @@
         "keeps undefined when hostd omitted experimentalRuntime and Blood Frontend is inactive/absent",
         "synthesizes a base experimentalRuntime when hostd omitted it but Blood Frontend has active/fallback status"
       ],
-      "mapped": {
-        "1": ["desktop-blood-frontend-supervision-shell"],
-        "2": ["desktop-blood-frontend-supervision-shell"],
-        "3": ["desktop-blood-frontend-supervision-shell"],
-        "4": ["desktop-blood-frontend-supervision-shell"],
-        "5": ["desktop-blood-frontend-supervision-shell"],
-        "6": ["desktop-blood-frontend-supervision-shell"],
-        "7": ["desktop-blood-frontend-supervision-shell"],
-        "8": ["desktop-blood-frontend-supervision-shell"],
-        "9": ["desktop-blood-frontend-supervision-shell"],
-        "10": ["desktop-blood-frontend-supervision-shell"],
-        "11": ["desktop-blood-frontend-supervision-shell"],
-        "12": ["desktop-blood-frontend-supervision-shell"],
-        "13": ["desktop-blood-frontend-supervision-shell"],
-        "14": ["desktop-blood-frontend-supervision-shell"],
-        "15": ["desktop-blood-frontend-supervision-shell"],
-        "16": ["desktop-blood-frontend-supervision-shell"],
-        "17": ["desktop-blood-frontend-supervision-shell"],
-        "18": ["desktop-blood-frontend-supervision-shell"],
-        "19": ["desktop-blood-frontend-supervision-shell"],
-        "20": ["desktop-blood-frontend-supervision-shell"],
-        "21": ["desktop-blood-frontend-supervision-shell"],
-        "22": ["desktop-blood-frontend-supervision-shell"],
-        "23": ["desktop-blood-frontend-supervision-shell"],
-        "24": ["desktop-blood-frontend-supervision-shell"],
-        "25": ["desktop-blood-frontend-supervision-shell"],
-        "26": ["desktop-blood-frontend-supervision-shell"],
-        "27": ["desktop-blood-frontend-supervision-shell"],
-        "28": ["desktop-blood-frontend-supervision-shell"],
-        "29": ["desktop-blood-frontend-supervision-shell"],
-        "30": ["desktop-blood-frontend-supervision-shell"],
-        "31": ["desktop-blood-frontend-supervision-shell"],
-        "32": ["desktop-blood-frontend-supervision-shell"],
-        "33": ["desktop-blood-frontend-supervision-shell"],
-        "34": ["desktop-blood-frontend-supervision-shell"],
-        "35": ["desktop-blood-frontend-supervision-shell"],
-        "36": ["desktop-blood-frontend-supervision-shell"],
-        "37": ["desktop-blood-frontend-supervision-shell"],
-        "38": ["desktop-blood-frontend-supervision-shell"],
-        "39": ["desktop-blood-frontend-supervision-shell"],
-        "40": ["desktop-blood-frontend-supervision-shell"],
-        "41": ["desktop-blood-frontend-supervision-shell"],
-        "42": ["desktop-blood-frontend-supervision-shell"],
-        "43": ["desktop-blood-frontend-supervision-shell"],
-        "44": ["desktop-blood-frontend-supervision-shell"],
-        "45": ["desktop-blood-frontend-supervision-shell"],
-        "46": ["desktop-blood-frontend-supervision-shell"]
-      },
-      "verifiedCases": 46,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/backend/desktopHelperBackend.test.ts",
@@ -838,16 +706,9 @@
         "accepts only a complete verified set for this system",
         "pins the CLI slots and supervisor discovery to the same set, clearing them together on fallback"
       ],
-      "mapped": {
-        "1": ["desktop-backend-host-and-helpers-shell"],
-        "2": ["desktop-backend-host-and-helpers-shell"],
-        "3": ["desktop-backend-host-and-helpers-shell"],
-        "4": ["desktop-backend-host-and-helpers-shell"],
-        "5": ["desktop-backend-host-and-helpers-shell"],
-        "6": ["desktop-backend-host-and-helpers-shell"]
-      },
-      "verifiedCases": 6,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/backend/desktopOwnerAdmission.test.ts",
@@ -883,17 +744,9 @@
         "refuses a missing memory sync desktop and times out an older renderer before admission",
         "admits an experiment only on its dedicated desktop action channel"
       ],
-      "mapped": {
-        "1": ["desktop-remote-http-and-ipc-preload-shell"],
-        "2": ["desktop-remote-http-and-ipc-preload-shell"],
-        "3": ["desktop-remote-http-and-ipc-preload-shell"],
-        "4": ["desktop-remote-http-and-ipc-preload-shell"],
-        "5": ["desktop-remote-http-and-ipc-preload-shell"],
-        "6": ["desktop-remote-http-and-ipc-preload-shell"],
-        "7": ["desktop-remote-http-and-ipc-preload-shell"]
-      },
-      "verifiedCases": 7,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/backend/managedLoopbackBootstrapPrewarm.test.ts",
@@ -908,17 +761,9 @@
         "rechecks age when a pending prewarm finishes",
         "preserves a replacement prewarm when an earlier navigation settles late"
       ],
-      "mapped": {
-        "1": ["desktop-backend-host-and-helpers-shell"],
-        "2": ["desktop-backend-host-and-helpers-shell"],
-        "3": ["desktop-backend-host-and-helpers-shell"],
-        "4": ["desktop-backend-host-and-helpers-shell"],
-        "5": ["desktop-backend-host-and-helpers-shell"],
-        "6": ["desktop-backend-host-and-helpers-shell"],
-        "7": ["desktop-backend-host-and-helpers-shell"]
-      },
-      "verifiedCases": 7,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/backend/nativeCredentialCodec.test.ts",
@@ -962,26 +807,9 @@
         "quit leaves the fixture owner healthy (client cleanup only, no owner stop)",
         "imports no SQLite/lease/fork/key-init surface in the attach path"
       ],
-      "mapped": {
-        "1": ["desktop-standalone-attach-shell"],
-        "2": ["desktop-standalone-attach-shell"],
-        "3": ["desktop-standalone-attach-shell"],
-        "4": ["desktop-standalone-attach-shell"],
-        "5": ["desktop-standalone-attach-shell"],
-        "6": ["desktop-standalone-attach-shell"],
-        "7": ["desktop-standalone-attach-shell"],
-        "8": ["desktop-standalone-attach-shell"],
-        "9": ["desktop-standalone-attach-shell"],
-        "10": ["desktop-standalone-attach-shell"],
-        "11": ["desktop-standalone-attach-shell"],
-        "12": ["desktop-standalone-attach-shell"],
-        "13": ["desktop-standalone-attach-shell"],
-        "14": ["desktop-standalone-attach-shell"],
-        "15": ["desktop-standalone-attach-shell"],
-        "16": ["desktop-standalone-attach-shell"]
-      },
-      "verifiedCases": 16,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/backend/standaloneAttachBootstrap.test.ts",
@@ -999,20 +827,9 @@
         "refuses loudly when the owner generation changed (restarted under the profile)",
         "refuses when the owner can no longer be re-verified (unreachable)"
       ],
-      "mapped": {
-        "1": ["desktop-standalone-attach-shell"],
-        "2": ["desktop-standalone-attach-shell"],
-        "3": ["desktop-standalone-attach-shell"],
-        "4": ["desktop-standalone-attach-shell"],
-        "5": ["desktop-standalone-attach-shell"],
-        "6": ["desktop-standalone-attach-shell"],
-        "7": ["desktop-standalone-attach-shell"],
-        "8": ["desktop-standalone-attach-shell"],
-        "9": ["desktop-standalone-attach-shell"],
-        "10": ["desktop-standalone-attach-shell"]
-      },
-      "verifiedCases": 10,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/backend/standaloneAttachIpc.test.ts",
@@ -1033,23 +850,9 @@
         "registers the quick-composer and reload window channels",
         "queues a thread returned from its window and delivers it on main's ready ping"
       ],
-      "mapped": {
-        "1": ["desktop-standalone-attach-shell"],
-        "2": ["desktop-standalone-attach-shell"],
-        "3": ["desktop-standalone-attach-shell"],
-        "4": ["desktop-standalone-attach-shell"],
-        "5": ["desktop-standalone-attach-shell"],
-        "6": ["desktop-standalone-attach-shell"],
-        "7": ["desktop-standalone-attach-shell"],
-        "8": ["desktop-standalone-attach-shell"],
-        "9": ["desktop-standalone-attach-shell"],
-        "10": ["desktop-standalone-attach-shell"],
-        "11": ["desktop-standalone-attach-shell"],
-        "12": ["desktop-standalone-attach-shell"],
-        "13": ["desktop-standalone-attach-shell"]
-      },
-      "verifiedCases": 13,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/browser-host/cursorOverlay.test.ts",
@@ -1643,16 +1446,9 @@
         "promotes foreground calls above background activity through their grace period",
         "suppresses Escape only while a foreground key chord is active"
       ],
-      "mapped": {
-        "1": ["desktop-computer-use-shell"],
-        "2": ["desktop-computer-use-shell"],
-        "3": ["desktop-computer-use-shell"],
-        "4": ["desktop-computer-use-shell"],
-        "5": ["desktop-computer-use-shell"],
-        "6": ["desktop-computer-use-shell"]
-      },
-      "verifiedCases": 6,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/computer-use/ComputerUseDesktopOverlay.test.ts",
@@ -1675,25 +1471,9 @@
         "does not intercept Escape while the agent is sending a keypress",
         "stays active until overlapping interactive calls have both finished"
       ],
-      "mapped": {
-        "1": ["desktop-computer-use-shell"],
-        "2": ["desktop-computer-use-shell"],
-        "3": ["desktop-computer-use-shell"],
-        "4": ["desktop-computer-use-shell"],
-        "5": ["desktop-computer-use-shell"],
-        "6": ["desktop-computer-use-shell"],
-        "7": ["desktop-computer-use-shell"],
-        "8": ["desktop-computer-use-shell"],
-        "9": ["desktop-computer-use-shell"],
-        "10": ["desktop-computer-use-shell"],
-        "11": ["desktop-computer-use-shell"],
-        "12": ["desktop-computer-use-shell"],
-        "13": ["desktop-computer-use-shell"],
-        "14": ["desktop-computer-use-shell"],
-        "15": ["desktop-computer-use-shell"]
-      },
-      "verifiedCases": 15,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/computer-use/adminCommand.test.ts",
@@ -1707,16 +1487,9 @@
         "wraps the command in exactly one administrator prompt",
         "maps osascript exit reports to typed errors"
       ],
-      "mapped": {
-        "1": ["desktop-computer-use-shell"],
-        "2": ["desktop-computer-use-shell"],
-        "3": ["desktop-computer-use-shell"],
-        "4": ["desktop-computer-use-shell"],
-        "5": ["desktop-computer-use-shell"],
-        "6": ["desktop-computer-use-shell"]
-      },
-      "verifiedCases": 6,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/computer-use/lockedUseAdmin.test.ts",
@@ -1731,17 +1504,9 @@
         "prepares uninstall in hostd before prompting and allows unsigned recovery",
         "maps osascript exit failures and enforces single-flight busy guard"
       ],
-      "mapped": {
-        "1": ["desktop-computer-use-shell"],
-        "2": ["desktop-computer-use-shell"],
-        "3": ["desktop-computer-use-shell"],
-        "4": ["desktop-computer-use-shell"],
-        "5": ["desktop-computer-use-shell"],
-        "6": ["desktop-computer-use-shell"],
-        "7": ["desktop-computer-use-shell"]
-      },
-      "verifiedCases": 7,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/debugCdpScripts.test.ts",
@@ -1806,31 +1571,18 @@
         "forwards computer-use-activity native events to the desktop overlay",
         "projects the current frontend choice onto unrelated host setting updates"
       ],
-      "mapped": {
-        "1": ["desktop-tray-and-main-window-shell"],
-        "2": ["desktop-tray-and-main-window-shell"],
-        "3": ["desktop-tray-and-main-window-shell"],
-        "4": ["desktop-tray-and-main-window-shell"],
-        "5": ["desktop-tray-and-main-window-shell"],
-        "6": ["desktop-tray-and-main-window-shell"],
-        "7": ["desktop-tray-and-main-window-shell"],
-        "8": ["desktop-tray-and-main-window-shell"],
-        "9": ["desktop-tray-and-main-window-shell"],
-        "10": ["desktop-tray-and-main-window-shell"]
-      },
-      "verifiedCases": 10,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/desktopAppHostServices.test.ts",
       "domain": "src/main",
       "digest": "11e19bf5bac199b6f3d62896e26db6fb1818bbf9486c3cbecbcccdc0d6043b36",
       "cases": ["cancels computer-use calls in hostd without interrupting any agent thread"],
-      "mapped": {
-        "1": ["desktop-host-services-and-icon-detect-shell"]
-      },
-      "verifiedCases": 1,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/desktopAppLifecycle.test.ts",
@@ -1854,26 +1606,9 @@
         "keeps Electron-only tray text in sync with all non-English renderer catalogs",
         "discards obsolete tray catalog completions on a live language switch"
       ],
-      "mapped": {
-        "1": ["desktop-tray-and-main-window-shell"],
-        "2": ["desktop-tray-and-main-window-shell"],
-        "3": ["desktop-tray-and-main-window-shell"],
-        "4": ["desktop-tray-and-main-window-shell"],
-        "5": ["desktop-tray-and-main-window-shell"],
-        "6": ["desktop-tray-and-main-window-shell"],
-        "7": ["desktop-tray-and-main-window-shell"],
-        "8": ["desktop-tray-and-main-window-shell"],
-        "9": ["desktop-tray-and-main-window-shell"],
-        "10": ["desktop-tray-and-main-window-shell"],
-        "11": ["desktop-tray-and-main-window-shell"],
-        "12": ["desktop-tray-and-main-window-shell"],
-        "13": ["desktop-tray-and-main-window-shell"],
-        "14": ["desktop-tray-and-main-window-shell"],
-        "15": ["desktop-tray-and-main-window-shell"],
-        "16": ["desktop-tray-and-main-window-shell"]
-      },
-      "verifiedCases": 16,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/desktopAppReady.test.ts",
@@ -1890,19 +1625,9 @@
         "recovers a visible Electron fallback when install fails after delegated retirement",
         "refreshes the tray on entering a download but only streams subsequent ticks to Blood"
       ],
-      "mapped": {
-        "1": ["desktop-tray-and-main-window-shell"],
-        "2": ["desktop-tray-and-main-window-shell"],
-        "3": ["desktop-tray-and-main-window-shell"],
-        "4": ["desktop-tray-and-main-window-shell"],
-        "5": ["desktop-tray-and-main-window-shell"],
-        "6": ["desktop-tray-and-main-window-shell"],
-        "7": ["desktop-tray-and-main-window-shell"],
-        "8": ["desktop-tray-and-main-window-shell"],
-        "9": ["desktop-tray-and-main-window-shell"]
-      },
-      "verifiedCases": 9,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/desktopAppShell.test.ts",
@@ -1926,26 +1651,9 @@
         "does not authorize an unclaimed database that still carries a secret-key file",
         "propagates committed locale changes to the desktop tray"
       ],
-      "mapped": {
-        "1": ["desktop-tray-and-main-window-shell"],
-        "2": ["desktop-tray-and-main-window-shell"],
-        "3": ["desktop-tray-and-main-window-shell"],
-        "4": ["desktop-tray-and-main-window-shell"],
-        "5": ["desktop-tray-and-main-window-shell"],
-        "6": ["desktop-tray-and-main-window-shell"],
-        "7": ["desktop-tray-and-main-window-shell"],
-        "8": ["desktop-tray-and-main-window-shell"],
-        "9": ["desktop-tray-and-main-window-shell"],
-        "10": ["desktop-tray-and-main-window-shell"],
-        "11": ["desktop-tray-and-main-window-shell"],
-        "12": ["desktop-tray-and-main-window-shell"],
-        "13": ["desktop-tray-and-main-window-shell"],
-        "14": ["desktop-tray-and-main-window-shell"],
-        "15": ["desktop-tray-and-main-window-shell"],
-        "16": ["desktop-tray-and-main-window-shell"]
-      },
-      "verifiedCases": 16,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/desktopAppWindows.threadReturn.test.ts",
@@ -1957,14 +1665,9 @@
         "opens nothing while the app is quitting",
         "recreates a closed attach-mode main window on the attach shell state"
       ],
-      "mapped": {
-        "1": ["desktop-tray-and-main-window-shell"],
-        "2": ["desktop-tray-and-main-window-shell"],
-        "3": ["desktop-tray-and-main-window-shell"],
-        "4": ["desktop-tray-and-main-window-shell"]
-      },
-      "verifiedCases": 4,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/desktopCliAppImage.test.ts",
@@ -1976,14 +1679,9 @@
         "keeps the v1 command of an older release working in an updated image",
         "still opens the desktop app without the switch"
       ],
-      "mapped": {
-        "1": ["desktop-posix-cli-and-windows-job-shell"],
-        "2": ["desktop-posix-cli-and-windows-job-shell"],
-        "3": ["desktop-posix-cli-and-windows-job-shell"],
-        "4": ["desktop-posix-cli-and-windows-job-shell"]
-      },
-      "verifiedCases": 4,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/desktopCliRegistration.test.ts",
@@ -2015,34 +1713,9 @@
         "does not follow a linked registration directory",
         "refuses a mismatched package before registration state exists"
       ],
-      "mapped": {
-        "1": ["desktop-posix-cli-and-windows-job-shell"],
-        "2": ["desktop-posix-cli-and-windows-job-shell"],
-        "3": ["desktop-posix-cli-and-windows-job-shell"],
-        "4": ["desktop-posix-cli-and-windows-job-shell"],
-        "5": ["desktop-posix-cli-and-windows-job-shell"],
-        "6": ["desktop-posix-cli-and-windows-job-shell"],
-        "7": ["desktop-posix-cli-and-windows-job-shell"],
-        "8": ["desktop-posix-cli-and-windows-job-shell"],
-        "9": ["desktop-posix-cli-and-windows-job-shell"],
-        "10": ["desktop-posix-cli-and-windows-job-shell"],
-        "11": ["desktop-posix-cli-and-windows-job-shell"],
-        "12": ["desktop-posix-cli-and-windows-job-shell"],
-        "13": ["desktop-posix-cli-and-windows-job-shell"],
-        "14": ["desktop-posix-cli-and-windows-job-shell"],
-        "15": ["desktop-posix-cli-and-windows-job-shell"],
-        "16": ["desktop-posix-cli-and-windows-job-shell"],
-        "17": ["desktop-posix-cli-and-windows-job-shell"],
-        "18": ["desktop-posix-cli-and-windows-job-shell"],
-        "19": ["desktop-posix-cli-and-windows-job-shell"],
-        "20": ["desktop-posix-cli-and-windows-job-shell"],
-        "21": ["desktop-posix-cli-and-windows-job-shell"],
-        "22": ["desktop-posix-cli-and-windows-job-shell"],
-        "23": ["desktop-posix-cli-and-windows-job-shell"],
-        "24": ["desktop-posix-cli-and-windows-job-shell"]
-      },
-      "verifiedCases": 24,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/desktopCliShell.native.test.ts",
@@ -2051,11 +1724,9 @@
       "cases": [
         "`makes the fallback command available in new login and interactive ${shell} shells`"
       ],
-      "mapped": {
-        "1": ["desktop-posix-cli-and-windows-job-shell"]
-      },
-      "verifiedCases": 1,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/desktopCliShell.test.ts",
@@ -2073,20 +1744,9 @@
         "preserves linked shell configuration instead of overwriting its target",
         "does not configure a fallback for unsupported shells"
       ],
-      "mapped": {
-        "1": ["desktop-posix-cli-and-windows-job-shell"],
-        "2": ["desktop-posix-cli-and-windows-job-shell"],
-        "3": ["desktop-posix-cli-and-windows-job-shell"],
-        "4": ["desktop-posix-cli-and-windows-job-shell"],
-        "5": ["desktop-posix-cli-and-windows-job-shell"],
-        "6": ["desktop-posix-cli-and-windows-job-shell"],
-        "7": ["desktop-posix-cli-and-windows-job-shell"],
-        "8": ["desktop-posix-cli-and-windows-job-shell"],
-        "9": ["desktop-posix-cli-and-windows-job-shell"],
-        "10": ["desktop-posix-cli-and-windows-job-shell"]
-      },
-      "verifiedCases": 10,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/desktopPromotionProgress.test.ts",
@@ -2102,18 +1762,9 @@
         "escapes translated html text before interpolation",
         "keeps the default English strings when no locale strings are passed"
       ],
-      "mapped": {
-        "1": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "2": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "3": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "4": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "5": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "6": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "7": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "8": ["desktop-platform-promotion-diagnostics-smoke-shell"]
-      },
-      "verifiedCases": 8,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/diagnostics/mainEvent.test.ts",
@@ -2187,15 +1838,9 @@
         "keeps only a native event.minidump attachment when both opt-ins are on",
         "gates native dumps on their own live consent while sending the scrubbed summary"
       ],
-      "mapped": {
-        "1": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "2": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "3": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "4": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "5": ["desktop-platform-promotion-diagnostics-smoke-shell"]
-      },
-      "verifiedCases": 5,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/hostServices/AgentVisionService.test.ts",
@@ -2208,26 +1853,18 @@
         "reports an unchanged picture once",
         "does not carry a frame past the idle expiry"
       ],
-      "mapped": {
-        "1": ["desktop-host-services-and-icon-detect-shell"],
-        "2": ["desktop-host-services-and-icon-detect-shell"],
-        "3": ["desktop-host-services-and-icon-detect-shell"],
-        "4": ["desktop-host-services-and-icon-detect-shell"],
-        "5": ["desktop-host-services-and-icon-detect-shell"]
-      },
-      "verifiedCases": 5,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/hostServices/chromeNativeHostRegistration.test.ts",
       "domain": "src/main/hostServices",
       "digest": "110c5e5fe420956e7d0aeb72b26d0931fb3a2ea399477688cb23b16b996e031c",
       "cases": ["registers the default host again once the selection is given up"],
-      "mapped": {
-        "1": ["desktop-host-services-and-icon-detect-shell"]
-      },
-      "verifiedCases": 1,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/i18n/promotionMessages.generated.test.ts",
@@ -2239,14 +1876,9 @@
         "fails generation when a locale is missing the translation",
         "fails generation when a catalog msgstr is empty"
       ],
-      "mapped": {
-        "1": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "2": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "3": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "4": ["desktop-platform-promotion-diagnostics-smoke-shell"]
-      },
-      "verifiedCases": 4,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/i18n/promotionProgressLocale.test.ts",
@@ -2289,22 +1921,9 @@
         "routes Locked Computer Use handlers through the main-local controller",
         "reads frontend status synchronously and rejects forced edits without a second lookup"
       ],
-      "mapped": {
-        "1": ["desktop-remote-http-and-ipc-preload-shell"],
-        "2": ["desktop-remote-http-and-ipc-preload-shell"],
-        "3": ["desktop-remote-http-and-ipc-preload-shell"],
-        "4": ["desktop-remote-http-and-ipc-preload-shell"],
-        "5": ["desktop-remote-http-and-ipc-preload-shell"],
-        "6": ["desktop-remote-http-and-ipc-preload-shell"],
-        "7": ["desktop-remote-http-and-ipc-preload-shell"],
-        "8": ["desktop-remote-http-and-ipc-preload-shell"],
-        "9": ["desktop-remote-http-and-ipc-preload-shell"],
-        "10": ["desktop-remote-http-and-ipc-preload-shell"],
-        "11": ["desktop-remote-http-and-ipc-preload-shell"],
-        "12": ["desktop-remote-http-and-ipc-preload-shell"]
-      },
-      "verifiedCases": 12,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/ipc/registerHandlers.test.ts",
@@ -2324,22 +1943,9 @@
         "rejects schema-invalid args at the current version with zero effects",
         "keeps sender identity available to main-local handlers"
       ],
-      "mapped": {
-        "1": ["desktop-remote-http-and-ipc-preload-shell"],
-        "2": ["desktop-remote-http-and-ipc-preload-shell"],
-        "3": ["desktop-remote-http-and-ipc-preload-shell"],
-        "4": ["desktop-remote-http-and-ipc-preload-shell"],
-        "5": ["desktop-remote-http-and-ipc-preload-shell"],
-        "6": ["desktop-remote-http-and-ipc-preload-shell"],
-        "7": ["desktop-remote-http-and-ipc-preload-shell"],
-        "8": ["desktop-remote-http-and-ipc-preload-shell"],
-        "9": ["desktop-remote-http-and-ipc-preload-shell"],
-        "10": ["desktop-remote-http-and-ipc-preload-shell"],
-        "11": ["desktop-remote-http-and-ipc-preload-shell"],
-        "12": ["desktop-remote-http-and-ipc-preload-shell"]
-      },
-      "verifiedCases": 12,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/keybindingsApply.test.ts",
@@ -2448,14 +2054,9 @@
         "never replaces an existing legacy app",
         "skips unpackaged, non-macOS, and unexpectedly named bundles"
       ],
-      "mapped": {
-        "1": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "2": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "3": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "4": ["desktop-platform-promotion-diagnostics-smoke-shell"]
-      },
-      "verifiedCases": 4,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/macDockIcon.test.ts",
@@ -2469,16 +2070,9 @@
         "does not set an empty image",
         "ships a centered stable runtime icon inside the macOS optical safe area"
       ],
-      "mapped": {
-        "1": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "2": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "3": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "4": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "5": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "6": ["desktop-platform-promotion-diagnostics-smoke-shell"]
-      },
-      "verifiedCases": 6,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/macEntitlements.test.ts",
@@ -2508,19 +2102,9 @@
         "keeps an automatic startup launch minimized when configured",
         "registers all privileged custom schemes in one registerSchemesAsPrivileged call"
       ],
-      "mapped": {
-        "1": ["desktop-tray-and-main-window-shell"],
-        "2": ["desktop-tray-and-main-window-shell"],
-        "3": ["desktop-tray-and-main-window-shell"],
-        "4": ["desktop-tray-and-main-window-shell"],
-        "5": ["desktop-tray-and-main-window-shell"],
-        "6": ["desktop-tray-and-main-window-shell"],
-        "7": ["desktop-tray-and-main-window-shell"],
-        "8": ["desktop-tray-and-main-window-shell"],
-        "9": ["desktop-tray-and-main-window-shell"]
-      },
-      "verifiedCases": 9,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/mcp/nativeIngressShutdown.test.ts",
@@ -2530,12 +2114,9 @@
         "closes credential adoption without stopping the shared browser listener",
         "%s facade joins an admitted native continuation after its HTTP socket closes"
       ],
-      "mapped": {
-        "1": ["desktop-host-services-and-icon-detect-shell"],
-        "2": ["desktop-host-services-and-icon-detect-shell"]
-      },
-      "verifiedCases": 2,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/mockKeychain.test.ts",
@@ -2633,12 +2214,9 @@
         "forwards the renderer-produced envelope to the procedure channel unchanged",
         "never manufactures a version for a legacy positional call"
       ],
-      "mapped": {
-        "1": ["desktop-remote-http-and-ipc-preload-shell"],
-        "2": ["desktop-remote-http-and-ipc-preload-shell"]
-      },
-      "verifiedCases": 2,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/preload.standaloneAttach.test.ts",
@@ -2651,15 +2229,9 @@
         "rejects schema-invalid payloads instead of coercing to managed null",
         "forwards thrown IPC rejections unchanged"
       ],
-      "mapped": {
-        "1": ["desktop-remote-http-and-ipc-preload-shell"],
-        "2": ["desktop-remote-http-and-ipc-preload-shell"],
-        "3": ["desktop-remote-http-and-ipc-preload-shell"],
-        "4": ["desktop-remote-http-and-ipc-preload-shell"],
-        "5": ["desktop-remote-http-and-ipc-preload-shell"]
-      },
-      "verifiedCases": 5,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/processStdio.test.ts",
@@ -2712,20 +2284,9 @@
         "caps the list so a project cannot flood the picker",
         "is empty when nothing matches"
       ],
-      "mapped": {
-        "1": ["desktop-host-services-and-icon-detect-shell"],
-        "2": ["desktop-host-services-and-icon-detect-shell"],
-        "3": ["desktop-host-services-and-icon-detect-shell"],
-        "4": ["desktop-host-services-and-icon-detect-shell"],
-        "5": ["desktop-host-services-and-icon-detect-shell"],
-        "6": ["desktop-host-services-and-icon-detect-shell"],
-        "7": ["desktop-host-services-and-icon-detect-shell"],
-        "8": ["desktop-host-services-and-icon-detect-shell"],
-        "9": ["desktop-host-services-and-icon-detect-shell"],
-        "10": ["desktop-host-services-and-icon-detect-shell"]
-      },
-      "verifiedCases": 10,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/quickComposerShortcut.test.ts",
@@ -2842,37 +2403,9 @@
         "fences shutdown during start, kills the owned child, and allows a later healthy call",
         "retires an active child on shutdown exactly once and detaches its listeners"
       ],
-      "mapped": {
-        "1": ["desktop-remote-http-and-ipc-preload-shell"],
-        "2": ["desktop-remote-http-and-ipc-preload-shell"],
-        "3": ["desktop-remote-http-and-ipc-preload-shell"],
-        "4": ["desktop-remote-http-and-ipc-preload-shell"],
-        "5": ["desktop-remote-http-and-ipc-preload-shell"],
-        "6": ["desktop-remote-http-and-ipc-preload-shell"],
-        "7": ["desktop-remote-http-and-ipc-preload-shell"],
-        "8": ["desktop-remote-http-and-ipc-preload-shell"],
-        "9": ["desktop-remote-http-and-ipc-preload-shell"],
-        "10": ["desktop-remote-http-and-ipc-preload-shell"],
-        "11": ["desktop-remote-http-and-ipc-preload-shell"],
-        "12": ["desktop-remote-http-and-ipc-preload-shell"],
-        "13": ["desktop-remote-http-and-ipc-preload-shell"],
-        "14": ["desktop-remote-http-and-ipc-preload-shell"],
-        "15": ["desktop-remote-http-and-ipc-preload-shell"],
-        "16": ["desktop-remote-http-and-ipc-preload-shell"],
-        "17": ["desktop-remote-http-and-ipc-preload-shell"],
-        "18": ["desktop-remote-http-and-ipc-preload-shell"],
-        "19": ["desktop-remote-http-and-ipc-preload-shell"],
-        "20": ["desktop-remote-http-and-ipc-preload-shell"],
-        "21": ["desktop-remote-http-and-ipc-preload-shell"],
-        "22": ["desktop-remote-http-and-ipc-preload-shell"],
-        "23": ["desktop-remote-http-and-ipc-preload-shell"],
-        "24": ["desktop-remote-http-and-ipc-preload-shell"],
-        "25": ["desktop-remote-http-and-ipc-preload-shell"],
-        "26": ["desktop-remote-http-and-ipc-preload-shell"],
-        "27": ["desktop-remote-http-and-ipc-preload-shell"]
-      },
-      "verifiedCases": 27,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/safeStorageHealth.test.ts",
@@ -3034,15 +2567,9 @@
         "rejects an incompatible QA contract before invoking a native action",
         "exposes a separate, narrow preload bridge only in dev mock mode"
       ],
-      "mapped": {
-        "1": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "2": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "3": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "4": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "5": ["desktop-platform-promotion-diagnostics-smoke-shell"]
-      },
-      "verifiedCases": 5,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/tray.test.ts",
@@ -3060,20 +2587,9 @@
         "shows unread and recent threads and opens the selected thread",
         "uses the macOS template glyph without resizing"
       ],
-      "mapped": {
-        "1": ["desktop-tray-and-main-window-shell"],
-        "2": ["desktop-tray-and-main-window-shell"],
-        "3": ["desktop-tray-and-main-window-shell"],
-        "4": ["desktop-tray-and-main-window-shell"],
-        "5": ["desktop-tray-and-main-window-shell"],
-        "6": ["desktop-tray-and-main-window-shell"],
-        "7": ["desktop-tray-and-main-window-shell"],
-        "8": ["desktop-tray-and-main-window-shell"],
-        "9": ["desktop-tray-and-main-window-shell"],
-        "10": ["desktop-tray-and-main-window-shell"]
-      },
-      "verifiedCases": 10,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/updates/autoUpdater.test.ts",
@@ -3105,45 +2621,18 @@
         "does not re-download when a check re-finds the staged version",
         "keeps the staged install visible when a background check finds nothing newer"
       ],
-      "mapped": {
-        "1": ["desktop-auto-updates-shell"],
-        "2": ["desktop-auto-updates-shell"],
-        "3": ["desktop-auto-updates-shell"],
-        "4": ["desktop-auto-updates-shell"],
-        "5": ["desktop-auto-updates-shell"],
-        "6": ["desktop-auto-updates-shell"],
-        "7": ["desktop-auto-updates-shell"],
-        "8": ["desktop-auto-updates-shell"],
-        "9": ["desktop-auto-updates-shell"],
-        "10": ["desktop-auto-updates-shell"],
-        "11": ["desktop-auto-updates-shell"],
-        "12": ["desktop-auto-updates-shell"],
-        "13": ["desktop-auto-updates-shell"],
-        "14": ["desktop-auto-updates-shell"],
-        "15": ["desktop-auto-updates-shell"],
-        "16": ["desktop-auto-updates-shell"],
-        "17": ["desktop-auto-updates-shell"],
-        "18": ["desktop-auto-updates-shell"],
-        "19": ["desktop-auto-updates-shell"],
-        "20": ["desktop-auto-updates-shell"],
-        "21": ["desktop-auto-updates-shell"],
-        "22": ["desktop-auto-updates-shell"],
-        "23": ["desktop-auto-updates-shell"],
-        "24": ["desktop-auto-updates-shell"]
-      },
-      "verifiedCases": 24,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/updates/updateDownload.packaged.test.ts",
       "domain": "src/main/updates",
       "digest": "164fe806319cf500baec4e2287ee3ce3cc7a78e02866a77b4caa1f35811dff07",
       "cases": ["creates updater cancellation tokens in a bundle without unpackaged dependencies"],
-      "mapped": {
-        "1": ["desktop-auto-updates-shell"]
-      },
-      "verifiedCases": 1,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/updates/updateDownload.test.ts",
@@ -3156,15 +2645,9 @@
         "retries as a full download after a differential stall",
         "surfaces a timeout when the full-download fallback also stalls"
       ],
-      "mapped": {
-        "1": ["desktop-auto-updates-shell"],
-        "2": ["desktop-auto-updates-shell"],
-        "3": ["desktop-auto-updates-shell"],
-        "4": ["desktop-auto-updates-shell"],
-        "5": ["desktop-auto-updates-shell"]
-      },
-      "verifiedCases": 5,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/updates/updateErrorPolicy.test.ts",
@@ -3293,18 +2776,9 @@
         "maximizes and shows on ready when the window shows on ready",
         "keeps a window hidden that becomes ready after a quit took the UI off screen"
       ],
-      "mapped": {
-        "1": ["desktop-tray-and-main-window-shell"],
-        "2": ["desktop-tray-and-main-window-shell"],
-        "3": ["desktop-tray-and-main-window-shell"],
-        "4": ["desktop-tray-and-main-window-shell"],
-        "5": ["desktop-tray-and-main-window-shell"],
-        "6": ["desktop-tray-and-main-window-shell"],
-        "7": ["desktop-tray-and-main-window-shell"],
-        "8": ["desktop-tray-and-main-window-shell"]
-      },
-      "verifiedCases": 8,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/window/createQuickComposerWindow.test.ts",
@@ -3338,15 +2812,9 @@
         "opens DevTools when the renderer never reports ready",
         "does nothing for a window destroyed before startup finished"
       ],
-      "mapped": {
-        "1": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "2": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "3": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "4": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "5": ["desktop-platform-promotion-diagnostics-smoke-shell"]
-      },
-      "verifiedCases": 5,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/window/loginLaunchWindow.test.ts",
@@ -3356,12 +2824,9 @@
         "creates nothing before the delay and one window once it passes",
         "does not create the window when the app is quitting"
       ],
-      "mapped": {
-        "1": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "2": ["desktop-platform-promotion-diagnostics-smoke-shell"]
-      },
-      "verifiedCases": 2,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/window/mainRendererInvalidation.test.ts",
@@ -3519,23 +2984,9 @@
         "never binds the parent and retires only the side session on close",
         "replaces detached ownership once and retains the current attachment on restart"
       ],
-      "mapped": {
-        "1": ["desktop-secondary-windows-shell"],
-        "2": ["desktop-secondary-windows-shell"],
-        "3": ["desktop-secondary-windows-shell"],
-        "4": ["desktop-secondary-windows-shell"],
-        "5": ["desktop-secondary-windows-shell"],
-        "6": ["desktop-secondary-windows-shell"],
-        "7": ["desktop-secondary-windows-shell"],
-        "8": ["desktop-secondary-windows-shell"],
-        "9": ["desktop-secondary-windows-shell"],
-        "10": ["desktop-secondary-windows-shell"],
-        "11": ["desktop-secondary-windows-shell"],
-        "12": ["desktop-secondary-windows-shell"],
-        "13": ["desktop-secondary-windows-shell"]
-      },
-      "verifiedCases": 13,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/window/threadWindows.test.ts",
@@ -3554,21 +3005,9 @@
         "closes a deleted thread's window without bringing the main window forward",
         "only lets the main window open threads and rejects unknown senders"
       ],
-      "mapped": {
-        "1": ["desktop-secondary-windows-shell"],
-        "2": ["desktop-secondary-windows-shell"],
-        "3": ["desktop-secondary-windows-shell"],
-        "4": ["desktop-secondary-windows-shell"],
-        "5": ["desktop-secondary-windows-shell"],
-        "6": ["desktop-secondary-windows-shell"],
-        "7": ["desktop-secondary-windows-shell"],
-        "8": ["desktop-secondary-windows-shell"],
-        "9": ["desktop-secondary-windows-shell"],
-        "10": ["desktop-secondary-windows-shell"],
-        "11": ["desktop-secondary-windows-shell"]
-      },
-      "verifiedCases": 11,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/window/windowDrag.test.ts",
@@ -3620,12 +3059,9 @@
       "domain": "src/main",
       "digest": "5e630b8c2318ef619b4a0163d01680f87ce78e7831aa8b4ebe161e033e72bd21",
       "cases": ["limits Chromium to virtual cameras on Windows", "leaves %s unchanged"],
-      "mapped": {
-        "1": ["desktop-platform-promotion-diagnostics-smoke-shell"],
-        "2": ["desktop-platform-promotion-diagnostics-smoke-shell"]
-      },
-      "verifiedCases": 2,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/windowsJobObject.test.ts",
@@ -3638,15 +3074,9 @@
         "rejects startup when the helper never becomes ready",
         "sends an exit command and ends stdin on dispose"
       ],
-      "mapped": {
-        "1": ["desktop-posix-cli-and-windows-job-shell"],
-        "2": ["desktop-posix-cli-and-windows-job-shell"],
-        "3": ["desktop-posix-cli-and-windows-job-shell"],
-        "4": ["desktop-posix-cli-and-windows-job-shell"],
-        "5": ["desktop-posix-cli-and-windows-job-shell"]
-      },
-      "verifiedCases": 5,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/main/windowsNativeJobObject.test.ts",
@@ -3672,28 +3102,9 @@
         "verifies the selected helper before each assignment and otherwise keeps the bundled one",
         "falls back to the PowerShell manager when the artifact read fails or the arch has none"
       ],
-      "mapped": {
-        "1": ["desktop-posix-cli-and-windows-job-shell"],
-        "2": ["desktop-posix-cli-and-windows-job-shell"],
-        "3": ["desktop-posix-cli-and-windows-job-shell"],
-        "4": ["desktop-posix-cli-and-windows-job-shell"],
-        "5": ["desktop-posix-cli-and-windows-job-shell"],
-        "6": ["desktop-posix-cli-and-windows-job-shell"],
-        "7": ["desktop-posix-cli-and-windows-job-shell"],
-        "8": ["desktop-posix-cli-and-windows-job-shell"],
-        "9": ["desktop-posix-cli-and-windows-job-shell"],
-        "10": ["desktop-posix-cli-and-windows-job-shell"],
-        "11": ["desktop-posix-cli-and-windows-job-shell"],
-        "12": ["desktop-posix-cli-and-windows-job-shell"],
-        "13": ["desktop-posix-cli-and-windows-job-shell"],
-        "14": ["desktop-posix-cli-and-windows-job-shell"],
-        "15": ["desktop-posix-cli-and-windows-job-shell"],
-        "16": ["desktop-posix-cli-and-windows-job-shell"],
-        "17": ["desktop-posix-cli-and-windows-job-shell"],
-        "18": ["desktop-posix-cli-and-windows-job-shell"]
-      },
-      "verifiedCases": 18,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/RendererCrashScreen.test.tsx",
@@ -9137,15 +8548,9 @@
         "keeps the two 16px lines of the desktop row",
         "grows the Add role wrapper to the 44px button target in compact layout without overlapping the row above"
       ],
-      "mapped": {
-        "1": ["crew-roster-panel-parity"],
-        "2": ["crew-roster-panel-parity"],
-        "3": ["crew-roster-panel-parity"],
-        "4": ["crew-roster-panel-parity"],
-        "5": ["crew-roster-panel-parity"]
-      },
-      "verifiedCases": 5,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/components/crew/CrewMemberRow.test.tsx",
@@ -9158,15 +8563,9 @@
         "shows the edited dot after the model name with no leading column",
         "keeps the desktop controls centered across both text lines without oversized row gaps"
       ],
-      "mapped": {
-        "1": ["crew-roster-panel-parity"],
-        "2": ["crew-roster-panel-parity"],
-        "3": ["crew-roster-panel-parity"],
-        "4": ["crew-roster-panel-parity"],
-        "5": ["crew-roster-panel-parity"]
-      },
-      "verifiedCases": 5,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/components/crew/CrewRosterPanel.test.tsx",
@@ -9207,43 +8606,9 @@
         "shows a subprovider without effort and no separator",
         "starts an unsaved crew from a template, keeping the lead"
       ],
-      "mapped": {
-        "1": ["crew-roster-panel-parity"],
-        "2": ["crew-roster-panel-parity"],
-        "3": ["crew-roster-panel-parity"],
-        "4": ["crew-roster-panel-parity"],
-        "5": ["crew-roster-panel-parity"],
-        "6": ["crew-roster-panel-parity"],
-        "7": ["crew-roster-panel-parity"],
-        "8": ["crew-roster-panel-parity"],
-        "9": ["crew-roster-panel-parity"],
-        "10": ["crew-roster-panel-parity"],
-        "11": ["crew-roster-panel-parity"],
-        "12": ["crew-roster-panel-parity"],
-        "13": ["crew-roster-panel-parity"],
-        "14": ["crew-roster-panel-parity"],
-        "15": ["crew-roster-panel-parity"],
-        "16": ["crew-roster-panel-parity"],
-        "17": ["crew-roster-panel-parity"],
-        "18": ["crew-roster-panel-parity"],
-        "19": ["crew-roster-panel-parity"],
-        "20": ["crew-roster-panel-parity"],
-        "21": ["crew-roster-panel-parity"],
-        "22": ["crew-roster-panel-parity"],
-        "23": ["crew-roster-panel-parity"],
-        "24": ["crew-roster-panel-parity"],
-        "25": ["crew-roster-panel-parity"],
-        "26": ["crew-roster-panel-parity"],
-        "27": ["crew-roster-panel-parity"],
-        "28": ["crew-roster-panel-parity"],
-        "29": ["crew-roster-panel-parity"],
-        "30": ["crew-roster-panel-parity"],
-        "31": ["crew-roster-panel-parity"],
-        "32": ["crew-roster-panel-parity"],
-        "33": ["crew-roster-panel-parity"]
-      },
-      "verifiedCases": 33,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/components/crew/applyCrewComposerControls.test.ts",
@@ -9261,15 +8626,15 @@
         "captures an unavailable Fast descriptor without adding a toolbar toggle"
       ],
       "mapped": {
-        "1": ["crew-policy-applycrewcomposercontrols-1", "crew-roster-panel-parity"],
-        "2": ["crew-policy-applycrewcomposercontrols-1", "crew-roster-panel-parity"],
-        "3": ["crew-policy-applycrewcomposercontrols-1", "crew-roster-panel-parity"],
-        "4": ["crew-policy-applycrewcomposercontrols-1", "crew-roster-panel-parity"],
-        "5": ["crew-policy-applycrewcomposercontrols-1", "crew-roster-panel-parity"],
-        "6": ["crew-policy-applycrewcomposercontrols-1", "crew-roster-panel-parity"],
-        "7": ["crew-policy-applycrewcomposercontrols-1", "crew-roster-panel-parity"],
-        "8": ["crew-policy-applycrewcomposercontrols-1", "crew-roster-panel-parity"],
-        "9": ["crew-policy-applycrewcomposercontrols-1", "crew-roster-panel-parity"]
+        "1": ["crew-policy-applycrewcomposercontrols-1"],
+        "2": ["crew-policy-applycrewcomposercontrols-1"],
+        "3": ["crew-policy-applycrewcomposercontrols-1"],
+        "4": ["crew-policy-applycrewcomposercontrols-1"],
+        "5": ["crew-policy-applycrewcomposercontrols-1"],
+        "6": ["crew-policy-applycrewcomposercontrols-1"],
+        "7": ["crew-policy-applycrewcomposercontrols-1"],
+        "8": ["crew-policy-applycrewcomposercontrols-1"],
+        "9": ["crew-policy-applycrewcomposercontrols-1"]
       },
       "verifiedCases": 9,
       "status": "verified"
@@ -9293,18 +8658,18 @@
         "keeps the lead icon separate, lists helper providers once, and details every member"
       ],
       "mapped": {
-        "1": ["crew-policy-crewcomposermodel-1", "crew-roster-panel-parity"],
-        "2": ["crew-policy-crewcomposermodel-1", "crew-roster-panel-parity"],
-        "3": ["crew-policy-crewcomposermodel-1", "crew-roster-panel-parity"],
-        "4": ["crew-policy-crewcomposermodel-1", "crew-roster-panel-parity"],
-        "5": ["crew-policy-crewcomposermodel-1", "crew-roster-panel-parity"],
-        "6": ["crew-policy-crewcomposermodel-1", "crew-roster-panel-parity"],
-        "7": ["crew-policy-crewcomposermodel-1", "crew-roster-panel-parity"],
-        "8": ["crew-policy-crewcomposermodel-1", "crew-roster-panel-parity"],
-        "9": ["crew-policy-crewcomposermodel-1", "crew-roster-panel-parity"],
-        "10": ["crew-policy-crewcomposermodel-1", "crew-roster-panel-parity"],
-        "11": ["crew-policy-crewcomposermodel-1", "crew-roster-panel-parity"],
-        "12": ["crew-policy-crewcomposermodel-1", "crew-roster-panel-parity"]
+        "1": ["crew-policy-crewcomposermodel-1"],
+        "2": ["crew-policy-crewcomposermodel-1"],
+        "3": ["crew-policy-crewcomposermodel-1"],
+        "4": ["crew-policy-crewcomposermodel-1"],
+        "5": ["crew-policy-crewcomposermodel-1"],
+        "6": ["crew-policy-crewcomposermodel-1"],
+        "7": ["crew-policy-crewcomposermodel-1"],
+        "8": ["crew-policy-crewcomposermodel-1"],
+        "9": ["crew-policy-crewcomposermodel-1"],
+        "10": ["crew-policy-crewcomposermodel-1"],
+        "11": ["crew-policy-crewcomposermodel-1"],
+        "12": ["crew-policy-crewcomposermodel-1"]
       },
       "verifiedCases": 12,
       "status": "verified"
@@ -9327,17 +8692,17 @@
         "providersFor re-admits a hidden helper model for its selection row/fallback"
       ],
       "mapped": {
-        "1": ["crew-policy-crewhelperoptions-1", "crew-roster-panel-parity"],
-        "2": ["crew-policy-crewhelperoptions-1", "crew-roster-panel-parity"],
-        "3": ["crew-policy-crewhelperoptions-1", "crew-roster-panel-parity"],
-        "4": ["crew-policy-crewhelperoptions-1", "crew-roster-panel-parity"],
-        "5": ["crew-policy-crewhelperoptions-1", "crew-roster-panel-parity"],
-        "6": ["crew-policy-crewhelperoptions-1", "crew-roster-panel-parity"],
-        "7": ["crew-policy-crewhelperoptions-1", "crew-roster-panel-parity"],
-        "8": ["crew-policy-crewhelperoptions-1", "crew-roster-panel-parity"],
-        "9": ["crew-policy-crewhelperoptions-1", "crew-roster-panel-parity"],
-        "10": ["crew-policy-crewhelperoptions-1", "crew-roster-panel-parity"],
-        "11": ["crew-policy-crewhelperoptions-1", "crew-roster-panel-parity"]
+        "1": ["crew-policy-crewhelperoptions-1"],
+        "2": ["crew-policy-crewhelperoptions-1"],
+        "3": ["crew-policy-crewhelperoptions-1"],
+        "4": ["crew-policy-crewhelperoptions-1"],
+        "5": ["crew-policy-crewhelperoptions-1"],
+        "6": ["crew-policy-crewhelperoptions-1"],
+        "7": ["crew-policy-crewhelperoptions-1"],
+        "8": ["crew-policy-crewhelperoptions-1"],
+        "9": ["crew-policy-crewhelperoptions-1"],
+        "10": ["crew-policy-crewhelperoptions-1"],
+        "11": ["crew-policy-crewhelperoptions-1"]
       },
       "verifiedCases": 11,
       "status": "verified"
@@ -9351,8 +8716,8 @@
         "uses the member's length when offered, else the model default"
       ],
       "mapped": {
-        "1": ["crew-policy-crewmembercontext-1", "crew-roster-panel-parity"],
-        "2": ["crew-policy-crewmembercontext-1", "crew-roster-panel-parity"]
+        "1": ["crew-policy-crewmembercontext-1"],
+        "2": ["crew-policy-crewmembercontext-1"]
       },
       "verifiedCases": 2,
       "status": "verified"
@@ -9370,12 +8735,12 @@
         "normalizes provider-encoded model picks through the composer normalization hook"
       ],
       "mapped": {
-        "1": ["crew-policy-crewmemberselection-1", "crew-roster-panel-parity"],
-        "2": ["crew-policy-crewmemberselection-1", "crew-roster-panel-parity"],
-        "3": ["crew-policy-crewmemberselection-1", "crew-roster-panel-parity"],
-        "4": ["crew-policy-crewmemberselection-1", "crew-roster-panel-parity"],
-        "5": ["crew-policy-crewmemberselection-1", "crew-roster-panel-parity"],
-        "6": ["crew-policy-crewmemberselection-1", "crew-roster-panel-parity"]
+        "1": ["crew-policy-crewmemberselection-1"],
+        "2": ["crew-policy-crewmemberselection-1"],
+        "3": ["crew-policy-crewmemberselection-1"],
+        "4": ["crew-policy-crewmemberselection-1"],
+        "5": ["crew-policy-crewmemberselection-1"],
+        "6": ["crew-policy-crewmemberselection-1"]
       },
       "verifiedCases": 6,
       "status": "verified"
@@ -9402,21 +8767,21 @@
         "a builder lead"
       ],
       "mapped": {
-        "1": ["crew-policy-crewtemplates-1", "crew-roster-panel-parity"],
-        "2": ["crew-policy-crewtemplates-1", "crew-roster-panel-parity"],
-        "3": ["crew-policy-crewtemplates-1", "crew-roster-panel-parity"],
-        "4": ["crew-policy-crewtemplates-1", "crew-roster-panel-parity"],
-        "5": ["crew-policy-crewtemplates-1", "crew-roster-panel-parity"],
-        "6": ["crew-policy-crewtemplates-1", "crew-roster-panel-parity"],
-        "7": ["crew-policy-crewtemplates-1", "crew-roster-panel-parity"],
-        "8": ["crew-policy-crewtemplates-1", "crew-roster-panel-parity"],
-        "9": ["crew-policy-crewtemplates-1", "crew-roster-panel-parity"],
-        "10": ["crew-policy-crewtemplates-1", "crew-roster-panel-parity"],
-        "11": ["crew-policy-crewtemplates-1", "crew-roster-panel-parity"],
-        "12": ["crew-policy-crewtemplates-1", "crew-roster-panel-parity"],
-        "13": ["crew-policy-crewtemplates-1", "crew-roster-panel-parity"],
-        "14": ["crew-policy-crewtemplates-1", "crew-roster-panel-parity"],
-        "15": ["crew-policy-crewtemplates-1", "crew-roster-panel-parity"]
+        "1": ["crew-policy-crewtemplates-1"],
+        "2": ["crew-policy-crewtemplates-1"],
+        "3": ["crew-policy-crewtemplates-1"],
+        "4": ["crew-policy-crewtemplates-1"],
+        "5": ["crew-policy-crewtemplates-1"],
+        "6": ["crew-policy-crewtemplates-1"],
+        "7": ["crew-policy-crewtemplates-1"],
+        "8": ["crew-policy-crewtemplates-1"],
+        "9": ["crew-policy-crewtemplates-1"],
+        "10": ["crew-policy-crewtemplates-1"],
+        "11": ["crew-policy-crewtemplates-1"],
+        "12": ["crew-policy-crewtemplates-1"],
+        "13": ["crew-policy-crewtemplates-1"],
+        "14": ["crew-policy-crewtemplates-1"],
+        "15": ["crew-policy-crewtemplates-1"]
       },
       "verifiedCases": 15,
       "status": "verified"
@@ -9441,19 +8806,19 @@
         "falls back to a context file when the target cannot guarantee read_thread"
       ],
       "mapped": {
-        "1": ["crew-policy-leadhandoff-1", "crew-roster-panel-parity"],
-        "2": ["crew-policy-leadhandoff-1", "crew-roster-panel-parity"],
-        "3": ["crew-policy-leadhandoff-1", "crew-roster-panel-parity"],
-        "4": ["crew-policy-leadhandoff-1", "crew-roster-panel-parity"],
-        "5": ["crew-policy-leadhandoff-1", "crew-roster-panel-parity"],
-        "6": ["crew-policy-leadhandoff-1", "crew-roster-panel-parity"],
-        "7": ["crew-policy-leadhandoff-1", "crew-roster-panel-parity"],
-        "8": ["crew-policy-leadhandoff-1", "crew-roster-panel-parity"],
-        "9": ["crew-policy-leadhandoff-1", "crew-roster-panel-parity"],
-        "10": ["crew-policy-leadhandoff-1", "crew-roster-panel-parity"],
-        "11": ["crew-policy-leadhandoff-1", "crew-roster-panel-parity"],
-        "12": ["crew-policy-leadhandoff-1", "crew-roster-panel-parity"],
-        "13": ["crew-policy-leadhandoff-1", "crew-roster-panel-parity"]
+        "1": ["crew-policy-leadhandoff-1"],
+        "2": ["crew-policy-leadhandoff-1"],
+        "3": ["crew-policy-leadhandoff-1"],
+        "4": ["crew-policy-leadhandoff-1"],
+        "5": ["crew-policy-leadhandoff-1"],
+        "6": ["crew-policy-leadhandoff-1"],
+        "7": ["crew-policy-leadhandoff-1"],
+        "8": ["crew-policy-leadhandoff-1"],
+        "9": ["crew-policy-leadhandoff-1"],
+        "10": ["crew-policy-leadhandoff-1"],
+        "11": ["crew-policy-leadhandoff-1"],
+        "12": ["crew-policy-leadhandoff-1"],
+        "13": ["crew-policy-leadhandoff-1"]
       },
       "verifiedCases": 13,
       "status": "verified"
@@ -9468,9 +8833,9 @@
         "does not show the note when the live config already has Crossagents"
       ],
       "mapped": {
-        "1": ["crew-session-relaunch", "crew-roster-panel-parity"],
-        "2": ["crew-session-relaunch", "crew-roster-panel-parity"],
-        "3": ["crew-session-relaunch", "crew-roster-panel-parity"]
+        "1": ["crew-session-relaunch"],
+        "2": ["crew-session-relaunch"],
+        "3": ["crew-session-relaunch"]
       },
       "verifiedCases": 3,
       "status": "verified"
@@ -9489,13 +8854,13 @@
         "an explicit pick keeps the local-edit latch"
       ],
       "mapped": {
-        "1": ["crew-saved-lead", "crew-roster-panel-parity"],
-        "2": ["crew-saved-lead", "crew-roster-panel-parity"],
-        "3": ["crew-saved-lead", "crew-roster-panel-parity"],
-        "4": ["crew-saved-lead", "crew-roster-panel-parity"],
-        "5": ["crew-saved-lead", "crew-roster-panel-parity"],
-        "6": ["crew-saved-lead", "crew-roster-panel-parity"],
-        "7": ["crew-saved-lead", "crew-roster-panel-parity"]
+        "1": ["crew-saved-lead"],
+        "2": ["crew-saved-lead"],
+        "3": ["crew-saved-lead"],
+        "4": ["crew-saved-lead"],
+        "5": ["crew-saved-lead"],
+        "6": ["crew-saved-lead"],
+        "7": ["crew-saved-lead"]
       },
       "verifiedCases": 7,
       "status": "verified"
@@ -10218,19 +9583,19 @@
         "shows a retryable discovery error and then the empty state"
       ],
       "mapped": {
-        "1": ["discovery-selection", "mcp-servers-parity-complete"],
-        "2": ["discovery-selection", "mcp-servers-parity-complete"],
-        "3": ["discovery-selection", "mcp-servers-parity-complete"],
-        "4": ["discovery-selection", "mcp-servers-parity-complete"],
-        "5": ["discovery-selection", "mcp-servers-parity-complete"],
-        "8": ["discovery-selection", "mcp-servers-parity-complete"],
-        "6": ["discovery-platform", "mcp-servers-parity-complete"],
-        "7": ["discovery-platform", "mcp-servers-parity-complete"],
-        "9": ["discovery-reconciliation", "mcp-servers-parity-complete"],
-        "10": ["discovery-reconciliation", "mcp-servers-parity-complete"],
-        "13": ["discovery-reconciliation", "mcp-servers-parity-complete"],
-        "11": ["discovery-validation", "mcp-servers-parity-complete"],
-        "12": ["discovery-validation", "mcp-servers-parity-complete"]
+        "1": ["discovery-selection"],
+        "2": ["discovery-selection"],
+        "3": ["discovery-selection"],
+        "4": ["discovery-selection"],
+        "5": ["discovery-selection"],
+        "8": ["discovery-selection"],
+        "6": ["discovery-platform"],
+        "7": ["discovery-platform"],
+        "9": ["discovery-reconciliation"],
+        "10": ["discovery-reconciliation"],
+        "13": ["discovery-reconciliation"],
+        "11": ["discovery-validation"],
+        "12": ["discovery-validation"]
       },
       "verifiedCases": 13,
       "status": "verified"
@@ -10285,52 +9650,41 @@
         "reports a changed server from the authoritative deletion read without saving"
       ],
       "mapped": {
-        "24": ["server-page-authority", "mcp-servers-parity-complete"],
-        "26": ["server-page-authority", "mcp-servers-parity-complete"],
-        "27": ["server-page-authority", "mcp-servers-parity-complete"],
-        "29": ["server-page-authority", "mcp-servers-parity-complete"],
-        "1": ["server-page-local", "mcp-servers-parity-complete"],
-        "3": ["server-page-local", "mcp-servers-parity-complete"],
-        "4": ["server-page-local", "mcp-servers-parity-complete"],
-        "5": ["server-page-local", "mcp-servers-parity-complete"],
-        "14": ["server-page-editor", "mcp-servers-parity-complete"],
-        "15": ["server-page-editor", "mcp-servers-parity-complete"],
-        "32": ["server-page-editor", "mcp-servers-parity-complete"],
-        "36": ["server-page-editor", "mcp-servers-parity-complete"],
-        "38": ["server-page-editor", "mcp-servers-parity-complete"],
-        "7": ["server-page-checks", "mcp-servers-parity-complete"],
-        "8": ["server-page-checks", "mcp-servers-parity-complete"],
-        "12": ["server-page-checks", "mcp-servers-parity-complete"],
-        "2": ["server-page-mcp-parity", "mcp-servers-parity-complete"],
-        "6": ["server-page-mcp-parity", "mcp-servers-parity-complete"],
-        "10": ["server-page-mcp-parity", "mcp-servers-parity-complete"],
-        "11": ["server-page-mcp-parity", "mcp-servers-parity-complete"],
-        "13": ["server-page-mcp-parity", "mcp-servers-parity-complete"],
-        "16": ["server-page-mcp-parity", "mcp-servers-parity-complete"],
-        "17": ["server-page-mcp-parity", "mcp-servers-parity-complete"],
-        "22": ["server-page-mcp-parity", "mcp-servers-parity-complete"],
-        "25": ["server-page-mcp-parity", "mcp-servers-parity-complete"],
-        "28": ["server-page-mcp-parity", "mcp-servers-parity-complete"],
-        "34": ["server-page-mcp-parity", "mcp-servers-parity-complete"],
-        "35": ["server-page-mcp-parity", "mcp-servers-parity-complete"],
-        "37": ["server-page-mcp-parity", "mcp-servers-parity-complete"],
-        "39": ["server-page-mcp-parity", "mcp-servers-parity-complete"],
-        "40": ["server-page-mcp-parity", "mcp-servers-parity-complete"],
-        "41": ["server-page-mcp-parity", "mcp-servers-parity-complete"],
-        "9": ["mcp-servers-parity-complete"],
-        "18": ["mcp-servers-parity-complete"],
-        "19": ["mcp-servers-parity-complete"],
-        "20": ["mcp-servers-parity-complete"],
-        "21": ["mcp-servers-parity-complete"],
-        "23": ["mcp-servers-parity-complete"],
-        "30": ["mcp-servers-parity-complete"],
-        "31": ["mcp-servers-parity-complete"],
-        "33": ["mcp-servers-parity-complete"],
-        "42": ["mcp-servers-parity-complete"],
-        "43": ["mcp-servers-parity-complete"]
+        "24": ["server-page-authority"],
+        "26": ["server-page-authority"],
+        "27": ["server-page-authority"],
+        "29": ["server-page-authority"],
+        "1": ["server-page-local"],
+        "3": ["server-page-local"],
+        "4": ["server-page-local"],
+        "5": ["server-page-local"],
+        "14": ["server-page-editor"],
+        "15": ["server-page-editor"],
+        "32": ["server-page-editor"],
+        "36": ["server-page-editor"],
+        "38": ["server-page-editor"],
+        "7": ["server-page-checks"],
+        "8": ["server-page-checks"],
+        "12": ["server-page-checks"],
+        "2": ["server-page-mcp-parity"],
+        "6": ["server-page-mcp-parity"],
+        "10": ["server-page-mcp-parity"],
+        "11": ["server-page-mcp-parity"],
+        "13": ["server-page-mcp-parity"],
+        "16": ["server-page-mcp-parity"],
+        "17": ["server-page-mcp-parity"],
+        "22": ["server-page-mcp-parity"],
+        "25": ["server-page-mcp-parity"],
+        "28": ["server-page-mcp-parity"],
+        "34": ["server-page-mcp-parity"],
+        "35": ["server-page-mcp-parity"],
+        "37": ["server-page-mcp-parity"],
+        "39": ["server-page-mcp-parity"],
+        "40": ["server-page-mcp-parity"],
+        "41": ["server-page-mcp-parity"]
       },
-      "verifiedCases": 43,
-      "status": "verified"
+      "verifiedCases": 32,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/mcp/RemoteMcpServersManager.test.tsx",
@@ -10345,12 +9699,12 @@
         "sends the OAuth callback to the selected host and refreshes authorization status"
       ],
       "mapped": {
-        "1": ["server-page-remote", "mcp-servers-parity-complete"],
-        "2": ["server-page-remote", "mcp-servers-parity-complete"],
-        "4": ["server-page-remote", "mcp-servers-parity-complete"],
-        "5": ["server-page-remote", "mcp-servers-parity-complete"],
-        "6": ["server-page-remote", "mcp-servers-parity-complete"],
-        "3": ["server-page-mcp-parity", "mcp-servers-parity-complete"]
+        "1": ["server-page-remote"],
+        "2": ["server-page-remote"],
+        "4": ["server-page-remote"],
+        "5": ["server-page-remote"],
+        "6": ["server-page-remote"],
+        "3": ["server-page-mcp-parity"]
       },
       "verifiedCases": 6,
       "status": "verified"
@@ -10369,13 +9723,13 @@
         "rejects reserved names and invalid entries"
       ],
       "mapped": {
-        "1": ["server-page-forms", "mcp-servers-parity-complete"],
-        "2": ["server-page-forms", "mcp-servers-parity-complete"],
-        "3": ["server-page-forms", "mcp-servers-parity-complete"],
-        "4": ["server-page-forms", "mcp-servers-parity-complete"],
-        "5": ["server-page-forms", "mcp-servers-parity-complete"],
-        "6": ["server-page-forms", "mcp-servers-parity-complete"],
-        "7": ["server-page-forms", "mcp-servers-parity-complete"]
+        "1": ["server-page-forms"],
+        "2": ["server-page-forms"],
+        "3": ["server-page-forms"],
+        "4": ["server-page-forms"],
+        "5": ["server-page-forms"],
+        "6": ["server-page-forms"],
+        "7": ["server-page-forms"]
       },
       "verifiedCases": 7,
       "status": "verified"
@@ -10401,23 +9755,18 @@
         "saveServers commits the store list once hydrated"
       ],
       "mapped": {
-        "1": ["server-page-authority", "mcp-servers-parity-complete"],
-        "2": ["server-page-authority", "mcp-servers-parity-complete"],
-        "3": ["server-page-authority", "mcp-servers-parity-complete"],
-        "4": ["server-page-authority", "mcp-servers-parity-complete"],
-        "5": ["server-page-authority", "mcp-servers-parity-complete"],
-        "6": ["server-page-authority", "mcp-servers-parity-complete"],
-        "7": ["server-page-mcp-parity", "mcp-servers-parity-complete"],
-        "8": ["server-page-mcp-parity", "mcp-servers-parity-complete"],
-        "11": ["server-page-mcp-parity", "mcp-servers-parity-complete"],
-        "9": ["mcp-servers-parity-complete"],
-        "10": ["mcp-servers-parity-complete"],
-        "12": ["mcp-servers-parity-complete"],
-        "13": ["mcp-servers-parity-complete"],
-        "14": ["mcp-servers-parity-complete"]
+        "1": ["server-page-authority"],
+        "2": ["server-page-authority"],
+        "3": ["server-page-authority"],
+        "4": ["server-page-authority"],
+        "5": ["server-page-authority"],
+        "6": ["server-page-authority"],
+        "7": ["server-page-mcp-parity"],
+        "8": ["server-page-mcp-parity"],
+        "11": ["server-page-mcp-parity"]
       },
-      "verifiedCases": 14,
-      "status": "verified"
+      "verifiedCases": 9,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/media/ImageFileView.test.tsx",
@@ -10982,19 +10331,9 @@
         "reports status %o",
         "keeps a development build switch off and disabled"
       ],
-      "mapped": {
-        "1": ["plugins-parity-complete"],
-        "2": ["plugins-parity-complete"],
-        "3": ["plugins-parity-complete"],
-        "4": ["plugins-parity-complete"],
-        "5": ["plugins-parity-complete"],
-        "6": ["plugins-parity-complete"],
-        "7": ["plugins-parity-complete"],
-        "8": ["plugins-parity-complete"],
-        "9": ["plugins-parity-complete"]
-      },
-      "verifiedCases": 9,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/components/plugins/PluginCatalogBrowser.test.tsx",
@@ -11006,14 +10345,9 @@
         "removes only the source and retains its installation receipt in shared state",
         "adds a source only on explicit submission and prevents overlapping refreshes"
       ],
-      "mapped": {
-        "1": ["plugins-parity-complete"],
-        "2": ["plugins-parity-complete"],
-        "3": ["plugins-parity-complete"],
-        "4": ["plugins-parity-complete"]
-      },
-      "verifiedCases": 4,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/components/plugins/PluginCatalogDetail.test.tsx",
@@ -11028,17 +10362,9 @@
         "keeps receipt-owned removal available after source removal, including an unloadable package",
         "reports a rejected install without registering settings or losing the reviewed digest"
       ],
-      "mapped": {
-        "1": ["plugins-parity-complete"],
-        "2": ["plugins-parity-complete"],
-        "3": ["plugins-parity-complete"],
-        "4": ["plugins-parity-complete"],
-        "5": ["plugins-parity-complete"],
-        "6": ["plugins-parity-complete"],
-        "7": ["plugins-parity-complete"]
-      },
-      "verifiedCases": 7,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/components/plugins/PluginDetail.test.tsx",
@@ -11064,28 +10390,9 @@
         "strips Windows verbatim path prefixes in plugin location and opens https homepage links",
         "renders non-https homepage and repository metadata as plain text and copies cleaned location"
       ],
-      "mapped": {
-        "1": ["plugins-parity-complete"],
-        "2": ["plugins-parity-complete"],
-        "3": ["plugins-parity-complete"],
-        "4": ["plugins-parity-complete"],
-        "5": ["plugins-parity-complete"],
-        "6": ["plugins-parity-complete"],
-        "7": ["plugins-parity-complete"],
-        "8": ["plugins-parity-complete"],
-        "9": ["plugins-parity-complete"],
-        "10": ["plugins-parity-complete"],
-        "11": ["plugins-parity-complete"],
-        "12": ["plugins-parity-complete"],
-        "13": ["plugins-parity-complete"],
-        "14": ["plugins-parity-complete"],
-        "15": ["plugins-parity-complete"],
-        "16": ["plugins-parity-complete"],
-        "17": ["plugins-parity-complete"],
-        "18": ["plugins-parity-complete"]
-      },
-      "verifiedCases": 18,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/components/plugins/PluginMarketplace.test.tsx",
@@ -11107,24 +10414,9 @@
         "renders stroke-only and hybrid brand icons cleanly and matches outlook prefixes",
         "truncates large sections to 8 rows, toggles Show more / Show less with focus, and supports Installed tab"
       ],
-      "mapped": {
-        "1": ["plugins-parity-complete"],
-        "2": ["plugins-parity-complete"],
-        "3": ["plugins-parity-complete"],
-        "4": ["plugins-parity-complete"],
-        "5": ["plugins-parity-complete"],
-        "6": ["plugins-parity-complete"],
-        "7": ["plugins-parity-complete"],
-        "8": ["plugins-parity-complete"],
-        "9": ["plugins-parity-complete"],
-        "10": ["plugins-parity-complete"],
-        "11": ["plugins-parity-complete"],
-        "12": ["plugins-parity-complete"],
-        "13": ["plugins-parity-complete"],
-        "14": ["plugins-parity-complete"]
-      },
-      "verifiedCases": 14,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/components/plugins/PluginServiceAccounts.test.tsx",
@@ -11135,13 +10427,9 @@
         "cancels a pending sign-in through that account's logout operation",
         "reports package-managed authentication without offering OAuth"
       ],
-      "mapped": {
-        "1": ["plugins-parity-complete"],
-        "2": ["plugins-parity-complete"],
-        "3": ["plugins-parity-complete"]
-      },
-      "verifiedCases": 3,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/components/privacy/TelemetryConsentPrompt.test.tsx",
@@ -13371,7 +12659,7 @@
       "digest": "44b27b86abe8760cf817705b8e439949d70ab6d9122f2e08e5667e82d614a795",
       "cases": ["mounts hidden keep-alive terminals on Home and drops them when visible"],
       "mapped": {
-        "1": ["lane-b-terminal-hosting-and-cache", "terminal-parity-complete"]
+        "1": ["lane-b-terminal-hosting-and-cache"]
       },
       "verifiedCases": 1,
       "status": "verified"
@@ -13389,12 +12677,12 @@
         "shows a real failure at once even while a connecting status was hidden"
       ],
       "mapped": {
-        "1": ["reviewed-pty-delivery", "terminal-parity-complete"],
-        "3": ["reviewed-pty-delivery", "terminal-parity-complete"],
-        "2": ["reviewed-terminal-hub", "terminal-parity-complete"],
-        "4": ["reviewed-terminal-hub", "terminal-parity-complete"],
-        "5": ["reviewed-terminal-hub", "terminal-parity-complete"],
-        "6": ["reviewed-terminal-hub", "terminal-parity-complete"]
+        "1": ["reviewed-pty-delivery"],
+        "3": ["reviewed-pty-delivery"],
+        "2": ["reviewed-terminal-hub"],
+        "4": ["reviewed-terminal-hub"],
+        "5": ["reviewed-terminal-hub"],
+        "6": ["reviewed-terminal-hub"]
       },
       "verifiedCases": 6,
       "status": "verified"
@@ -13418,21 +12706,21 @@
         "maps a soft-wrapped file ref across rows with correct ANSI/wrap coordinates"
       ],
       "mapped": {
-        "1": ["project-path-terminallinkprovider", "terminal-parity-complete"],
-        "2": ["project-path-terminallinkprovider", "terminal-parity-complete"],
-        "3": ["project-path-terminallinkprovider", "terminal-parity-complete"],
-        "4": ["project-path-terminallinkprovider", "terminal-parity-complete"],
-        "5": ["project-path-terminallinkprovider", "terminal-parity-complete"],
-        "6": ["project-path-terminallinkprovider", "terminal-parity-complete"],
-        "7": ["project-path-terminallinkprovider", "terminal-parity-complete"],
-        "8": ["project-path-terminallinkprovider", "terminal-parity-complete"],
-        "10": ["project-path-terminallinkprovider", "terminal-parity-complete"],
-        "11": ["project-path-terminallinkprovider", "terminal-parity-complete"],
-        "12": ["project-path-terminallinkprovider", "terminal-parity-complete"],
-        "9": ["project-path-terminallinkprovider-partial", "terminal-parity-complete"]
+        "1": ["project-path-terminallinkprovider"],
+        "2": ["project-path-terminallinkprovider"],
+        "3": ["project-path-terminallinkprovider"],
+        "4": ["project-path-terminallinkprovider"],
+        "5": ["project-path-terminallinkprovider"],
+        "6": ["project-path-terminallinkprovider"],
+        "7": ["project-path-terminallinkprovider"],
+        "8": ["project-path-terminallinkprovider"],
+        "10": ["project-path-terminallinkprovider"],
+        "11": ["project-path-terminallinkprovider"],
+        "12": ["project-path-terminallinkprovider"],
+        "9": ["project-path-terminallinkprovider-partial"]
       },
-      "verifiedCases": 12,
-      "status": "verified"
+      "verifiedCases": 11,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/terminal/XTermSurface.test.tsx",
@@ -13524,92 +12812,10 @@
         "does not focus terminal after a slow multi-event vertical touch scroll"
       ],
       "mapped": {
-        "71": ["reviewed-terminal-hub", "terminal-parity-complete"],
-        "1": ["terminal-parity-complete"],
-        "2": ["terminal-parity-complete"],
-        "3": ["terminal-parity-complete"],
-        "4": ["terminal-parity-complete"],
-        "5": ["terminal-parity-complete"],
-        "6": ["terminal-parity-complete"],
-        "7": ["terminal-parity-complete"],
-        "8": ["terminal-parity-complete"],
-        "9": ["terminal-parity-complete"],
-        "10": ["terminal-parity-complete"],
-        "11": ["terminal-parity-complete"],
-        "12": ["terminal-parity-complete"],
-        "13": ["terminal-parity-complete"],
-        "14": ["terminal-parity-complete"],
-        "15": ["terminal-parity-complete"],
-        "16": ["terminal-parity-complete"],
-        "17": ["terminal-parity-complete"],
-        "18": ["terminal-parity-complete"],
-        "19": ["terminal-parity-complete"],
-        "20": ["terminal-parity-complete"],
-        "21": ["terminal-parity-complete"],
-        "22": ["terminal-parity-complete"],
-        "23": ["terminal-parity-complete"],
-        "24": ["terminal-parity-complete"],
-        "25": ["terminal-parity-complete"],
-        "26": ["terminal-parity-complete"],
-        "27": ["terminal-parity-complete"],
-        "28": ["terminal-parity-complete"],
-        "29": ["terminal-parity-complete"],
-        "30": ["terminal-parity-complete"],
-        "31": ["terminal-parity-complete"],
-        "32": ["terminal-parity-complete"],
-        "33": ["terminal-parity-complete"],
-        "34": ["terminal-parity-complete"],
-        "35": ["terminal-parity-complete"],
-        "36": ["terminal-parity-complete"],
-        "37": ["terminal-parity-complete"],
-        "38": ["terminal-parity-complete"],
-        "39": ["terminal-parity-complete"],
-        "40": ["terminal-parity-complete"],
-        "41": ["terminal-parity-complete"],
-        "42": ["terminal-parity-complete"],
-        "43": ["terminal-parity-complete"],
-        "44": ["terminal-parity-complete"],
-        "45": ["terminal-parity-complete"],
-        "46": ["terminal-parity-complete"],
-        "47": ["terminal-parity-complete"],
-        "48": ["terminal-parity-complete"],
-        "49": ["terminal-parity-complete"],
-        "50": ["terminal-parity-complete"],
-        "51": ["terminal-parity-complete"],
-        "52": ["terminal-parity-complete"],
-        "53": ["terminal-parity-complete"],
-        "54": ["terminal-parity-complete"],
-        "55": ["terminal-parity-complete"],
-        "56": ["terminal-parity-complete"],
-        "57": ["terminal-parity-complete"],
-        "58": ["terminal-parity-complete"],
-        "59": ["terminal-parity-complete"],
-        "60": ["terminal-parity-complete"],
-        "61": ["terminal-parity-complete"],
-        "62": ["terminal-parity-complete"],
-        "63": ["terminal-parity-complete"],
-        "64": ["terminal-parity-complete"],
-        "65": ["terminal-parity-complete"],
-        "66": ["terminal-parity-complete"],
-        "67": ["terminal-parity-complete"],
-        "68": ["terminal-parity-complete"],
-        "69": ["terminal-parity-complete"],
-        "70": ["terminal-parity-complete"],
-        "72": ["terminal-parity-complete"],
-        "73": ["terminal-parity-complete"],
-        "74": ["terminal-parity-complete"],
-        "75": ["terminal-parity-complete"],
-        "76": ["terminal-parity-complete"],
-        "77": ["terminal-parity-complete"],
-        "78": ["terminal-parity-complete"],
-        "79": ["terminal-parity-complete"],
-        "80": ["terminal-parity-complete"],
-        "81": ["terminal-parity-complete"],
-        "82": ["terminal-parity-complete"],
-        "83": ["terminal-parity-complete"]
+        "71": ["reviewed-terminal-hub"]
       },
-      "verifiedCases": 83,
-      "status": "verified"
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/terminal/hostedAgentTerminalIds.test.ts",
@@ -13621,9 +12827,9 @@
         "skips the visible pane, drafts, GUI, archived, and done threads"
       ],
       "mapped": {
-        "1": ["lane-b-terminal-hosting-and-cache", "terminal-parity-complete"],
-        "2": ["lane-b-terminal-hosting-and-cache", "terminal-parity-complete"],
-        "3": ["lane-b-terminal-hosting-and-cache", "terminal-parity-complete"]
+        "1": ["lane-b-terminal-hosting-and-cache"],
+        "2": ["lane-b-terminal-hosting-and-cache"],
+        "3": ["lane-b-terminal-hosting-and-cache"]
       },
       "verifiedCases": 3,
       "status": "verified"
@@ -13642,18 +12848,9 @@
         "returns null for unparseable values (e.g. an unsubstituted var())",
         "never returns a value containing modern color syntax"
       ],
-      "mapped": {
-        "1": ["terminal-parity-complete"],
-        "2": ["terminal-parity-complete"],
-        "3": ["terminal-parity-complete"],
-        "4": ["terminal-parity-complete"],
-        "5": ["terminal-parity-complete"],
-        "6": ["terminal-parity-complete"],
-        "7": ["terminal-parity-complete"],
-        "8": ["terminal-parity-complete"]
-      },
-      "verifiedCases": 8,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/components/terminal/terminalFonts.test.ts",
@@ -13669,13 +12866,13 @@
         "trims leading whitespace on canvas font setters when the runtime rejects it"
       ],
       "mapped": {
-        "1": ["terminal-font-lifecycle", "terminal-parity-complete"],
-        "2": ["terminal-font-lifecycle", "terminal-parity-complete"],
-        "3": ["terminal-font-lifecycle", "terminal-parity-complete"],
-        "4": ["terminal-font-lifecycle", "terminal-parity-complete"],
-        "5": ["terminal-font-lifecycle", "terminal-parity-complete"],
-        "6": ["terminal-font-lifecycle", "terminal-parity-complete"],
-        "7": ["terminal-font-lifecycle", "terminal-parity-complete"]
+        "1": ["terminal-font-lifecycle"],
+        "2": ["terminal-font-lifecycle"],
+        "3": ["terminal-font-lifecycle"],
+        "4": ["terminal-font-lifecycle"],
+        "5": ["terminal-font-lifecycle"],
+        "6": ["terminal-font-lifecycle"],
+        "7": ["terminal-font-lifecycle"]
       },
       "verifiedCases": 7,
       "status": "verified"
@@ -13700,19 +12897,19 @@
         "keeps terminals independent and accessory input ordered with xterm input"
       ],
       "mapped": {
-        "1": ["terminal-input", "terminal-parity-complete"],
-        "2": ["terminal-input", "terminal-parity-complete"],
-        "3": ["terminal-input", "terminal-parity-complete"],
-        "4": ["terminal-input", "terminal-parity-complete"],
-        "5": ["terminal-input", "terminal-parity-complete"],
-        "6": ["terminal-input", "terminal-parity-complete"],
-        "7": ["terminal-input", "terminal-parity-complete"],
-        "8": ["terminal-input", "terminal-parity-complete"],
-        "9": ["terminal-input", "terminal-parity-complete"],
-        "10": ["terminal-input", "terminal-parity-complete"],
-        "11": ["terminal-input", "terminal-parity-complete"],
-        "12": ["terminal-input", "terminal-parity-complete"],
-        "13": ["terminal-input", "terminal-parity-complete"]
+        "1": ["terminal-input"],
+        "2": ["terminal-input"],
+        "3": ["terminal-input"],
+        "4": ["terminal-input"],
+        "5": ["terminal-input"],
+        "6": ["terminal-input"],
+        "7": ["terminal-input"],
+        "8": ["terminal-input"],
+        "9": ["terminal-input"],
+        "10": ["terminal-input"],
+        "11": ["terminal-input"],
+        "12": ["terminal-input"],
+        "13": ["terminal-input"]
       },
       "verifiedCases": 13,
       "status": "verified"
@@ -13729,11 +12926,11 @@
         "loads the bundled terminal font before opening the warm-up surface"
       ],
       "mapped": {
-        "1": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "2": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "3": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "4": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "5": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"]
+        "1": ["terminal-feed-replay-queue-prewarm"],
+        "2": ["terminal-feed-replay-queue-prewarm"],
+        "3": ["terminal-feed-replay-queue-prewarm"],
+        "4": ["terminal-feed-replay-queue-prewarm"],
+        "5": ["terminal-feed-replay-queue-prewarm"]
       },
       "verifiedCases": 5,
       "status": "verified"
@@ -13765,26 +12962,26 @@
         "keeps plain/global and login shells URL-only (no explicit scope, no thread)"
       ],
       "mapped": {
-        "1": ["project-path-terminalprojectfilelinks", "terminal-parity-complete"],
-        "2": ["project-path-terminalprojectfilelinks", "terminal-parity-complete"],
-        "3": ["project-path-terminalprojectfilelinks", "terminal-parity-complete"],
-        "4": ["project-path-terminalprojectfilelinks", "terminal-parity-complete"],
-        "5": ["project-path-terminalprojectfilelinks", "terminal-parity-complete"],
-        "6": ["project-path-terminalprojectfilelinks", "terminal-parity-complete"],
-        "7": ["project-path-terminalprojectfilelinks", "terminal-parity-complete"],
-        "8": ["project-path-terminalprojectfilelinks", "terminal-parity-complete"],
-        "9": ["project-path-terminalprojectfilelinks", "terminal-parity-complete"],
-        "10": ["project-path-terminalprojectfilelinks", "terminal-parity-complete"],
-        "11": ["project-path-terminalprojectfilelinks", "terminal-parity-complete"],
-        "12": ["project-path-terminalprojectfilelinks", "terminal-parity-complete"],
-        "13": ["project-path-terminalprojectfilelinks", "terminal-parity-complete"],
-        "14": ["project-path-terminalprojectfilelinks", "terminal-parity-complete"],
-        "15": ["project-path-terminalprojectfilelinks", "terminal-parity-complete"],
-        "16": ["project-path-terminalprojectfilelinks", "terminal-parity-complete"],
-        "17": ["project-path-terminalprojectfilelinks", "terminal-parity-complete"],
-        "18": ["project-path-terminalprojectfilelinks", "terminal-parity-complete"],
-        "19": ["project-path-terminalprojectfilelinks", "terminal-parity-complete"],
-        "20": ["project-path-terminalprojectfilelinks", "terminal-parity-complete"]
+        "1": ["project-path-terminalprojectfilelinks"],
+        "2": ["project-path-terminalprojectfilelinks"],
+        "3": ["project-path-terminalprojectfilelinks"],
+        "4": ["project-path-terminalprojectfilelinks"],
+        "5": ["project-path-terminalprojectfilelinks"],
+        "6": ["project-path-terminalprojectfilelinks"],
+        "7": ["project-path-terminalprojectfilelinks"],
+        "8": ["project-path-terminalprojectfilelinks"],
+        "9": ["project-path-terminalprojectfilelinks"],
+        "10": ["project-path-terminalprojectfilelinks"],
+        "11": ["project-path-terminalprojectfilelinks"],
+        "12": ["project-path-terminalprojectfilelinks"],
+        "13": ["project-path-terminalprojectfilelinks"],
+        "14": ["project-path-terminalprojectfilelinks"],
+        "15": ["project-path-terminalprojectfilelinks"],
+        "16": ["project-path-terminalprojectfilelinks"],
+        "17": ["project-path-terminalprojectfilelinks"],
+        "18": ["project-path-terminalprojectfilelinks"],
+        "19": ["project-path-terminalprojectfilelinks"],
+        "20": ["project-path-terminalprojectfilelinks"]
       },
       "verifiedCases": 20,
       "status": "verified"
@@ -13801,11 +12998,11 @@
         "swallows OSC 52 clipboard reads and writes entirely during replay"
       ],
       "mapped": {
-        "1": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "2": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "3": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "4": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "5": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"]
+        "1": ["terminal-feed-replay-queue-prewarm"],
+        "2": ["terminal-feed-replay-queue-prewarm"],
+        "3": ["terminal-feed-replay-queue-prewarm"],
+        "4": ["terminal-feed-replay-queue-prewarm"],
+        "5": ["terminal-feed-replay-queue-prewarm"]
       },
       "verifiedCases": 5,
       "status": "verified"
@@ -13844,33 +13041,33 @@
         "never answers a live suffix cancelled after the historical prefix released suppression"
       ],
       "mapped": {
-        "1": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "2": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "3": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "4": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "5": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "6": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "7": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "8": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "9": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "10": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "11": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "12": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "13": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "14": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "15": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "16": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "17": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "18": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "19": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "20": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "21": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "22": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "23": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "24": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "25": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "26": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "27": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"]
+        "1": ["terminal-feed-replay-queue-prewarm"],
+        "2": ["terminal-feed-replay-queue-prewarm"],
+        "3": ["terminal-feed-replay-queue-prewarm"],
+        "4": ["terminal-feed-replay-queue-prewarm"],
+        "5": ["terminal-feed-replay-queue-prewarm"],
+        "6": ["terminal-feed-replay-queue-prewarm"],
+        "7": ["terminal-feed-replay-queue-prewarm"],
+        "8": ["terminal-feed-replay-queue-prewarm"],
+        "9": ["terminal-feed-replay-queue-prewarm"],
+        "10": ["terminal-feed-replay-queue-prewarm"],
+        "11": ["terminal-feed-replay-queue-prewarm"],
+        "12": ["terminal-feed-replay-queue-prewarm"],
+        "13": ["terminal-feed-replay-queue-prewarm"],
+        "14": ["terminal-feed-replay-queue-prewarm"],
+        "15": ["terminal-feed-replay-queue-prewarm"],
+        "16": ["terminal-feed-replay-queue-prewarm"],
+        "17": ["terminal-feed-replay-queue-prewarm"],
+        "18": ["terminal-feed-replay-queue-prewarm"],
+        "19": ["terminal-feed-replay-queue-prewarm"],
+        "20": ["terminal-feed-replay-queue-prewarm"],
+        "21": ["terminal-feed-replay-queue-prewarm"],
+        "22": ["terminal-feed-replay-queue-prewarm"],
+        "23": ["terminal-feed-replay-queue-prewarm"],
+        "24": ["terminal-feed-replay-queue-prewarm"],
+        "25": ["terminal-feed-replay-queue-prewarm"],
+        "26": ["terminal-feed-replay-queue-prewarm"],
+        "27": ["terminal-feed-replay-queue-prewarm"]
       },
       "verifiedCases": 27,
       "status": "verified"
@@ -13889,13 +13086,13 @@
         "preserves split Unicode and escape sequences with the installed parser"
       ],
       "mapped": {
-        "1": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "2": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "3": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "4": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "5": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "6": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"],
-        "7": ["terminal-feed-replay-queue-prewarm", "terminal-parity-complete"]
+        "1": ["terminal-feed-replay-queue-prewarm"],
+        "2": ["terminal-feed-replay-queue-prewarm"],
+        "3": ["terminal-feed-replay-queue-prewarm"],
+        "4": ["terminal-feed-replay-queue-prewarm"],
+        "5": ["terminal-feed-replay-queue-prewarm"],
+        "6": ["terminal-feed-replay-queue-prewarm"],
+        "7": ["terminal-feed-replay-queue-prewarm"]
       },
       "verifiedCases": 7,
       "status": "verified"
@@ -13913,12 +13110,12 @@
         "disposes archived, done, and GUI threads"
       ],
       "mapped": {
-        "1": ["lane-b-terminal-hosting-and-cache", "terminal-parity-complete"],
-        "2": ["lane-b-terminal-hosting-and-cache", "terminal-parity-complete"],
-        "3": ["lane-b-terminal-hosting-and-cache", "terminal-parity-complete"],
-        "4": ["lane-b-terminal-hosting-and-cache", "terminal-parity-complete"],
-        "5": ["lane-b-terminal-hosting-and-cache", "terminal-parity-complete"],
-        "6": ["lane-b-terminal-hosting-and-cache", "terminal-parity-complete"]
+        "1": ["lane-b-terminal-hosting-and-cache"],
+        "2": ["lane-b-terminal-hosting-and-cache"],
+        "3": ["lane-b-terminal-hosting-and-cache"],
+        "4": ["lane-b-terminal-hosting-and-cache"],
+        "5": ["lane-b-terminal-hosting-and-cache"],
+        "6": ["lane-b-terminal-hosting-and-cache"]
       },
       "verifiedCases": 6,
       "status": "verified"
@@ -25566,21 +24763,21 @@
         "removes just the surviving split when its main shell has already exited"
       ],
       "mapped": {
-        "2": ["reviewed-pty-tabs", "terminal-parity-complete"],
-        "3": ["reviewed-pty-tabs", "terminal-parity-complete"],
-        "4": ["reviewed-pty-tabs", "terminal-parity-complete"],
-        "5": ["reviewed-pty-tabs", "terminal-parity-complete"],
-        "8": ["reviewed-pty-tabs", "terminal-parity-complete"],
-        "9": ["reviewed-pty-tabs", "terminal-parity-complete"],
-        "10": ["reviewed-pty-tabs", "terminal-parity-complete"],
-        "11": ["reviewed-pty-tabs", "terminal-parity-complete"],
-        "1": ["reviewed-terminal-tabs", "terminal-parity-complete"],
-        "6": ["reviewed-terminal-tabs", "terminal-parity-complete"],
-        "7": ["reviewed-terminal-tabs", "terminal-parity-complete"],
-        "12": ["terminal-parity-complete"],
-        "13": ["terminal-parity-complete"],
-        "14": ["terminal-parity-complete"],
-        "15": ["terminal-parity-complete"]
+        "2": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "3": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "4": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "5": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "8": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "9": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "10": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "11": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "1": ["reviewed-terminal-tabs", "reviewed-b-terminal_tabs"],
+        "6": ["reviewed-terminal-tabs", "reviewed-b-terminal_tabs"],
+        "7": ["reviewed-terminal-tabs", "reviewed-b-terminal_tabs"],
+        "12": ["reviewed-b-terminal_tabs"],
+        "13": ["reviewed-b-terminal_tabs"],
+        "14": ["reviewed-b-terminal_tabs"],
+        "15": ["reviewed-b-terminal_tabs"]
       },
       "verifiedCases": 15,
       "status": "verified"
@@ -31794,15 +30991,14 @@
         "drives the markdown preview toggle through the store shared with the keybinding"
       ],
       "mapped": {
-        "1": ["editor-navigation", "file-editor-overlay-parity-complete"],
-        "4": ["editor-owner-reads", "file-editor-overlay-parity-complete"],
-        "5": ["editor-owner-reads", "file-editor-overlay-parity-complete"],
-        "6": ["editor-preview", "file-editor-overlay-parity-complete"],
-        "3": ["editor-unsaved", "file-editor-overlay-parity-complete"],
-        "2": ["file-editor-overlay-parity-complete"]
+        "1": ["editor-navigation"],
+        "4": ["editor-owner-reads"],
+        "5": ["editor-owner-reads"],
+        "6": ["editor-preview"],
+        "3": ["editor-unsaved"]
       },
-      "verifiedCases": 6,
-      "status": "verified"
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/FileEditorScope.test.tsx",
@@ -31815,10 +31011,10 @@
         "opens remote Home files without mounting the project tree"
       ],
       "mapped": {
-        "1": ["file-tabs-fileeditorscope-partial", "file-editor-overlay-parity-complete"],
-        "2": ["file-tabs-fileeditorscope-partial", "file-editor-overlay-parity-complete"],
-        "3": ["file-tabs-fileeditorscope-partial", "file-editor-overlay-parity-complete"],
-        "4": ["file-tabs-fileeditorscope-partial", "file-editor-overlay-parity-complete"]
+        "1": ["file-tabs-fileeditorscope-partial"],
+        "2": ["file-tabs-fileeditorscope-partial"],
+        "3": ["file-tabs-fileeditorscope-partial"],
+        "4": ["file-tabs-fileeditorscope-partial"]
       },
       "verifiedCases": 4,
       "status": "verified"
@@ -31837,16 +31033,15 @@
         "keeps dirty dot visible when tab is focused and truncates deeply nested duplicate parent labels"
       ],
       "mapped": {
-        "1": ["file-tabs-fileeditorpane-partial", "file-editor-overlay-parity-complete"],
-        "2": ["file-tabs-fileeditorpane-partial", "file-editor-overlay-parity-complete"],
-        "3": ["file-tabs-fileeditorpane-partial", "file-editor-overlay-parity-complete"],
-        "4": ["file-tabs-fileeditorpane-partial", "file-editor-overlay-parity-complete"],
-        "6": ["file-tabs-fileeditorpane-partial", "file-editor-overlay-parity-complete"],
-        "7": ["file-tabs-fileeditorpane-partial", "file-editor-overlay-parity-complete"],
-        "5": ["file-editor-overlay-parity-complete"]
+        "1": ["file-tabs-fileeditorpane-partial"],
+        "2": ["file-tabs-fileeditorpane-partial"],
+        "3": ["file-tabs-fileeditorpane-partial"],
+        "4": ["file-tabs-fileeditorpane-partial"],
+        "6": ["file-tabs-fileeditorpane-partial"],
+        "7": ["file-tabs-fileeditorpane-partial"]
       },
-      "verifiedCases": 7,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorTabs.chromium.test.tsx",
@@ -31856,12 +31051,9 @@
         "keeps tab positions and sizes identical across active switch and dirty toggle",
         "keeps indicator aligned after preview pin width change and container resize without animating"
       ],
-      "mapped": {
-        "1": ["file-editor-overlay-parity-complete"],
-        "2": ["file-editor-overlay-parity-complete"]
-      },
-      "verifiedCases": 2,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/EditorBody.test.tsx",
@@ -31871,12 +31063,9 @@
         "fresh B then cached A retargets Find, reveal and model contributions without remounting",
         "passes same-URI replacement models to LSP without remounting the editor"
       ],
-      "mapped": {
-        "1": ["file-editor-overlay-parity-complete"],
-        "2": ["file-editor-overlay-parity-complete"]
-      },
-      "verifiedCases": 2,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/EditorMediaViews.test.tsx",
@@ -31889,26 +31078,18 @@
         "releases a late reload grant after the document closes without reviving playback",
         "does not transfer playback intent into a different file or remote owner"
       ],
-      "mapped": {
-        "1": ["file-editor-overlay-parity-complete"],
-        "2": ["file-editor-overlay-parity-complete"],
-        "3": ["file-editor-overlay-parity-complete"],
-        "4": ["file-editor-overlay-parity-complete"],
-        "5": ["file-editor-overlay-parity-complete"]
-      },
-      "verifiedCases": 5,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/gitDiff/useGitDiffContribution.test.tsx",
       "domain": "src/renderer/views/FileEditorOverlay",
       "digest": "7289244f6455fe94014475832a21054e019558f6f328a7156f7604a779d687b6",
       "cases": ["rebuilds unchanged git diff context when the live model identity changes"],
-      "mapped": {
-        "1": ["file-editor-overlay-parity-complete"]
-      },
-      "verifiedCases": 1,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/localMonacoEditor.test.ts",
@@ -31919,13 +31100,9 @@
         "configures the installed runtime before exposing the source editor",
         "preserves the editor and language worker service labels"
       ],
-      "mapped": {
-        "1": ["file-editor-overlay-parity-complete"],
-        "2": ["file-editor-overlay-parity-complete"],
-        "3": ["file-editor-overlay-parity-complete"]
-      },
-      "verifiedCases": 3,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/mergeConflict/actions.test.ts",
@@ -31938,10 +31115,10 @@
         "handles empty current side"
       ],
       "mapped": {
-        "1": ["lane-b-editor-merge-conflict-actions", "file-editor-overlay-parity-complete"],
-        "2": ["lane-b-editor-merge-conflict-actions", "file-editor-overlay-parity-complete"],
-        "3": ["lane-b-editor-merge-conflict-actions", "file-editor-overlay-parity-complete"],
-        "4": ["lane-b-editor-merge-conflict-actions", "file-editor-overlay-parity-complete"]
+        "1": ["lane-b-editor-merge-conflict-actions"],
+        "2": ["lane-b-editor-merge-conflict-actions"],
+        "3": ["lane-b-editor-merge-conflict-actions"],
+        "4": ["lane-b-editor-merge-conflict-actions"]
       },
       "verifiedCases": 4,
       "status": "verified"
@@ -31951,22 +31128,18 @@
       "domain": "src/renderer/views/FileEditorOverlay",
       "digest": "f6fdfd0b93d535dbcaf53fbe8be2a20b1e0663a98fdb7f5bc57ee0d3e183d419",
       "cases": ["rebinds model-scoped conflicts on the same editor and rejects a retired frame"],
-      "mapped": {
-        "1": ["file-editor-overlay-parity-complete"]
-      },
-      "verifiedCases": 1,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/monacoClipboard.test.ts",
       "domain": "src/renderer/views/FileEditorOverlay",
       "digest": "8f51eb953fa8d98b57a963d857240d3ae24717f626c7433f57938c052abb09a8",
       "cases": ["cancels an unread clipboard payload and still completes the next copy"],
-      "mapped": {
-        "1": ["file-editor-overlay-parity-complete"]
-      },
-      "verifiedCases": 1,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/monacoCompletionLifecycle.test.ts",
@@ -31979,15 +31152,9 @@
         "discards a completion delivered after the request becomes %s",
         "keeps genuine live worker failures visible"
       ],
-      "mapped": {
-        "1": ["file-editor-overlay-parity-complete"],
-        "2": ["file-editor-overlay-parity-complete"],
-        "3": ["file-editor-overlay-parity-complete"],
-        "4": ["file-editor-overlay-parity-complete"],
-        "5": ["file-editor-overlay-parity-complete"]
-      },
-      "verifiedCases": 5,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/useEditorModelBinding.test.tsx",
@@ -32000,15 +31167,9 @@
         "withholds loading/preview, changed-root and disposed editors until an actual matching model mounts",
         "preserves a shared model until its last editor binding releases"
       ],
-      "mapped": {
-        "1": ["file-editor-overlay-parity-complete"],
-        "2": ["file-editor-overlay-parity-complete"],
-        "3": ["file-editor-overlay-parity-complete"],
-        "4": ["file-editor-overlay-parity-complete"],
-        "5": ["file-editor-overlay-parity-complete"]
-      },
-      "verifiedCases": 5,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/useLspSync.test.tsx",
@@ -32023,17 +31184,9 @@
         "rejects stale asynchronous startup after replacement, disposal or unmount",
         "uses the same Monaco-normalized URI for saves as for model binding"
       ],
-      "mapped": {
-        "1": ["file-editor-overlay-parity-complete"],
-        "2": ["file-editor-overlay-parity-complete"],
-        "3": ["file-editor-overlay-parity-complete"],
-        "4": ["file-editor-overlay-parity-complete"],
-        "5": ["file-editor-overlay-parity-complete"],
-        "6": ["file-editor-overlay-parity-complete"],
-        "7": ["file-editor-overlay-parity-complete"]
-      },
-      "verifiedCases": 7,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/ProjectFilesPanel.test.tsx",
@@ -32048,35 +31201,15 @@
         "suspends the covered tree until fullscreen closes (compact=%s)"
       ],
       "mapped": {
-        "1": [
-          "tree-ops-projectfilespanel-partial",
-          "editor-layout",
-          "file-editor-overlay-parity-complete"
-        ],
-        "2": [
-          "tree-ops-projectfilespanel-partial",
-          "editor-layout",
-          "file-editor-overlay-parity-complete"
-        ],
-        "3": [
-          "tree-ops-projectfilespanel-partial",
-          "editor-remaining",
-          "file-editor-overlay-parity-complete"
-        ],
-        "4": [
-          "tree-ops-projectfilespanel-partial",
-          "editor-layout",
-          "file-editor-overlay-parity-complete"
-        ],
-        "5": ["tree-ops-projectfilespanel-partial", "file-editor-overlay-parity-complete"],
-        "6": [
-          "tree-ops-projectfilespanel-partial",
-          "editor-remaining",
-          "file-editor-overlay-parity-complete"
-        ]
+        "1": ["tree-ops-projectfilespanel-partial", "editor-layout"],
+        "2": ["tree-ops-projectfilespanel-partial", "editor-layout"],
+        "3": ["tree-ops-projectfilespanel-partial", "editor-remaining"],
+        "4": ["tree-ops-projectfilespanel-partial", "editor-layout"],
+        "5": ["tree-ops-projectfilespanel-partial"],
+        "6": ["tree-ops-projectfilespanel-partial", "editor-remaining"]
       },
-      "verifiedCases": 6,
-      "status": "verified"
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.test.tsx",
@@ -32091,15 +31224,14 @@
         "omits folder chevrons on compact rows while preserving desktop chevrons"
       ],
       "mapped": {
-        "1": ["tree-ops-projecttreeview-partial", "file-editor-overlay-parity-complete"],
-        "2": ["tree-ops-projecttreeview-partial", "file-editor-overlay-parity-complete"],
-        "3": ["tree-ops-projecttreeview-partial", "file-editor-overlay-parity-complete"],
-        "4": ["tree-ops-projecttreeview-partial", "file-editor-overlay-parity-complete"],
-        "6": ["tree-ops-projecttreeview-partial", "file-editor-overlay-parity-complete"],
-        "5": ["file-editor-overlay-parity-complete"]
+        "1": ["tree-ops-projecttreeview-partial"],
+        "2": ["tree-ops-projecttreeview-partial"],
+        "3": ["tree-ops-projecttreeview-partial"],
+        "4": ["tree-ops-projecttreeview-partial"],
+        "6": ["tree-ops-projecttreeview-partial"]
       },
-      "verifiedCases": 6,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/useProjectTree.optimistic.test.tsx",
@@ -32116,14 +31248,14 @@
         "remaps a renamed folder's cached children and expansion"
       ],
       "mapped": {
-        "1": ["tree-ops-useprojecttree-optimistic", "file-editor-overlay-parity-complete"],
-        "2": ["tree-ops-useprojecttree-optimistic", "file-editor-overlay-parity-complete"],
-        "3": ["tree-ops-useprojecttree-optimistic", "file-editor-overlay-parity-complete"],
-        "4": ["tree-ops-useprojecttree-optimistic", "file-editor-overlay-parity-complete"],
-        "5": ["tree-ops-useprojecttree-optimistic", "file-editor-overlay-parity-complete"],
-        "6": ["tree-ops-useprojecttree-optimistic", "file-editor-overlay-parity-complete"],
-        "7": ["tree-ops-useprojecttree-optimistic", "file-editor-overlay-parity-complete"],
-        "8": ["tree-ops-useprojecttree-optimistic", "file-editor-overlay-parity-complete"]
+        "1": ["tree-ops-useprojecttree-optimistic"],
+        "2": ["tree-ops-useprojecttree-optimistic"],
+        "3": ["tree-ops-useprojecttree-optimistic"],
+        "4": ["tree-ops-useprojecttree-optimistic"],
+        "5": ["tree-ops-useprojecttree-optimistic"],
+        "6": ["tree-ops-useprojecttree-optimistic"],
+        "7": ["tree-ops-useprojecttree-optimistic"],
+        "8": ["tree-ops-useprojecttree-optimistic"]
       },
       "verifiedCases": 8,
       "status": "verified"
@@ -32166,40 +31298,40 @@
         "does not let a hidden different root replace the visible tree and loads it when shown"
       ],
       "mapped": {
-        "1": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "2": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "3": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "4": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "5": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "6": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "7": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "8": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "9": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "10": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "11": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "12": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "13": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "14": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "15": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "16": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "19": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "20": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "21": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "22": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "23": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "24": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "25": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "26": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "27": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "29": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "30": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "31": ["tree-ops-useprojecttree-ownership", "file-editor-overlay-parity-complete"],
-        "17": ["tree-ops-useprojecttree-ownership-partial", "file-editor-overlay-parity-complete"],
-        "18": ["tree-ops-useprojecttree-ownership-partial", "file-editor-overlay-parity-complete"],
-        "28": ["tree-ops-useprojecttree-ownership-partial", "file-editor-overlay-parity-complete"]
+        "1": ["tree-ops-useprojecttree-ownership"],
+        "2": ["tree-ops-useprojecttree-ownership"],
+        "3": ["tree-ops-useprojecttree-ownership"],
+        "4": ["tree-ops-useprojecttree-ownership"],
+        "5": ["tree-ops-useprojecttree-ownership"],
+        "6": ["tree-ops-useprojecttree-ownership"],
+        "7": ["tree-ops-useprojecttree-ownership"],
+        "8": ["tree-ops-useprojecttree-ownership"],
+        "9": ["tree-ops-useprojecttree-ownership"],
+        "10": ["tree-ops-useprojecttree-ownership"],
+        "11": ["tree-ops-useprojecttree-ownership"],
+        "12": ["tree-ops-useprojecttree-ownership"],
+        "13": ["tree-ops-useprojecttree-ownership"],
+        "14": ["tree-ops-useprojecttree-ownership"],
+        "15": ["tree-ops-useprojecttree-ownership"],
+        "16": ["tree-ops-useprojecttree-ownership"],
+        "19": ["tree-ops-useprojecttree-ownership"],
+        "20": ["tree-ops-useprojecttree-ownership"],
+        "21": ["tree-ops-useprojecttree-ownership"],
+        "22": ["tree-ops-useprojecttree-ownership"],
+        "23": ["tree-ops-useprojecttree-ownership"],
+        "24": ["tree-ops-useprojecttree-ownership"],
+        "25": ["tree-ops-useprojecttree-ownership"],
+        "26": ["tree-ops-useprojecttree-ownership"],
+        "27": ["tree-ops-useprojecttree-ownership"],
+        "29": ["tree-ops-useprojecttree-ownership"],
+        "30": ["tree-ops-useprojecttree-ownership"],
+        "31": ["tree-ops-useprojecttree-ownership"],
+        "17": ["tree-ops-useprojecttree-ownership-partial"],
+        "18": ["tree-ops-useprojecttree-ownership-partial"],
+        "28": ["tree-ops-useprojecttree-ownership-partial"]
       },
-      "verifiedCases": 31,
-      "status": "verified"
+      "verifiedCases": 28,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/GitHubActionsView/GitHubActionsView.test.tsx",
@@ -33032,13 +32164,13 @@
         "wires both split actions to the selected home tab"
       ],
       "mapped": {
-        "1": ["reviewed-pty-panel", "terminal-parity-complete"],
-        "2": ["reviewed-pty-panel", "terminal-parity-complete"],
-        "3": ["reviewed-pty-panel", "terminal-parity-complete"],
-        "4": ["reviewed-pty-panel", "terminal-parity-complete"],
-        "5": ["reviewed-b-terminal_tabs", "terminal-parity-complete"],
-        "6": ["terminal-parity-complete"],
-        "7": ["terminal-parity-complete"]
+        "1": ["reviewed-pty-panel", "reviewed-b-terminal_tabs"],
+        "2": ["reviewed-pty-panel", "reviewed-b-terminal_tabs"],
+        "3": ["reviewed-pty-panel", "reviewed-b-terminal_tabs"],
+        "4": ["reviewed-pty-panel", "reviewed-b-terminal_tabs"],
+        "5": ["reviewed-b-terminal_tabs"],
+        "6": ["reviewed-b-terminal_tabs"],
+        "7": ["reviewed-b-terminal_tabs"]
       },
       "verifiedCases": 7,
       "status": "verified"
@@ -35513,15 +34645,13 @@
         "shows no machine scope for a project on one machine"
       ],
       "mapped": {
-        "1": ["project-options-navigation", "project-settings-parity-complete"],
-        "2": ["project-options-navigation", "project-settings-parity-complete"],
-        "6": ["project-options-navigation", "project-settings-parity-complete"],
-        "5": ["project-options-parity", "project-settings-parity-complete"],
-        "3": ["project-settings-parity-complete"],
-        "4": ["project-settings-parity-complete"]
+        "1": ["project-options-navigation"],
+        "2": ["project-options-navigation"],
+        "6": ["project-options-navigation"],
+        "5": ["project-options-parity"]
       },
-      "verifiedCases": 6,
-      "status": "verified"
+      "verifiedCases": 4,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.test.tsx",
@@ -35533,12 +34663,10 @@
         "does not offer local plugin state for a paired host's project"
       ],
       "mapped": {
-        "2": ["project-options-parity", "project-settings-parity-complete"],
-        "1": ["project-settings-parity-complete"],
-        "3": ["project-settings-parity-complete"]
+        "2": ["project-options-parity"]
       },
-      "verifiedCases": 3,
-      "status": "verified"
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.test.tsx",
@@ -35555,17 +34683,13 @@
         "compares values structurally"
       ],
       "mapped": {
-        "1": ["project-options-parity", "project-settings-parity-complete"],
-        "2": ["project-options-parity", "project-settings-parity-complete"],
-        "3": ["project-options-parity", "project-settings-parity-complete"],
-        "5": ["project-options-parity", "project-settings-parity-complete"],
-        "4": ["project-settings-parity-complete"],
-        "6": ["project-settings-parity-complete"],
-        "7": ["project-settings-parity-complete"],
-        "8": ["project-settings-parity-complete"]
+        "1": ["project-options-parity"],
+        "2": ["project-options-parity"],
+        "3": ["project-options-parity"],
+        "5": ["project-options-parity"]
       },
-      "verifiedCases": 8,
-      "status": "verified"
+      "verifiedCases": 4,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.test.tsx",
@@ -35597,32 +34721,17 @@
         "keeps the colour when the glyph changes"
       ],
       "mapped": {
-        "2": ["project-glyph-query", "project-settings-parity-complete"],
-        "3": ["project-glyph-query", "project-settings-parity-complete"],
-        "4": ["project-glyph-query", "project-settings-parity-complete"],
-        "12": ["project-glyph-query", "project-settings-parity-complete"],
-        "23": ["project-glyph-query", "project-settings-parity-complete"],
-        "1": ["project-options-parity", "project-settings-parity-complete"],
-        "6": ["project-options-parity", "project-settings-parity-complete"],
-        "11": ["project-options-parity", "project-settings-parity-complete"],
-        "5": ["project-settings-parity-complete"],
-        "7": ["project-settings-parity-complete"],
-        "8": ["project-settings-parity-complete"],
-        "9": ["project-settings-parity-complete"],
-        "10": ["project-settings-parity-complete"],
-        "13": ["project-settings-parity-complete"],
-        "14": ["project-settings-parity-complete"],
-        "15": ["project-settings-parity-complete"],
-        "16": ["project-settings-parity-complete"],
-        "17": ["project-settings-parity-complete"],
-        "18": ["project-settings-parity-complete"],
-        "19": ["project-settings-parity-complete"],
-        "20": ["project-settings-parity-complete"],
-        "21": ["project-settings-parity-complete"],
-        "22": ["project-settings-parity-complete"]
+        "2": ["project-glyph-query"],
+        "3": ["project-glyph-query"],
+        "4": ["project-glyph-query"],
+        "12": ["project-glyph-query"],
+        "23": ["project-glyph-query"],
+        "1": ["project-options-parity"],
+        "6": ["project-options-parity"],
+        "11": ["project-options-parity"]
       },
-      "verifiedCases": 23,
-      "status": "verified"
+      "verifiedCases": 8,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.test.tsx",
@@ -35643,21 +34752,19 @@
         "is absent for one repository, which can still add another from General"
       ],
       "mapped": {
-        "3": ["project-options-navigation", "project-settings-parity-complete"],
-        "11": ["project-options-navigation", "project-settings-parity-complete"],
-        "12": ["project-options-navigation", "project-settings-parity-complete"],
-        "1": ["project-options-parity", "project-settings-parity-complete"],
-        "2": ["project-options-parity", "project-settings-parity-complete"],
-        "4": ["project-options-parity", "project-settings-parity-complete"],
-        "5": ["project-options-parity", "project-settings-parity-complete"],
-        "6": ["project-options-parity", "project-settings-parity-complete"],
-        "7": ["project-options-parity", "project-settings-parity-complete"],
-        "8": ["project-options-parity", "project-settings-parity-complete"],
-        "9": ["project-settings-parity-complete"],
-        "10": ["project-settings-parity-complete"]
+        "3": ["project-options-navigation"],
+        "11": ["project-options-navigation"],
+        "12": ["project-options-navigation"],
+        "1": ["project-options-parity"],
+        "2": ["project-options-parity"],
+        "4": ["project-options-parity"],
+        "5": ["project-options-parity"],
+        "6": ["project-options-parity"],
+        "7": ["project-options-parity"],
+        "8": ["project-options-parity"]
       },
-      "verifiedCases": 12,
-      "status": "verified"
+      "verifiedCases": 10,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.test.tsx",
@@ -35671,11 +34778,11 @@
         "picks the default worktree base from the project's branches"
       ],
       "mapped": {
-        "1": ["project-options-parity", "project-settings-parity-complete"],
-        "2": ["project-options-parity", "project-settings-parity-complete"],
-        "3": ["project-options-parity", "project-settings-parity-complete"],
-        "4": ["project-options-parity", "project-settings-parity-complete"],
-        "5": ["project-options-parity", "project-settings-parity-complete"]
+        "1": ["project-options-parity"],
+        "2": ["project-options-parity"],
+        "3": ["project-options-parity"],
+        "4": ["project-options-parity"],
+        "5": ["project-options-parity"]
       },
       "verifiedCases": 5,
       "status": "verified"
@@ -37789,20 +36896,9 @@
         "disables Blood Frontend and shows info alert when frontendEnvironmentOverride is set",
         "keeps Blood Frontend disabled on paired remote hosts and remote web sessions without mutating them"
       ],
-      "mapped": {
-        "1": ["experimental-runtime-controls"],
-        "2": ["experimental-runtime-controls"],
-        "3": ["experimental-runtime-controls"],
-        "4": ["experimental-runtime-controls"],
-        "5": ["experimental-runtime-controls"],
-        "6": ["experimental-runtime-controls"],
-        "7": ["experimental-runtime-controls"],
-        "8": ["experimental-runtime-controls"],
-        "9": ["experimental-runtime-controls"],
-        "10": ["experimental-runtime-controls"]
-      },
-      "verifiedCases": 10,
-      "status": "verified"
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/GeneralSettings.test.tsx",

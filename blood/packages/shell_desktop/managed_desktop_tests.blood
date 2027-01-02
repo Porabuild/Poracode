@@ -272,9 +272,47 @@ test "managed updates project v1 bootstrap and live status without leaking the p
         assert managed_action(action)=="{\"type\":\"updateAction\",\"action\":\"$action\"}\n"
     }
     assert managed_action("quit").is_empty()
-    let .Some(rt)=parse_managed_bootstrap_runtime(r#"{"type":"bootstrap","experimentalRuntime":{"frontendAvailable":true,"activeFrontend":"blood","requestedFrontend":"blood","frontendEnvironmentOverride":false,"frontendVersion":"0.9.10"}}"#) else {assert false;return}
-    assert rt.available && rt.active_blood && rt.requested_blood && !rt.forced && rt.version=="0.9.10"
-    assert parse_managed_bootstrap_runtime(r#"{"type":"bootstrap","experimentalRuntime":{"frontendAvailable":false,"activeFrontend":"electron"}}"#).is_none()
+    let u2 = state.UpdateState {}
+    let .Some(rt) = managed_bootstrap_metadata(mut u2, r#"{"type":"bootstrap","appVersion":"2.2.0","channel":"nightly","experimentalRuntime":{"frontendAvailable":true,"activeFrontend":"blood","requestedFrontend":"blood","frontendEnvironmentOverride":false,"frontendVersion":"0.9.10"}}"#, "stable")? else { assert false; return }
+    assert u2.app_version == "2.2.0" && u2.channel == "nightly"
+    assert rt.available && rt.active_blood && rt.requested_blood && !rt.forced && rt.version == "0.9.10"
+    assert managed_bootstrap_metadata(mut u2, r#"{"type":"bootstrap","experimentalRuntime":{"frontendAvailable":false,"activeFrontend":"electron"}}"#, "stable")?.is_none()
+}
+
+test "runtime relaunch separates standalone restart from armed updates and fails closed in delegated mode" {
+    provide { std.sys.Host, UpdateFiles } {
+        let m_standalone = ui_app.new(.Desktop, true)
+        m_standalone.form.runtime_restart_requested = true
+        assert plan_runtime_relaunch(mut m_standalone, false, false) == RUNTIME_RELAUNCH
+        assert !m_standalone.form.runtime_restart_failed
+
+        let m_delegated = ui_app.new(.Desktop, true)
+        m_delegated.form.runtime_restart_requested = true
+        m_delegated.form.runtime_restarting = true
+        assert plan_runtime_relaunch(mut m_delegated, true, false) == 1u8
+        assert !m_delegated.form.runtime_restarting && m_delegated.form.runtime_restart_failed
+
+        let m_dry = ui_app.new(.Desktop, true)
+        m_dry.form.runtime_restart_requested = true
+        assert plan_runtime_relaunch(mut m_dry, false, true) == 1u8
+        assert m_dry.form.runtime_restart_failed
+
+        assert update_finish_mode_for_exit(UPDATE_RESTART) == 1u32
+        assert update_finish_mode_for_exit(0u8) == 0u32
+        assert update_finish_mode_for_exit(RUNTIME_RELAUNCH) == 2u32
+        assert update_finish_mode_for_exit(1u8) == 2u32
+
+        // Standalone relaunch with NO armed update succeeds cleanly.
+        assert UpdateFiles.finish(update_finish_mode_for_exit(RUNTIME_RELAUNCH)) == 1u32
+
+        // Standalone relaunch WITH an armed update cleans up the stage without applying or failing.
+        let handle = UpdateFiles.open(1)
+        assert handle != 0
+        assert UpdateFiles.write(handle, "abc") == 1
+        assert UpdateFiles.prepare(handle) == 1
+        UpdateFiles.arm(handle)
+        assert UpdateFiles.finish(update_finish_mode_for_exit(RUNTIME_RELAUNCH)) == 1u32
+    }
 }
 
 test "managed settings stay queued until ready and dispatch once even with a full device queue" {

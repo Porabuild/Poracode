@@ -24,17 +24,41 @@ pub fn project_options_dialogs(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Th
             v.scroll("icons", ui.Box { max_h: 260.0, gap: 4.0 }) { mut v =>
                 po_icon_catalog(s,mut v,t)
             }
-            if p.data is .Some(data) && po_icon_tint_visible(data.icon) {
-                let swatches = po_icon_tint_swatches()
-                v.row("tints", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                    if po_apply_icon_tint(data.icon, .None) is .Some(cleared) {
-                        app_button(s, mut v, "clear-tint", s.catalog.text("Default"), t, poraui.Button { variant: .Ghost, size: .Sm }, .ProjectOptions(.PickIcon { value: move cleared, clear: false }))
-                    }
-                    for si in 0..swatches.len() {
-                        let hex = swatches[si]
-                        if po_apply_icon_tint(data.icon, .Some(hex.clone())) is .Some(tinted) {
-                            v.col_at("swatch", si, ui.Box {}) { mut v =>
-                                app_button(s, mut v, "pick", hex, t, poraui.Button { variant: .Ghost, size: .Sm }, .ProjectOptions(.PickIcon { value: move tinted, clear: false }))
+            if !p.icon_key.is_empty() {
+                let paint = s.appearance_ui.css.view().paint
+                let heading = s.catalog.text("Icon color")
+                let color_fmt = s.catalog.text("Icon color: {label}").to_owned()
+                v.col("tints", ui.Box { gap: 4.0 }) { mut v =>
+                    poraui.text(mut v, "heading", heading, t, poraui.Text { size: 11.0, face: ui.FACE_MEDIUM, muted: true })
+                    v.row("swatches", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                        let default_selected = p.icon_tint.is_empty()
+                        let default_border = if default_selected { t.foreground } else { t.border }
+                        let default_name = s.catalog.text("Default").to_owned()
+                        let default_label = color_fmt.replace("{label}", default_name)
+                        v.stack("clear-tint", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v =>
+                            v.button_box("action", default_label, .Fill, .Fill, v.style(ui.Style {
+                                bg: .Some(ui.Color.clear()), border: .Some(poraui.ink(default_border)), border_w: 1.0,
+                                color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 12.0
+                            }), .ProjectOptions(.PickIcon { value: p.icon_key.clone(), clear: false }))
+                            v.row("dot", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                v.decorative()
+                                v.row("inner", ui.Box { w: .Fixed(12.0), h: .Fixed(12.0), style: v.style(ui.Style {
+                                    bg: .Some(poraui.ink(t.muted)), radius: 6.0
+                                }) }) { _ => () }
+                            }
+                        }
+                        for si in 0..8 {
+                            let tint_id = PROJECT_ICON_TINT_IDS[si]
+                            let swatch_color = project_icon_color(paint, tint_id) ?? t.foreground
+                            let selected = p.icon_tint == tint_id
+                            let border = if selected { t.foreground } else { t.border }
+                            let tint_name = s.catalog.text(PROJECT_ICON_TINT_LABELS[si]).to_owned()
+                            let swatch_label = color_fmt.replace("{label}", tint_name)
+                            v.col_at("swatch", si, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v =>
+                                v.button_box("action", swatch_label, .Fill, .Fill, v.style(ui.Style {
+                                    bg: .Some(poraui.ink(swatch_color)), border: .Some(poraui.ink(border)), border_w: 1.0,
+                                    color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 12.0
+                                }), .ProjectOptions(.PickIcon { value: "${p.icon_key}:$tint_id", clear: false }))
                             }
                         }
                     }

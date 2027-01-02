@@ -69,7 +69,7 @@
     },
     {
       "id": "catalog:settings:experimental",
-      "status": "verified",
+      "status": "partial",
       "proofs": ["experimental-runtime-controls"]
     },
     {
@@ -214,7 +214,6 @@
         "dictation",
         "pending-quick-draft",
         "permission-picker",
-        "review-and-composer-incremental-parity",
         "shared-file-marks",
         "ui-chat"
       ]
@@ -222,8 +221,8 @@
     {
       "id": "component:crew",
       "source": "src/renderer/components/crew",
-      "status": "verified",
-      "proofs": ["crew-roster-integration", "crew-roster-panel-parity"]
+      "status": "partial",
+      "proofs": ["crew-roster-integration"]
     },
     {
       "id": "component:devices",
@@ -269,13 +268,8 @@
     {
       "id": "component:mcp",
       "source": "src/renderer/components/mcp",
-      "status": "verified",
-      "proofs": [
-        "composer-server-scope",
-        "composer-tool-workflows",
-        "mcp-servers-parity-complete",
-        "server-page-manager"
-      ]
+      "status": "partial",
+      "proofs": ["composer-server-scope", "composer-tool-workflows", "server-page-manager"]
     },
     {
       "id": "component:media",
@@ -309,8 +303,8 @@
     {
       "id": "component:plugins",
       "source": "src/renderer/components/plugins",
-      "status": "verified",
-      "proofs": ["plugins-parity-complete", "settings-plugin-inventory"]
+      "status": "partial",
+      "proofs": ["settings-plugin-inventory"]
     },
     {
       "id": "component:privacy",
@@ -365,8 +359,8 @@
     {
       "id": "component:terminal",
       "source": "src/renderer/components/terminal",
-      "status": "verified",
-      "proofs": ["cross-surface-status-indicators", "terminal-parity-complete", "terminal-ui"]
+      "status": "partial",
+      "proofs": ["cross-surface-status-indicators", "terminal-ui"]
     },
     {
       "id": "component:thread",
@@ -3666,8 +3660,8 @@
         "BACKEND_HOST_MAX_PENDING_REQUESTS",
         "BackendHostClient"
       ],
-      "status": "verified",
-      "proofs": ["desktop-backend-host-and-helpers-shell", "managed"]
+      "status": "partial",
+      "proofs": ["managed"]
     },
     {
       "id": "shell:src/main/backend/BackendStateStore.ts",
@@ -3694,8 +3688,8 @@
       "source": "src/main/backend/bloodControl.ts",
       "digest": "cb76ba704d87cf954f2474e14dab08d98a8f8e2774efaeb8bf450324a37e994f",
       "exports": ["forwardBloodControl", "openBloodControl"],
-      "status": "verified",
-      "proofs": ["desktop-blood-frontend-supervision-shell"]
+      "status": "partial",
+      "proofs": ["desktop-delegated-managed-live-partial"]
     },
     {
       "id": "shell:src/main/backend/bloodFrontendVerification.ts",
@@ -3711,24 +3705,24 @@
         "verifyEnvOverrideBinary",
         "verifyStagedBinary"
       ],
-      "status": "verified",
-      "proofs": ["desktop-blood-frontend-supervision-shell"]
+      "status": "partial",
+      "proofs": ["desktop-delegated-managed-live-partial"]
     },
     {
       "id": "shell:src/main/backend/bloodPrivacy.ts",
       "source": "src/main/backend/bloodPrivacy.ts",
       "digest": "f04cb55e92f6742bdee78eebceb25220574050da68aeb9e4548ca17d13c890bb",
       "exports": ["desktopPickerReply", "desktopPrivacyReply", "desktopSettingsReceiver"],
-      "status": "verified",
-      "proofs": ["desktop-blood-frontend-supervision-shell"]
+      "status": "partial",
+      "proofs": ["desktop-delegated-managed-live-partial"]
     },
     {
       "id": "shell:src/main/backend/delegatedDesktopSettings.ts",
       "source": "src/main/backend/delegatedDesktopSettings.ts",
       "digest": "e8c8081b115cd92d9c69b09b3e682269d9c3ae33094018c29178a7129b8426af",
       "exports": ["delegatedDesktopSettings"],
-      "status": "verified",
-      "proofs": ["desktop-blood-frontend-supervision-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/backend/desktopActionBroker.ts",
@@ -3741,8 +3735,8 @@
         "requestDesktopMemorySync",
         "requestDesktopProviderLogin"
       ],
-      "status": "verified",
-      "proofs": ["desktop-remote-http-and-ipc-preload-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/backend/desktopBackendInitialize.ts",
@@ -3770,24 +3764,24 @@
         "frontendOverride",
         "resolveDesktopBloodFrontend"
       ],
-      "status": "verified",
-      "proofs": ["desktop-blood-frontend-supervision-shell"]
+      "status": "partial",
+      "proofs": ["desktop-delegated-managed-live-partial"]
     },
     {
       "id": "shell:src/main/backend/desktopFrontendPreference.ts",
       "source": "src/main/backend/desktopFrontendPreference.ts",
       "digest": "e199baca5cf9ce351a095397764c579c4721911e442cc5a4361045ce340b5b49",
       "exports": ["DesktopFrontendPreference", "FRONTEND_STATE_KEY"],
-      "status": "verified",
-      "proofs": ["desktop-blood-frontend-supervision-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/backend/desktopHelperBackend.ts",
       "source": "src/main/backend/desktopHelperBackend.ts",
       "digest": "61bc419e986430f67cb479e5ab167184b3c3f713e163099b0c79662a4c9429e8",
       "exports": ["DesktopHelperBackend", "completeSet", "resolveDesktopHelpers"],
-      "status": "verified",
-      "proofs": ["desktop-backend-host-and-helpers-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/backend/desktopOwnerAdmission.ts",
@@ -3802,16 +3796,16 @@
       "source": "src/main/backend/desktopThreadTransferBroker.ts",
       "digest": "5aed12f361f5aef8c5ce2aa94d3d53a6ba85a2aae86193cc3eef73a1b00b745e",
       "exports": ["requestDesktopThreadTransfer"],
-      "status": "verified",
-      "proofs": ["desktop-remote-http-and-ipc-preload-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/backend/managedLoopbackBootstrapPrewarm.ts",
       "source": "src/main/backend/managedLoopbackBootstrapPrewarm.ts",
       "digest": "ceeea9198b5ea0596d20e5078c60b6a7f8a34d0547afd02157d77e762be79ab2",
       "exports": ["consumeManagedLoopbackBootstrap", "prewarmManagedLoopbackBootstrap"],
-      "status": "verified",
-      "proofs": ["desktop-backend-host-and-helpers-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/backend/nativeCredentialCodec.ts",
@@ -3834,8 +3828,8 @@
         "peekStandaloneOwnerDiscovery",
         "requestStandalonePairing"
       ],
-      "status": "verified",
-      "proofs": ["desktop-standalone-attach-shell"]
+      "status": "partial",
+      "proofs": ["desktop-standalone-attach-live-partial"]
     },
     {
       "id": "shell:src/main/backend/standaloneAttachBootstrap.ts",
@@ -3850,16 +3844,16 @@
         "resolveDesktopBaseDir",
         "shouldDeferLeaseForAttachProbe"
       ],
-      "status": "verified",
-      "proofs": ["desktop-standalone-attach-shell"]
+      "status": "partial",
+      "proofs": ["desktop-standalone-attach-live-partial"]
     },
     {
       "id": "shell:src/main/backend/standaloneAttachIpc.ts",
       "source": "src/main/backend/standaloneAttachIpc.ts",
       "digest": "9dd61b8d910dd1660732f8f3d2b8ed312cd33863840198a04a91d935d6783c06",
       "exports": ["registerStandaloneAttachIpc"],
-      "status": "verified",
-      "proofs": ["desktop-standalone-attach-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/browser-host/cdp/dialogController.ts",
@@ -4337,16 +4331,16 @@
       "source": "src/main/computer-use/ComputerUseActivityTracker.ts",
       "digest": "224997aea1d7a0242d6d3fb9ff2060a4abc256cbb0d09a37fef2d8c7aa65eced",
       "exports": ["ComputerUseActivityTracker"],
-      "status": "verified",
-      "proofs": ["desktop-computer-use-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/computer-use/ComputerUseDesktopOverlay.ts",
       "source": "src/main/computer-use/ComputerUseDesktopOverlay.ts",
       "digest": "36ff80aa652dd28b4afd51942790d0974ddea50737f02fcd442a9601c669c9f7",
       "exports": ["COMPUTER_USE_OVERLAY_RELEASE_DELAY_MS", "ComputerUseDesktopOverlay"],
-      "status": "verified",
-      "proofs": ["desktop-computer-use-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/computer-use/ComputerUseOverlayHtml.ts",
@@ -4359,8 +4353,8 @@
         "TAKEOVER_OVERLAY_URL",
         "createBadgeOverlayUrl"
       ],
-      "status": "verified",
-      "proofs": ["desktop-computer-use-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/computer-use/adminCommand.ts",
@@ -4374,8 +4368,8 @@
         "quoteShellArgument",
         "readAdminPromptExitCode"
       ],
-      "status": "verified",
-      "proofs": ["desktop-computer-use-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/computer-use/index.ts",
@@ -4386,8 +4380,8 @@
         "LockedComputerUseAdmin",
         "resolveLockedComputerUseResourcesDir"
       ],
-      "status": "verified",
-      "proofs": ["desktop-computer-use-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/computer-use/lockedUseAdmin.ts",
@@ -4400,8 +4394,8 @@
         "defaultAdminPromptRunner",
         "resolveLockedComputerUseResourcesDir"
       ],
-      "status": "verified",
-      "proofs": ["desktop-computer-use-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/desktopAppAdmission.ts",
@@ -4416,24 +4410,24 @@
       "source": "src/main/desktopAppBackendHost.ts",
       "digest": "a7af618ead663c27e1b106befaf7547dedcc352fff46fb0d2e825eb720601226",
       "exports": ["createDesktopBackendHost"],
-      "status": "verified",
-      "proofs": ["desktop-tray-and-main-window-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/desktopAppHostServices.ts",
       "source": "src/main/desktopAppHostServices.ts",
       "digest": "251311aa1a2eaef21158d12bf5844807dfcb48c9fd5de8a5e356f544f8ea0cda",
       "exports": ["createDesktopHostServices"],
-      "status": "verified",
-      "proofs": ["desktop-host-services-and-icon-detect-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/desktopAppIpc.ts",
       "source": "src/main/desktopAppIpc.ts",
       "digest": "c1936c26178660a734ab570d0670e0cf0c879e0919d051f39dc96af059f951e9",
       "exports": ["registerDesktopIpc"],
-      "status": "verified",
-      "proofs": ["desktop-remote-http-and-ipc-preload-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/desktopAppLifecycle.ts",
@@ -4445,8 +4439,8 @@
         "registerDesktopAppLifecycle",
         "trayUpdateLabels"
       ],
-      "status": "verified",
-      "proofs": ["desktop-tray-and-main-window-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/desktopAppReady.ts",
@@ -4459,8 +4453,8 @@
         "restoreDesktopAfterFailedInstall",
         "startDesktopApp"
       ],
-      "status": "verified",
-      "proofs": ["desktop-tray-and-main-window-shell", "managed"]
+      "status": "partial",
+      "proofs": ["managed"]
     },
     {
       "id": "shell:src/main/desktopAppShell.ts",
@@ -4476,8 +4470,8 @@
         "setComputerUseThreads",
         "updatePowerSaveBlocker"
       ],
-      "status": "verified",
-      "proofs": ["desktop-tray-and-main-window-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/desktopAppState.ts",
@@ -4500,8 +4494,8 @@
         "requirePoracodePaths",
         "telemetryHardDisabled"
       ],
-      "status": "verified",
-      "proofs": ["desktop-tray-and-main-window-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/desktopAppWindows.ts",
@@ -4525,16 +4519,16 @@
         "syncRendererWindowPresence",
         "toggleQuickComposerWindow"
       ],
-      "status": "verified",
-      "proofs": ["desktop-quick-composer", "desktop-tray-and-main-window-shell"]
+      "status": "partial",
+      "proofs": ["desktop-quick-composer"]
     },
     {
       "id": "shell:src/main/desktopCliAppImage.ts",
       "source": "src/main/desktopCliAppImage.ts",
       "digest": "d09afe13baff4a9705885dbea3a99e2ef86879aad154121c311723c3677f4ecd",
       "exports": ["appImageCliLauncher"],
-      "status": "verified",
-      "proofs": ["desktop-posix-cli-and-windows-job-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/desktopCliRegistration.ts",
@@ -4545,32 +4539,32 @@
         "registerPosixDesktopCli",
         "shouldRegisterPosixDesktopCli"
       ],
-      "status": "verified",
-      "proofs": ["desktop-posix-cli-and-windows-job-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/desktopCliShell.ts",
       "source": "src/main/desktopCliShell.ts",
       "digest": "0cfe8d83279039d01618fb529cb0192aab32446a99081a2fdc8f5f9fa90e3af0",
       "exports": ["registerPosixDesktopCliForShell"],
-      "status": "verified",
-      "proofs": ["desktop-posix-cli-and-windows-job-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/desktopPromotionProgress.ts",
       "source": "src/main/desktopPromotionProgress.ts",
       "digest": "a1797cca3dd23827a53ac0f140491b18da7299a81b03cef0b5e2fb1aabbcc371",
       "exports": ["PROMOTION_PROGRESS_THRESHOLD_BYTES", "openDesktopPromotionProgress"],
-      "status": "verified",
-      "proofs": ["desktop-platform-promotion-diagnostics-smoke-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/diagnostics/appMetricsSample.ts",
       "source": "src/main/diagnostics/appMetricsSample.ts",
       "digest": "62b15c55cfed23c803224a840961a50a789f9fc3ccc2b401ba7e8c5993dc25ab",
       "exports": ["sampleElectronAppMetrics"],
-      "status": "verified",
-      "proofs": ["desktop-platform-promotion-diagnostics-smoke-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/diagnostics/mainEvent.ts",
@@ -4601,48 +4595,48 @@
       "source": "src/main/diagnostics/sentry.ts",
       "digest": "1e1901cb5882280db1790a4d0ea4786105e8b95df239f33d6fd61739397e1e60",
       "exports": ["captureMainException", "initializeMainSentry", "isSentryConfigured"],
-      "status": "verified",
-      "proofs": ["desktop-platform-promotion-diagnostics-smoke-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/hostServices/AgentVisionService.ts",
       "source": "src/main/hostServices/AgentVisionService.ts",
       "digest": "553e9b873bfaed84001bc4a254bb0ed2debc809bf23b6dcb784def94d3cc3514",
       "exports": ["AgentVisionService"],
-      "status": "verified",
-      "proofs": ["desktop-host-services-and-icon-detect-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/hostServices/RemoteBrowserGateway.ts",
       "source": "src/main/hostServices/RemoteBrowserGateway.ts",
       "digest": "359e980a04858996f5d984abb8e0a456416cf6cc29ef3e0e73bdb141d38da313",
       "exports": ["RemoteBrowserGateway"],
-      "status": "verified",
-      "proofs": ["desktop-host-services-and-icon-detect-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/hostServices/StreamableHttpMcpIngress.ts",
       "source": "src/main/hostServices/StreamableHttpMcpIngress.ts",
       "digest": "07908d43e9c871bec34b4627ced0506ca949181f57d876eb384bda4283aa1b0f",
       "exports": ["StreamableHttpMcpIngress"],
-      "status": "verified",
-      "proofs": ["desktop-host-services-and-icon-detect-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/hostServices/chromeNativeHostRegistration.ts",
       "source": "src/main/hostServices/chromeNativeHostRegistration.ts",
       "digest": "290da9442ff941bd205a758be929501f0795c92298057a0f884c8d0263881731",
       "exports": ["registerSelectedChromeNativeHost"],
-      "status": "verified",
-      "proofs": ["desktop-host-services-and-icon-detect-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/hostServices/composeHostServices.ts",
       "source": "src/main/hostServices/composeHostServices.ts",
       "digest": "31e26e3b3dc70370022a66468a87ad7cb0a4259e7fe476553f56d375c3fa0787",
       "exports": ["composeHostServices"],
-      "status": "verified",
-      "proofs": ["desktop-host-services-and-icon-detect-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/hostServices/discoverProjectIcon.ts",
@@ -4656,24 +4650,24 @@
         "resolveContainedFile",
         "scanProjectIconCandidates"
       ],
-      "status": "verified",
-      "proofs": ["desktop-host-services-and-icon-detect-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/hostServices/publishToolInputSchema.ts",
       "source": "src/main/hostServices/publishToolInputSchema.ts",
       "digest": "b128c4a6da8de36b4242c2769885070f458ff6e889fe7bdaa430a8036c48704e",
       "exports": ["isJsonRecord", "publishToolInputSchema"],
-      "status": "verified",
-      "proofs": ["desktop-host-services-and-icon-detect-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/i18n/promotionMessages.generated.ts",
       "source": "src/main/i18n/promotionMessages.generated.ts",
       "digest": "eaa58e492dda4ceca18f14f25806435b03a8f0f7bd64e2d8066d45b97cb4b953",
       "exports": ["PROMOTION_PROGRESS_MESSAGES"],
-      "status": "verified",
-      "proofs": ["desktop-platform-promotion-diagnostics-smoke-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/i18n/promotionProgressLocale.ts",
@@ -4693,24 +4687,24 @@
       "source": "src/main/i18n/trayUpdateMessages.ts",
       "digest": "499a5bd9625b484664dbc677589b860201ecff6b35f3f08a2da278aa6f9f142a",
       "exports": ["trayUpdateMessages"],
-      "status": "verified",
-      "proofs": ["desktop-tray-and-main-window-shell"]
+      "status": "partial",
+      "proofs": ["desktop-tray-live-partial"]
     },
     {
       "id": "shell:src/main/ipc/localHandlers.ts",
       "source": "src/main/ipc/localHandlers.ts",
       "digest": "c1cc8779a160689921ace5ddc782894a1586f8d6dde4bc3578ab2a58ac0949e1",
       "exports": ["createLocalIpcHandlers", "showAddFilesDialog"],
-      "status": "verified",
-      "proofs": ["desktop-remote-http-and-ipc-preload-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/ipc/registerHandlers.ts",
       "source": "src/main/ipc/registerHandlers.ts",
       "digest": "506c16de2a49bae228a6d1445bcd57a9b2fa8cf461616b9217042a87951cdd67",
       "exports": ["registerIpcHandlers"],
-      "status": "verified",
-      "proofs": ["desktop-remote-http-and-ipc-preload-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/keybindingsApply.ts",
@@ -4741,24 +4735,24 @@
       "source": "src/main/macAppPathMigration.ts",
       "digest": "6a0fc70be7dd5786d87385df6884b8de5e52cf8ac9bf1c934d0d38fa762d1b6b",
       "exports": ["repairLegacyMacAppPath"],
-      "status": "verified",
-      "proofs": ["desktop-platform-promotion-diagnostics-smoke-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/macDockIcon.ts",
       "source": "src/main/macDockIcon.ts",
       "digest": "a517e735839158711b70b9b1d5431c32cbee8719faa039a55a94617e43c083e6",
       "exports": ["refreshMacDockIcon"],
-      "status": "verified",
-      "proofs": ["desktop-platform-promotion-diagnostics-smoke-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/main.ts",
       "source": "src/main/main.ts",
       "digest": "1224268671995147bea46df99dd8014f723aa071b571a50d2b4c15ca4afd7fb9",
       "exports": [],
-      "status": "verified",
-      "proofs": ["desktop-tray-and-main-window-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/mockKeychain.ts",
@@ -4781,8 +4775,8 @@
       "source": "src/main/preload.ts",
       "digest": "421aafc059a0d30e9c2e7c9e925a156cecb1f4f8c365fea58320fd294400ab18",
       "exports": [],
-      "status": "verified",
-      "proofs": ["desktop-remote-http-and-ipc-preload-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/processStdio.ts",
@@ -4805,8 +4799,8 @@
       "source": "src/main/projectIconDetect.ts",
       "digest": "0aa5b4c9d269242131bf8c55bddef0c335a55591072260b237fd2edc80c87ef3",
       "exports": ["detectProjectIconFile", "listProjectIconFiles"],
-      "status": "verified",
-      "proofs": ["desktop-host-services-and-icon-detect-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/quickComposerShortcut.ts",
@@ -4857,8 +4851,8 @@
       "source": "src/main/remoteHttp/RemoteHttpBridgeSupervisor.ts",
       "digest": "71135c23686ca6e451c829ba018335f66ffb19fa318e217fa43db4d487aa87aa",
       "exports": ["RemoteHttpBridgeSupervisor"],
-      "status": "verified",
-      "proofs": ["desktop-remote-http-and-ipc-preload-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/remoteHttp/RemoteHttpBridgeSupervisorSupport.ts",
@@ -4871,16 +4865,16 @@
         "clearTimer",
         "unrefTimer"
       ],
-      "status": "verified",
-      "proofs": ["desktop-remote-http-and-ipc-preload-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/remoteHttp/registerRemoteHttpBridgeIpc.ts",
       "source": "src/main/remoteHttp/registerRemoteHttpBridgeIpc.ts",
       "digest": "912c0b28191c38bf9f61190ae2d1a95a26e1e5f74dc2180cd737bb231d420e15",
       "exports": ["registerRemoteHttpBridgeIpc"],
-      "status": "verified",
-      "proofs": ["desktop-remote-http-and-ipc-preload-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/remoteHttp/remoteHttpBridgeTestHarness.ts",
@@ -4896,8 +4890,8 @@
         "toClientPort",
         "toWorkerPort"
       ],
-      "status": "verified",
-      "proofs": ["desktop-remote-http-and-ipc-preload-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/safeStorageHealth.ts",
@@ -4947,8 +4941,8 @@
       "source": "src/main/standaloneAttachMode.ts",
       "digest": "df6b6a21d65692fa44f13750ef460b88fec78a07d95d32246de4a108bc9cec4b",
       "exports": ["startStandaloneAttachMode"],
-      "status": "verified",
-      "proofs": ["desktop-standalone-attach-shell"]
+      "status": "partial",
+      "proofs": ["desktop-standalone-attach-live-partial"]
     },
     {
       "id": "shell:src/main/startupFailureDialog.ts",
@@ -4982,24 +4976,24 @@
       "source": "src/main/testing/smokeNativeControls.ts",
       "digest": "62a62b2929a37b36b77dc8f168eea0c75285c130e55d9b3e5eac7c04e3a68e25",
       "exports": ["installSmokeNativePreload", "registerSmokeNativeControls"],
-      "status": "verified",
-      "proofs": ["desktop-platform-promotion-diagnostics-smoke-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/tray.ts",
       "source": "src/main/tray.ts",
       "digest": "c4c9e422592940f2305ea4e6f4c3f5643edbc5f621db6727e43a3e91d7ac3436",
       "exports": ["createTray", "resolveTrayIconPath"],
-      "status": "verified",
-      "proofs": ["desktop-tray-and-main-window-shell"]
+      "status": "partial",
+      "proofs": ["desktop-tray-live-partial"]
     },
     {
       "id": "shell:src/main/updates/autoUpdater.ts",
       "source": "src/main/updates/autoUpdater.ts",
       "digest": "f8b4f9ff86b1f054e988958daf7441c93666164c9f91bda8a27b7aae71567ff7",
       "exports": ["createAutoUpdaterController"],
-      "status": "verified",
-      "proofs": ["desktop-auto-updates-shell"]
+      "status": "partial",
+      "proofs": ["desktop-updater-live-partial"]
     },
     {
       "id": "shell:src/main/updates/updateDownload.ts",
@@ -5013,8 +5007,8 @@
         "createUpdaterCancellationToken",
         "downloadUpdateWithStallFallback"
       ],
-      "status": "verified",
-      "proofs": ["desktop-auto-updates-shell"]
+      "status": "partial",
+      "proofs": ["desktop-updater-live-partial"]
     },
     {
       "id": "shell:src/main/updates/updateErrorPolicy.ts",
@@ -5119,8 +5113,8 @@
       "source": "src/main/window/createMainWindow.ts",
       "digest": "fd0ec1fb99de95910537f330f6a0da86bf2d39b77f63288d1fb1c3638047e136",
       "exports": ["createMainWindow", "saveWindowBounds"],
-      "status": "verified",
-      "proofs": ["desktop-tray-and-main-window-shell"]
+      "status": "partial",
+      "proofs": ["desktop-delegated-managed-live-partial"]
     },
     {
       "id": "shell:src/main/window/createQuickComposerWindow.ts",
@@ -5147,16 +5141,16 @@
         "notifyRendererStartupReady",
         "openDevToolsAfterStartup"
       ],
-      "status": "verified",
-      "proofs": ["desktop-platform-promotion-diagnostics-smoke-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/window/loginLaunchWindow.ts",
       "source": "src/main/window/loginLaunchWindow.ts",
       "digest": "0770b9c07b5f2409bcfe8b079260788d8dabfab089b5bc453a77da9a2a49c5fd",
       "exports": ["LOGIN_LAUNCH_WINDOW_DELAY_MS", "deferLoginLaunchWindow"],
-      "status": "verified",
-      "proofs": ["desktop-platform-promotion-diagnostics-smoke-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/window/mainRendererInvalidation.ts",
@@ -5223,8 +5217,8 @@
       "source": "src/main/window/sideChatWindows.ts",
       "digest": "27d5a2a61c07fc1b3d75d1d18b4e234adad29f3dd08e8ac0bd5ecab33220a478",
       "exports": ["getSideChatWindows", "isSideChatWindow", "registerSideChatWindowIpc"],
-      "status": "verified",
-      "proofs": ["desktop-secondary-windows-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/window/threadWindows.ts",
@@ -5236,8 +5230,8 @@
         "isThreadWindow",
         "registerThreadWindowIpc"
       ],
-      "status": "verified",
-      "proofs": ["desktop-secondary-windows-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/window/windowChromeHeight.ts",
@@ -5291,24 +5285,24 @@
       "source": "src/main/windowsCameraAccess.ts",
       "digest": "49babe82b91952bbae1c2947abb41b6e65ba595867933841964f79643346245b",
       "exports": ["disableWindowsCameraAccess"],
-      "status": "verified",
-      "proofs": ["desktop-platform-promotion-diagnostics-smoke-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/windowsJobObject.ts",
       "source": "src/main/windowsJobObject.ts",
       "digest": "b849b1fc290ff054b0b964e368e1209671cf2c011573f817102c3d5cce3b1b60",
       "exports": ["WindowsJobObjectManager"],
-      "status": "verified",
-      "proofs": ["desktop-posix-cli-and-windows-job-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shell:src/main/windowsNativeJobObject.ts",
       "source": "src/main/windowsNativeJobObject.ts",
       "digest": "3d6d6b9c7942ef9e6e5149995506161b8cec2982bab5aa222115cc1a627af546",
       "exports": ["NativeWindowsJobObjectManager", "createWindowsJobObjectOwner"],
-      "status": "verified",
-      "proofs": ["desktop-posix-cli-and-windows-job-shell"]
+      "status": "planned",
+      "proofs": []
     },
     {
       "id": "shortcut:browser.back",
@@ -5605,13 +5599,8 @@
     {
       "id": "view:FileEditorOverlay",
       "source": "src/renderer/views/FileEditorOverlay",
-      "status": "verified",
-      "proofs": [
-        "compact-workspace",
-        "editor-remaining",
-        "file-editor-overlay-parity-complete",
-        "review-editor-gutter"
-      ]
+      "status": "partial",
+      "proofs": ["compact-workspace", "editor-remaining", "review-editor-gutter"]
     },
     {
       "id": "view:GitHubActionsView",
@@ -5626,7 +5615,6 @@
       "proofs": [
         "compact-workspace",
         "git-review",
-        "review-and-composer-incremental-parity",
         "review-annotation-surface",
         "review-wrap-control",
         "shared-diff-controls"
@@ -5665,19 +5653,14 @@
     {
       "id": "view:ProjectSettingsOverlay",
       "source": "src/renderer/views/ProjectSettingsOverlay",
-      "status": "verified",
-      "proofs": ["project-options", "project-search-overrides", "project-settings-parity-complete"]
+      "status": "partial",
+      "proofs": ["project-options", "project-search-overrides"]
     },
     {
       "id": "view:PullRequestsOverlay",
       "source": "src/renderer/views/PullRequestsOverlay",
       "status": "partial",
-      "proofs": [
-        "pending-pr-ask",
-        "review-and-composer-incremental-parity",
-        "review-workspace",
-        "selected-review-controls"
-      ]
+      "proofs": ["pending-pr-ask", "review-workspace", "selected-review-controls"]
     },
     {
       "id": "view:PullRequestsView",
@@ -5698,6 +5681,7 @@
       "proofs": [
         "archive-manage",
         "device-themes",
+        "experimental-runtime-controls",
         "helper-settings",
         "preference-pages",
         "project-search-overrides",

@@ -25,6 +25,7 @@ pub struct SettingRow {
 
 pub struct SettingsForm {
     pub section:str = ""
+    pub host:str = ""
     pub desktop:bool=false
     pub windows:bool=false
     pub runtime:RuntimeChoices=RuntimeChoices {}
@@ -66,13 +67,14 @@ priv fn SettingsForm.options(mut form:SettingsForm,field:str,label:str,source:st
 /// Each displayed field has a single owner and a typed mutation. Never
 /// offer a host write when the active pair lacks that field or its scope.
 pub fn SettingsForm.populate(mut form:SettingsForm,c:Connection,settings:Preferences,section:str,desktop:bool=false,windows:bool=false) {
-    if form.desktop==desktop && form.windows==windows && form.section==section && form.model==c.model_revision && form.preferences==settings.revision {return}
+    if form.desktop==desktop && form.windows==windows && form.section==section && form.host==c.host_id && form.model==c.model_revision && form.preferences==settings.revision {return}
     let keep_bootstrap=form.bootstrap_runtime.clone()
-    let keep_restarting=form.section==section && form.runtime_restarting
-    let keep_failed=form.section==section && form.runtime_restart_failed
-    let keep_requested=form.section==section && form.runtime_restart_requested
+    let same_context=form.section==section && form.host==c.host_id
+    let keep_restarting=same_context && form.runtime_restarting
+    let keep_failed=same_context && form.runtime_restart_failed
+    let keep_requested=same_context && form.runtime_restart_requested
     form=SettingsForm {
-        desktop,windows,section:section.clone(),revision:form.revision+1,model:c.model_revision,preferences:settings.revision,
+        desktop,windows,section:section.clone(),host:c.host_id.clone(),revision:form.revision+1,model:c.model_revision,preferences:settings.revision,
         bootstrap_runtime:move keep_bootstrap,
         runtime_restarting:keep_restarting,
         runtime_restart_failed:keep_failed,

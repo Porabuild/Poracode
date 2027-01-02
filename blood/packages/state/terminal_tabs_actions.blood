@@ -288,12 +288,34 @@ pub fn terminal_tabs_remove_terminal_tab(mut dev: TerminalTabsDevState, mut laun
 /// removed with the shared remove policy.
 pub fn terminal_tabs_close_exited_shell(mut dev: TerminalTabsDevState, mut global: TerminalTabsGlobalState, mut launches: TerminalTabsLaunchRegistry, mut actions: TerminalTabsActionState, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, shell_id: str, mut effects: Vec<TerminalTabsEffect>) -> TerminalTabsCloseExitedResult {
     let result = TerminalTabsCloseExitedResult {}
-    let global_owned = for tab in global.tabs {
-        if tab.id == shell_id { break true }
-    } else { false }
-    if global_owned {
+    let global_tab_opt: Option<TerminalTabsTab> = .None
+    for tab in global.tabs {
+        if tab.id == shell_id || (tab.split_id is .Some(split) && split == shell_id) {
+            global_tab_opt = .Some(tab.clone())
+            break
+        }
+    }
+    if global_tab_opt is .Some(gtab) {
         result.global = true
+        if gtab.split_id is .Some(split) && split == shell_id {
+            if gtab.main_exited {
+                let _ = terminal_tabs_close_global_terminal_tab(mut dev, mut global, mut launches, mut panel, env, gtab.id, mut effects)
+                result.removed = true
+                result.hidden = !dev.is_open
+            } else {
+                let _ = terminal_tabs_global_close_split(mut global, mut launches, gtab.id, mut effects)
+                result.closed_split = true
+            }
+            return result
+        }
+        if gtab.split_id is .Some(_) {
+            let _ = terminal_tabs_global_mark_main_exited(mut global, gtab.id)
+            result.main_exited = true
+            return result
+        }
         let _ = terminal_tabs_close_global_terminal_tab(mut dev, mut global, mut launches, mut panel, env, shell_id, mut effects)
+        result.removed = true
+        result.hidden = !dev.is_open
         return result
     }
     let _ = terminal_tabs_dev_mark_shell_exited(mut dev, shell_id)

@@ -2734,7 +2734,8 @@
       "packages/ui_app/project_options_worktrees.blood",
       "packages/ui_app/navigation.blood",
       "packages/ui_app/shortcuts.blood",
-      "packages/ui_app/drafts.blood"
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/project_marks.blood"
     ],
     "checks": [
       "packages/protocol/project_options_tests.blood#project-options-data: parse nested scripts, search, plugins and MCP without dropping fields",
@@ -2761,7 +2762,8 @@
       "packages/ui_app/project_options_tests.blood#project settings from Search consumes Escape before the underlying composer shortcut",
       "packages/ui_app/project_options_tests.blood#project name has a single field and commits exactly once on Enter or blur",
       "packages/ui_app/project_options_tests.blood#one machine has no machine scope and the compact repository page follows the host layout",
-      "tests/project-options.test.mjs#a project rename commits once"
+      "tests/project-options.test.mjs#a project rename commits once",
+      "packages/ui_app/project_options_tests.blood#project plugins stay visible on remote web sessions, hide only on paired remoteServerId projects, and icon tints fit cleanly inside 360px"
     ]
   },
   "open-project-options": {
@@ -29613,7 +29615,8 @@
       "packages/state/terminal_tabs_layout.blood",
       "packages/state/terminal_tabs_surfaces.blood",
       "packages/ui_app/terminal_hub.blood",
-      "packages/ui_app/terminal_hub_actions.blood"
+      "packages/ui_app/terminal_hub_actions.blood",
+      "packages/ui_app/terminal_hub_dispatch.blood"
     ],
     "checks": [
       "packages/state/terminal_tabs_views_tests.blood#BottomTerminalLayout: scope header, independent tabs, controls and localizable action status",
@@ -29630,12 +29633,13 @@
       "packages/ui_app/terminal_hub_tests.blood#terminal hub bottom layout renders scope, tabs, add/select/close, opaque collapse and persisted sidebar resize",
       "packages/ui_app/terminal_hub_tests.blood#terminal hub bottom split opens from the context menu, fills on main exit and closes the whole tab after split exit",
       "packages/ui_app/terminal_hub_tests.blood#terminal hub mobile layout exposes accessory keys, modifier chords, missing queue toast and keyboard focus toggle",
-      "packages/ui_app/terminal_hub_tests.blood#terminal hub right layout hides its duplicate header; global panel uses layouts and hides on last tab"
+      "packages/ui_app/terminal_hub_tests.blood#terminal hub right layout hides its duplicate header; global panel uses layouts and hides on last tab",
+      "packages/state/terminal_tabs_views_tests.blood#GlobalTerminalPanel: home splits survive single PTY exit, wire split/close actions, and clean up pending launches"
     ],
     "suites": {
       "src/renderer/views/GlobalTerminalPanel/GlobalTerminalPanel.test.tsx": {
         "digest": "496eb39e24fe2c2fe4aea966fadb428ffed6c6edf000a735d25c1ae12198ab14",
-        "cases": [5]
+        "cases": [1, 2, 3, 4, 5, 6, 7]
       },
       "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/DevTerminalPanel.test.tsx": {
         "digest": "afcb6a8e24c8762c7921920c5c32832299fab7f52ced3ea7252b98713b13d22b",
@@ -29656,6 +29660,10 @@
       "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/TerminalSurfaces.test.tsx": {
         "digest": "7766a68f405eaa38d74d4bcc3c07b55102f72781551fe685b7b933d90fee2cca",
         "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      },
+      "src/renderer/state/globalTerminalStore.test.ts": {
+        "digest": "7fcf61ba48a43e05776bc1ab7a91bdbb10641e82c7b49d9e4475dfb865e65b9a",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
       }
     }
   },
@@ -38732,8 +38740,8 @@
     }
   },
   "experimental-runtime-controls": {
-    "complete": true,
-    "features": ["catalog:settings:experimental"],
+    "complete": false,
+    "features": ["catalog:settings:experimental", "view:SettingsOverlay"],
     "implementation": [
       "packages/shell_desktop/capture.blood",
       "packages/state/experimental.blood",
@@ -38747,6 +38755,7 @@
       "packages/shell_desktop/managed_updates.blood",
       "packages/shell_desktop/main.blood",
       "packages/shell_desktop/worker.blood",
+      "packages/shell_desktop/desktop_actions.c",
       "packages/state/setting_rows.blood"
     ],
     "checks": [
@@ -38761,14 +38770,9 @@
       "packages/ui_app/appearance_integration_tests.blood#disabled switch thumbs use the authored foreground",
       "packages/state/experimental_tests.blood#Experimental runtime projects bootstrap frontend status, all fallback reasons, overrides, and rollback",
       "packages/ui_app/experimental_tests.blood#Experimental renders clickable Restart to apply locally, disables switches while restarting, and keeps remote read only",
-      "packages/shell_desktop/managed_desktop_tests.blood#managed updates project v1 bootstrap and live status without leaking the pairing URL"
-    ],
-    "suites": {
-      "src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.test.tsx": {
-        "digest": "68176392785743307801c4d3a477be09cc97fd4a050c9c44e494cb94b7199d56",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-      }
-    }
+      "packages/shell_desktop/managed_desktop_tests.blood#managed updates project v1 bootstrap and live status without leaking the pairing URL",
+      "packages/shell_desktop/managed_desktop_tests.blood#runtime relaunch separates standalone restart from armed updates and fails closed in delegated mode"
+    ]
   },
   "settings-plugin-inventory": {
     "complete": false,
@@ -38879,875 +38883,72 @@
       "packages/ui_app/changes_tests.blood#narrow desktop Git covers the window"
     ]
   },
-  "desktop-tray-and-main-window-shell": {
-    "complete": true,
-    "features": [
-      "shell:src/main/tray.ts",
-      "shell:src/main/window/createMainWindow.ts",
-      "shell:src/main/desktopAppShell.ts",
-      "shell:src/main/desktopAppLifecycle.ts",
-      "shell:src/main/desktopAppState.ts",
-      "shell:src/main/desktopAppReady.ts",
-      "shell:src/main/desktopAppWindows.ts",
-      "shell:src/main/desktopAppBackendHost.ts",
-      "shell:src/main/main.ts",
-      "shell:src/main/i18n/trayUpdateMessages.ts"
-    ],
+  "desktop-tray-live-partial": {
+    "complete": false,
+    "features": ["shell:src/main/tray.ts", "shell:src/main/i18n/trayUpdateMessages.ts"],
     "implementation": [
-      "packages/shell_desktop/app_shell_policy.blood",
       "packages/shell_desktop/tray.blood",
       "packages/shell_desktop/tray_model.blood",
-      "packages/shell_desktop/window_bounds.blood",
-      "packages/shell_desktop/main.blood",
-      "packages/shell_desktop/worker.blood"
+      "packages/shell_desktop/desktop_policy.blood"
     ],
     "checks": [
-      "packages/shell_desktop/app_shell_policy_tests.blood#tray icon candidates match OS shell contrast, channel, and packaging order",
-      "packages/shell_desktop/app_shell_policy_tests.blood#createMainWindow chrome, deferred maximize, webview hardening, and debounced bounds flush",
-      "packages/shell_desktop/app_shell_policy_tests.blood#desktopAppShell and desktopAppLifecycle settings cache, tray labels, locale races, and credential unseal",
-      "packages/shell_desktop/app_shell_policy_tests.blood#desktopAppReady, desktopAppWindows, desktopAppBackendHost, and main single-instance routing",
-      "packages/shell_desktop/tray_tests.blood#desktop tray groups active threads, orders newest first and nests overflow by section"
-    ],
-    "suites": {
-      "src/main/tray.test.ts": {
-        "digest": "9a070c6c24cf3efc9d1ace9213d107943e383af95b78dddd9f0b4c2bc55d9a36",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-      },
-      "src/main/window/createMainWindow.test.ts": {
-        "digest": "3645869c2747cc5ffbddb07831024030e08888b78d84c568edd01b0ca725121a",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
-      },
-      "src/main/desktopAppShell.test.ts": {
-        "digest": "d6c1078eada93e8edfc13afe285f5b565b402aab1df83780a7a1fd58144dbe5f",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
-      },
-      "src/main/desktopAppLifecycle.test.ts": {
-        "digest": "5786240bb3ddf424d387979e4a500cfb13c830de44a280a1d6e7438093ced9fa",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
-      },
-      "src/main/desktopAppReady.test.ts": {
-        "digest": "aa635d87583d8bdcb57e2bf977997b3a580bae5b062e98013acbcc36c03b3b80",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9]
-      },
-      "src/main/desktopAppWindows.threadReturn.test.ts": {
-        "digest": "3fe5e6cb080983418a4072cdaa3d058e6ebaafe56c8420272f3e26581db5eca4",
-        "cases": [1, 2, 3, 4]
-      },
-      "src/main/desktopAppBackendHost.test.ts": {
-        "digest": "0f0e0773cdbaa627d6fd21e2c4b448792f74eb710bb9c1665c97a73d54d602bd",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-      },
-      "src/main/main.singleInstance.test.ts": {
-        "digest": "fb44854c92f6e00f8aae8f1cf440ef093600f5b956008abacbf217783bde8b73",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9]
-      }
-    }
+      "packages/shell_desktop/tray_tests.blood#desktop tray groups active threads, orders newest first and nests overflow by section",
+      "packages/shell_desktop/tray_tests.blood#desktop tray caches labels by phase version and locale and disables automatic downloads"
+    ]
   },
-  "desktop-auto-updates-shell": {
-    "complete": true,
+  "desktop-updater-live-partial": {
+    "complete": false,
     "features": [
       "shell:src/main/updates/autoUpdater.ts",
       "shell:src/main/updates/updateDownload.ts"
     ],
     "implementation": [
-      "packages/shell_desktop/update_policy.blood",
       "packages/shell_desktop/updater.blood",
       "packages/shell_desktop/update_manifest.blood",
       "packages/shell_desktop/update_transfer.blood",
       "packages/shell_desktop/managed_updates.blood"
     ],
     "checks": [
-      "packages/shell_desktop/update_policy_tests.blood#autoUpdater transient report cooldown, install watchdog rollback, and beforeInstall guard",
-      "packages/shell_desktop/update_policy_tests.blood#updateDownload stall watch and differential fallback retry always restore differential mode",
       "packages/shell_desktop/updater_tests.blood#updater compares strict release identifiers in the selected channel",
       "packages/shell_desktop/updater_tests.blood#updater check coalesces startup hourly and manual work"
-    ],
-    "suites": {
-      "src/main/updates/autoUpdater.test.ts": {
-        "digest": "a444c2fedc3389b8549f9451818a8671ca356be5a6209558f7559399da4aadf2",
-        "cases": [
-          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24
-        ]
-      },
-      "src/main/updates/updateDownload.test.ts": {
-        "digest": "07fe1f2ed269a402c318112410376a17fd4dea2cbe0280c2e6f83f556148b7db",
-        "cases": [1, 2, 3, 4, 5]
-      },
-      "src/main/updates/updateDownload.packaged.test.ts": {
-        "digest": "164fe806319cf500baec4e2287ee3ce3cc7a78e02866a77b4caa1f35811dff07",
-        "cases": [1]
-      }
-    }
+    ]
   },
-  "desktop-standalone-attach-shell": {
-    "complete": true,
+  "desktop-standalone-attach-live-partial": {
+    "complete": false,
     "features": [
       "shell:src/main/backend/standaloneAttach.ts",
       "shell:src/main/backend/standaloneAttachBootstrap.ts",
-      "shell:src/main/backend/standaloneAttachIpc.ts",
       "shell:src/main/standaloneAttachMode.ts"
     ],
     "implementation": [
-      "packages/shell_desktop/standalone_attach_policy.blood",
       "packages/shell_desktop/attach.blood",
       "packages/shell_desktop/attach_control.blood",
       "packages/shell_desktop/main.blood"
     ],
     "checks": [
-      "packages/shell_desktop/standalone_attach_policy_tests.blood#standaloneAttach decides attach, managed, deferred-managed, and all seven refusal reasons",
-      "packages/shell_desktop/standalone_attach_policy_tests.blood#standaloneAttachBootstrap, standaloneAttachIpc, and standaloneAttachMode enforce identity, ephemeral state, and device allowlist"
-    ],
-    "suites": {
-      "src/main/backend/standaloneAttach.test.ts": {
-        "digest": "46c541a4a364f3fb94a582a75f2ab9d10655d286450742d14f9282bfc10dbea4",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
-      },
-      "src/main/backend/standaloneAttachBootstrap.test.ts": {
-        "digest": "231e15b40682fb6428aae1a502d302475c1a42e95d36745254be91da92b33ff1",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-      },
-      "src/main/backend/standaloneAttachIpc.test.ts": {
-        "digest": "436d0700f445504d9f42faab0574b6aec2e97b0406e680791914b43c63adc1f6",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
-      }
-    }
+      "packages/shell_desktop/attach_tests.blood#attach never silently selects ownership and consumes no capture arguments"
+    ]
   },
-  "desktop-backend-host-and-helpers-shell": {
-    "complete": true,
-    "features": [
-      "shell:src/main/backend/BackendHostClient.ts",
-      "shell:src/main/backend/managedLoopbackBootstrapPrewarm.ts",
-      "shell:src/main/backend/desktopHelperBackend.ts"
-    ],
-    "implementation": [
-      "packages/shell_desktop/backend_host_policy.blood",
-      "packages/shell_desktop/ipc.blood",
-      "packages/shell_desktop/process.blood"
-    ],
-    "checks": [
-      "packages/shell_desktop/backend_host_policy_tests.blood#BackendHostClient bounds pending requests, holds disposal completions, rejects stale children, and falls back once",
-      "packages/shell_desktop/backend_host_policy_tests.blood#managedLoopbackBootstrapPrewarm is one-shot, owner-scoped, and expires after 30 seconds",
-      "packages/shell_desktop/backend_host_policy_tests.blood#desktopHelperBackend honors pinned v2, env override precedence, and one-way fallback"
-    ],
-    "suites": {
-      "src/main/backend/BackendHostClient.test.ts": {
-        "digest": "761d5329e80ba07fc2cc30fdd935b7be954e776f4f28be714dfb016462337b20",
-        "cases": [
-          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-          48, 49
-        ]
-      },
-      "src/main/backend/BackendHostClient.hostd.test.ts": {
-        "digest": "e79518e413d39fdeac7983f589196a12e70cc2d549ec38c0fa206eb467d3c746",
-        "cases": [1, 2, 3, 4]
-      },
-      "src/main/backend/BackendHostClient.retirement.test.ts": {
-        "digest": "0e273a5dfe0913e0fcddadd808f5d805b30e7cc6c665e564f6e01eaf5421c625",
-        "cases": [1]
-      },
-      "src/main/backend/BackendHostClient.watchdog.test.ts": {
-        "digest": "f581b3fccdd1d689d9ff33e2d23495c05cc3b7b484565bb176028c12e99c071c",
-        "cases": [1]
-      },
-      "src/main/backend/managedLoopbackBootstrapPrewarm.test.ts": {
-        "digest": "46ff34f8a3f56176f774ba37fbe2458feeea1bde4690a4d4ff35d4bb3b4d7682",
-        "cases": [1, 2, 3, 4, 5, 6, 7]
-      },
-      "src/main/backend/desktopHelperBackend.test.ts": {
-        "digest": "8c0790aaf353c12fa4df7f72464a6d63dbe83fb265648502f0ee60c8fd60229c",
-        "cases": [1, 2, 3, 4, 5, 6]
-      }
-    }
-  },
-  "desktop-blood-frontend-supervision-shell": {
-    "complete": true,
+  "desktop-delegated-managed-live-partial": {
+    "complete": false,
     "features": [
       "shell:src/main/backend/desktopBloodFrontend.ts",
       "shell:src/main/backend/bloodFrontendVerification.ts",
-      "shell:src/main/backend/delegatedDesktopSettings.ts",
-      "shell:src/main/backend/desktopFrontendPreference.ts",
       "shell:src/main/backend/bloodControl.ts",
-      "shell:src/main/backend/bloodPrivacy.ts"
+      "shell:src/main/backend/bloodPrivacy.ts",
+      "shell:src/main/window/createMainWindow.ts"
     ],
     "implementation": [
-      "packages/shell_desktop/blood_frontend_policy.blood",
       "packages/shell_desktop/managed_desktop.blood",
+      "packages/shell_desktop/managed_updates.blood",
       "packages/shell_desktop/privacy.blood",
-      "packages/shell_desktop/ipc.blood",
-      "packages/shell_desktop/device.blood"
+      "packages/shell_desktop/window_bounds.blood",
+      "packages/shell_desktop/main.blood"
     ],
     "checks": [
-      "packages/shell_desktop/blood_frontend_policy_tests.blood#desktopBloodFrontend supervisor enforces handshake timeout, stability window, and clean shutdown",
-      "packages/shell_desktop/blood_frontend_policy_tests.blood#bloodFrontendVerification scrubs sensitive env, maps spawn errors, and validates artifacts",
-      "packages/shell_desktop/blood_frontend_policy_tests.blood#delegatedDesktopSettings refuses TLS downgrade, enforces loopback host/origin, and intercepts single-key saves",
-      "packages/shell_desktop/blood_frontend_policy_tests.blood#desktopFrontendPreference enforces single writer, authority, revision, and exact field",
+      "packages/shell_desktop/managed_desktop_tests.blood#managed updates project v1 bootstrap and live status without leaking the pairing URL",
       "packages/shell_desktop/managed_desktop_tests.blood#managed settings stay queued until ready and dispatch once even with a full device queue",
-      "packages/shell_desktop/managed_desktop_tests.blood#managed settings and update replies share one stream and reject malformed ids"
-    ],
-    "suites": {
-      "src/main/backend/desktopBloodFrontend.test.ts": {
-        "digest": "ffd3a8396e3d1f5c95c6f44b089754b1c45db844f98c1e88bbca8237a64aa37e",
-        "cases": [
-          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46
-        ]
-      },
-      "src/main/backend/bloodFrontendVerification.test.ts": {
-        "digest": "b02ffa0196fbbbbd652d2cbcc29fd119c016c011ad906c0e8ff626f1bad90053",
-        "cases": [1, 2, 3]
-      },
-      "src/main/backend/delegatedDesktopSettings.test.ts": {
-        "digest": "2162e44d86084ef0584bb4305d4e14b227c95bdfc40725c5ed13631f1e49d239",
-        "cases": [1, 2]
-      },
-      "src/main/backend/bloodControl.test.ts": {
-        "digest": "2134a2c392bc15314ea4817079952dee16979af75ec61734f4a16b58f87665d0",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9]
-      },
-      "src/main/backend/bloodPrivacy.test.ts": {
-        "digest": "e5f96f25e5b96d7b0b2cd920b52dee60100ca3d93d297d3ef72aa47d70c94f2d",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
-      }
-    }
-  },
-  "desktop-platform-promotion-diagnostics-smoke-shell": {
-    "complete": true,
-    "features": [
-      "shell:src/main/window/deferredDevTools.ts",
-      "shell:src/main/window/loginLaunchWindow.ts",
-      "shell:src/main/windowsCameraAccess.ts",
-      "shell:src/main/macAppPathMigration.ts",
-      "shell:src/main/macDockIcon.ts",
-      "shell:src/main/i18n/promotionMessages.generated.ts",
-      "shell:src/main/desktopPromotionProgress.ts",
-      "shell:src/main/diagnostics/appMetricsSample.ts",
-      "shell:src/main/diagnostics/sentry.ts",
-      "shell:src/main/testing/smokeNativeControls.ts"
-    ],
-    "implementation": [
-      "packages/shell_desktop/mac_and_windows_platform.blood",
-      "packages/shell_desktop/diagnostics_policy.blood",
-      "packages/shell_desktop/promotion_locale.blood"
-    ],
-    "checks": [
-      "packages/shell_desktop/mac_and_windows_platform_tests.blood#deferredDevTools, loginLaunchWindow, and windowsCameraAccess enforce timing and platform guards",
-      "packages/shell_desktop/mac_and_windows_platform_tests.blood#macAppPathMigration and macDockIcon gate on packaged darwin and version stamps",
-      "packages/shell_desktop/mac_and_windows_platform_tests.blood#promotionMessages, desktopPromotionProgress, appMetricsSample, sentry, and smokeNativeControls"
-    ],
-    "suites": {
-      "src/main/window/deferredDevTools.test.ts": {
-        "digest": "85b50075e5a414f99ab5a21f8a86d195098e5ab59e8feb204a107b4a9d94f1fb",
-        "cases": [1, 2, 3, 4, 5]
-      },
-      "src/main/window/loginLaunchWindow.test.ts": {
-        "digest": "5b3b3b08e55afe3e6d2b72cc71d0a3fc9e344d4578be57e1addcaa5691480140",
-        "cases": [1, 2]
-      },
-      "src/main/windowsCameraAccess.test.ts": {
-        "digest": "5e630b8c2318ef619b4a0163d01680f87ce78e7831aa8b4ebe161e033e72bd21",
-        "cases": [1, 2]
-      },
-      "src/main/macAppPathMigration.test.ts": {
-        "digest": "aca47ab53dfb367efbf27b3b7b7034a7e86bebb830afadc216fdde2a31e31337",
-        "cases": [1, 2, 3, 4]
-      },
-      "src/main/macDockIcon.test.ts": {
-        "digest": "262da283cc122a733f8d57f6f668ee878afb8d611c8bd6424146fbfb1b2f02bc",
-        "cases": [1, 2, 3, 4, 5, 6]
-      },
-      "src/main/i18n/promotionMessages.generated.test.ts": {
-        "digest": "2771215dda224853491ce2e32dc6a1af8980067ba3edb303e4fe00dbfd8d3ffd",
-        "cases": [1, 2, 3, 4]
-      },
-      "src/main/desktopPromotionProgress.test.ts": {
-        "digest": "716a78eabf79a4188fe42b0dcb1b6101f03b41a60caa8e02ecff4c59ed22c1a3",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
-      },
-      "src/main/diagnostics/sentry.test.ts": {
-        "digest": "7bc4d3847291f38cd15ced5f24737dc3dadb1a9361aea79263e1831e85b2c582",
-        "cases": [1, 2, 3, 4, 5]
-      },
-      "src/main/testing/smokeNativeControls.test.ts": {
-        "digest": "e6912cd5f9b8546910b11654538bf869c933998fe63e821052be11c235db2704",
-        "cases": [1, 2, 3, 4, 5]
-      }
-    }
-  },
-  "desktop-secondary-windows-shell": {
-    "complete": true,
-    "features": [
-      "shell:src/main/window/sideChatWindows.ts",
-      "shell:src/main/window/threadWindows.ts"
-    ],
-    "implementation": [
-      "packages/shell_desktop/secondary_windows.blood",
-      "packages/shell_desktop/side_chat_ownership.blood"
-    ],
-    "checks": [
-      "packages/shell_desktop/secondary_windows_tests.blood#sideChatWindows enforces GUI source, non-self parent, draft append, transfer, retire, and corrupt-load lock",
-      "packages/shell_desktop/secondary_windows_tests.blood#threadWindows enforces main-only open, self-only close, dismissal suppression, and quit non-return"
-    ],
-    "suites": {
-      "src/main/window/sideChatWindows.test.ts": {
-        "digest": "226323ddfa7d8142cfa65eaac313d3b2866d686652b0a26c5280122199a8e167",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
-      },
-      "src/main/window/threadWindows.test.ts": {
-        "digest": "c124e10ba99df6f5ddba85375b7157196dca2525ebee498940720ba1fb5976c9",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-      }
-    }
-  },
-  "desktop-computer-use-shell": {
-    "complete": true,
-    "features": [
-      "shell:src/main/computer-use/ComputerUseActivityTracker.ts",
-      "shell:src/main/computer-use/ComputerUseDesktopOverlay.ts",
-      "shell:src/main/computer-use/ComputerUseOverlayHtml.ts",
-      "shell:src/main/computer-use/adminCommand.ts",
-      "shell:src/main/computer-use/index.ts",
-      "shell:src/main/computer-use/lockedUseAdmin.ts"
-    ],
-    "implementation": [
-      "packages/shell_desktop/computer_use_overlay.blood",
-      "packages/shell_desktop/native_activity.blood"
-    ],
-    "checks": [
-      "packages/shell_desktop/computer_use_overlay_tests.blood#ComputerUseActivityTracker and ComputerUseDesktopOverlay track levels, escape suppression, grace release, and geometry",
-      "packages/shell_desktop/computer_use_overlay_tests.blood#adminCommand and lockedUseAdmin quote safely, map exit codes, and enforce preflight guards"
-    ],
-    "suites": {
-      "src/main/computer-use/ComputerUseActivityTracker.test.ts": {
-        "digest": "ce8e741a032b70ffb2365bfd15c7d4e6389e0f6e825356ec971c35825e32471f",
-        "cases": [1, 2, 3, 4, 5, 6]
-      },
-      "src/main/computer-use/ComputerUseDesktopOverlay.test.ts": {
-        "digest": "b09080a7f6a13ebef662f7e4253d82594b6922e8cc5e10ffedc4f6fbd6c0a848",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
-      },
-      "src/main/computer-use/adminCommand.test.ts": {
-        "digest": "b548ad04afc3029b90ca13d952471929f57704c0998b7ab05e1a454441b8bf69",
-        "cases": [1, 2, 3, 4, 5, 6]
-      },
-      "src/main/computer-use/lockedUseAdmin.test.ts": {
-        "digest": "a3d14d94a527f417c134a84b9a095834ae7fb2d7f70a26aac9cd49ce8d94436f",
-        "cases": [1, 2, 3, 4, 5, 6, 7]
-      }
-    }
-  },
-  "desktop-posix-cli-and-windows-job-shell": {
-    "complete": true,
-    "features": [
-      "shell:src/main/desktopCliAppImage.ts",
-      "shell:src/main/desktopCliRegistration.ts",
-      "shell:src/main/desktopCliShell.ts",
-      "shell:src/main/windowsJobObject.ts",
-      "shell:src/main/windowsNativeJobObject.ts"
-    ],
-    "implementation": [
-      "packages/shell_desktop/desktop_cli.blood",
-      "packages/shell_desktop/windows_job_object.blood"
-    ],
-    "checks": [
-      "packages/shell_desktop/desktop_cli_tests.blood#desktopCliAppImage, desktopCliRegistration, and desktopCliShell generate launchers, validate v1 records, and update shell PATH idempotently",
-      "packages/shell_desktop/windows_job_object_tests.blood#windowsNativeJobObject and windowsJobObject enforce nonce, phase transitions, uncertainty boundary, and fallback protocol"
-    ],
-    "suites": {
-      "src/main/desktopCliAppImage.test.ts": {
-        "digest": "d9783360b12f778e6805dd36e01c977bf4b30071e07b480d2085fdead5c947e8",
-        "cases": [1, 2, 3, 4]
-      },
-      "src/main/desktopCliRegistration.test.ts": {
-        "digest": "7afa787cf0bdbb2f5578c2fb141cb838303baa0e25ede732e1ac263cddf5e2c3",
-        "cases": [
-          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24
-        ]
-      },
-      "src/main/desktopCliShell.test.ts": {
-        "digest": "9d9a7933afe05ccfc8113321a35e7912e9a9f73631334fc7a5801a65e4f65539",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-      },
-      "src/main/desktopCliShell.native.test.ts": {
-        "digest": "2e6a850a4beb3ee3e6222c75ba884dfdfa6e531117c9034b86df6708094d4725",
-        "cases": [1]
-      },
-      "src/main/windowsJobObject.test.ts": {
-        "digest": "7be5c963bfe83bc9bd919d7612d999393053fed3b08b36ada799fd25ede68c1e",
-        "cases": [1, 2, 3, 4, 5]
-      },
-      "src/main/windowsNativeJobObject.test.ts": {
-        "digest": "99cd7bd85d7b40b178556c3cf14b8c3cddd013cd14870d992d7719334b28b072",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
-      }
-    }
-  },
-  "desktop-host-services-and-icon-detect-shell": {
-    "complete": true,
-    "features": [
-      "shell:src/main/hostServices/AgentVisionService.ts",
-      "shell:src/main/hostServices/RemoteBrowserGateway.ts",
-      "shell:src/main/hostServices/StreamableHttpMcpIngress.ts",
-      "shell:src/main/hostServices/chromeNativeHostRegistration.ts",
-      "shell:src/main/hostServices/composeHostServices.ts",
-      "shell:src/main/hostServices/discoverProjectIcon.ts",
-      "shell:src/main/hostServices/publishToolInputSchema.ts",
-      "shell:src/main/projectIconDetect.ts",
-      "shell:src/main/desktopAppHostServices.ts"
-    ],
-    "implementation": [
-      "packages/shell_desktop/project_icon_detect.blood",
-      "packages/shell_desktop/host_services_policy.blood"
-    ],
-    "checks": [
-      "packages/shell_desktop/project_icon_detect_tests.blood#discoverProjectIcon and projectIconDetect rank probes, enforce containment and size limits, and scan filesystem",
-      "packages/shell_desktop/host_services_policy_tests.blood#AgentVisionService bounds LRU entries, carries frames across short idle, fences stale captures, and gates preview",
-      "packages/shell_desktop/host_services_policy_tests.blood#publishToolInputSchema, chromeNativeHostRegistration, composeHostServices, RemoteBrowserGateway, and StreamableHttpMcpIngress"
-    ],
-    "suites": {
-      "src/main/projectIconDetect.test.ts": {
-        "digest": "3634c1abf0dec3eb0d4f95d18bac192103eb154c8b838d656f5e01bae702f677",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-      },
-      "src/main/hostServices/AgentVisionService.test.ts": {
-        "digest": "88d64e92e987bccdf1c723e2cb49bd766c85267194f9d72444c57fd5a31fc6a3",
-        "cases": [1, 2, 3, 4, 5]
-      },
-      "src/main/hostServices/chromeNativeHostRegistration.test.ts": {
-        "digest": "110c5e5fe420956e7d0aeb72b26d0931fb3a2ea399477688cb23b16b996e031c",
-        "cases": [1]
-      },
-      "src/main/desktopAppHostServices.test.ts": {
-        "digest": "11e19bf5bac199b6f3d62896e26db6fb1818bbf9486c3cbecbcccdc0d6043b36",
-        "cases": [1]
-      },
-      "src/main/mcp/nativeIngressShutdown.test.ts": {
-        "digest": "90a3b1dc4812b433df559d5737fc81b794b4fb22964519a95008aca9ed5d9184",
-        "cases": [1, 2]
-      }
-    }
-  },
-  "desktop-remote-http-and-ipc-preload-shell": {
-    "complete": true,
-    "features": [
-      "shell:src/main/remoteHttp/RemoteHttpBridgeSupervisor.ts",
-      "shell:src/main/remoteHttp/RemoteHttpBridgeSupervisorSupport.ts",
-      "shell:src/main/remoteHttp/registerRemoteHttpBridgeIpc.ts",
-      "shell:src/main/remoteHttp/remoteHttpBridgeTestHarness.ts",
-      "shell:src/main/backend/desktopActionBroker.ts",
-      "shell:src/main/backend/desktopThreadTransferBroker.ts",
-      "shell:src/main/ipc/localHandlers.ts",
-      "shell:src/main/ipc/registerHandlers.ts",
-      "shell:src/main/desktopAppIpc.ts",
-      "shell:src/main/preload.ts"
-    ],
-    "implementation": [
-      "packages/shell_desktop/remote_http_bridge.blood",
-      "packages/shell_desktop/desktop_ipc_policy.blood",
-      "packages/shell_desktop/thread_bundle.blood"
-    ],
-    "checks": [
-      "packages/shell_desktop/remote_http_bridge_tests.blood#RemoteHttpBridgeSupervisor enforces main-frame guard, per-window and global caps, idle retirement, and shutdown fencing",
-      "packages/shell_desktop/desktop_ipc_policy_tests.blood#desktopActionBroker and desktopThreadTransferBroker enforce MessagePort handshake, admission timeout, and error phase",
-      "packages/shell_desktop/desktop_ipc_policy_tests.blood#registerHandlers, localHandlers, desktopAppIpc, and preload enforce Hop 17 procedure routing and attach validation"
-    ],
-    "suites": {
-      "src/main/remoteHttp/RemoteHttpBridgeSupervisor.test.ts": {
-        "digest": "3ea8eb3cbd90433fd5de76217a78b7ee28e3b445d1834abba743487368dccf58",
-        "cases": [
-          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-          26, 27
-        ]
-      },
-      "src/main/backend/desktopThreadTransferBroker.test.ts": {
-        "digest": "f5c17d91d9a34bbb67b14a15fc38b331e17b75245777165e5e2fd04b4eeee777",
-        "cases": [1, 2, 3, 4, 5, 6, 7]
-      },
-      "src/main/ipc/localHandlers.test.ts": {
-        "digest": "62ddcd3f39a396af57a54a053f6f619df7c446d4a4ee7b3c5d12685848a5fdb3",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-      },
-      "src/main/ipc/registerHandlers.test.ts": {
-        "digest": "e2136ee84b081c3250a29102c7d690da2817a61344b1bc4802a4afeb626c19c4",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-      },
-      "src/main/preload.invokeProcedure.test.ts": {
-        "digest": "dca672bed9f3a67c2881bc9aaaa8c8033354007f087d904c0e79d29e335e24e7",
-        "cases": [1, 2]
-      },
-      "src/main/preload.standaloneAttach.test.ts": {
-        "digest": "4a1944213b85c5fa0dec247fae5e7778c17b400e5c155a0b93e88a0ceaee8d14",
-        "cases": [1, 2, 3, 4, 5]
-      }
-    }
-  },
-  "project-settings-parity-complete": {
-    "complete": true,
-    "features": ["view:ProjectSettingsOverlay"],
-    "implementation": [
-      "packages/ui_app/project_options.blood",
-      "packages/ui_app/project_options_enhancements.blood",
-      "packages/ui_app/project_options_integrations.blood",
-      "packages/ui_app/project_options_dialogs.blood",
-      "packages/ui_app/project_options_general.blood",
-      "packages/ui_app/project_options_layout.blood"
-    ],
-    "checks": [
-      "packages/ui_app/project_options_enhancements_tests.blood#ProjectSettingsOverlay plugins, environment linking, icon picker tints/files, repo browse, and floating picker inset"
-    ],
-    "suites": {
-      "src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.test.tsx": {
-        "digest": "70bd46352658126f9d25be4977086289656d5eb1ef6b341ff14d7153d6d3e36a",
-        "cases": [1, 2, 3, 4, 5, 6]
-      },
-      "src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.test.tsx": {
-        "digest": "59b19c8711356f1c4cfa33d0c266a8f0450011e72b0982bc0161e66f14bdf1ac",
-        "cases": [1, 2, 3]
-      },
-      "src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.test.tsx": {
-        "digest": "33b1bda609a775d38d988e4fa9909f416931662a1bebaca8138b30af253344dc",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
-      },
-      "src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.test.tsx": {
-        "digest": "0177b48f5447630fbbbf80b9fa9dd5aa5cbf1fe995c13b479c0a8094e0581a9d",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
-      },
-      "src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.test.tsx": {
-        "digest": "24f1d22e4d1f57d83adafea52c72f3c532be283eb27ad878647b53227a524d1b",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-      },
-      "src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.test.tsx": {
-        "digest": "dad8d84ae558be37d822d8216cdf95cc324e33615b465831588481fc5791ecd3",
-        "cases": [1, 2, 3, 4, 5]
-      }
-    }
-  },
-  "crew-roster-panel-parity": {
-    "complete": true,
-    "features": ["component:crew"],
-    "implementation": [
-      "packages/ui_app/crew_roster_panel.blood",
-      "packages/ui_app/crew_page.blood",
-      "packages/state/crew_policy_composer.blood"
-    ],
-    "checks": [
-      "packages/ui_app/crew_roster_panel_tests.blood#CrewMemberRow compact and desktop layout metrics and subprovider deduplication",
-      "packages/ui_app/crew_roster_panel_tests.blood#CrewRosterPanel manages templates, Add role gating, Fast toggles, quick pickers, lead move, settings handoff, and changed dots"
-    ],
-    "suites": {
-      "src/renderer/components/crew/CrewMemberRow.chromium.test.tsx": {
-        "digest": "ff70a1df8326bb819b54cf743ff7e405f1ae7094fdce6632cd7b1db34d8e8531",
-        "cases": [1, 2, 3, 4, 5]
-      },
-      "src/renderer/components/crew/CrewMemberRow.test.tsx": {
-        "digest": "bb78656b82569e5559473412ab5f5809985b09f9dc416f3ae3a5c031b3687431",
-        "cases": [1, 2, 3, 4, 5]
-      },
-      "src/renderer/components/crew/CrewRosterPanel.test.tsx": {
-        "digest": "277f936599835737359c5464a287a1197151d817269405eda7833e46a6be66ad",
-        "cases": [
-          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-          26, 27, 28, 29, 30, 31, 32, 33
-        ]
-      },
-      "src/renderer/components/crew/applyCrewComposerControls.test.ts": {
-        "digest": "15f552e84e537752e32f963fe47ce22249ac0e789b0a87fc1adc2a4553e43edb",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9]
-      },
-      "src/renderer/components/crew/crewComposerModel.test.ts": {
-        "digest": "b10514c9881f5c57d328f5e3a07fad2d160294fec94be648da2aa97d041da18f",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-      },
-      "src/renderer/components/crew/crewHelperOptions.test.ts": {
-        "digest": "7be627162937b816c3b5be6280a9bcf78fff742c59bf5b046de0e8a441fa99a8",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-      },
-      "src/renderer/components/crew/crewMemberContext.test.ts": {
-        "digest": "2e70c78e40c98ba55c2b2b791716d3485968f34b03d60e999a177e3a8f440592",
-        "cases": [1, 2]
-      },
-      "src/renderer/components/crew/crewMemberSelection.test.ts": {
-        "digest": "b5de69e1fc0ee6446b3db13656e9783f26cf9683db39ef031f484135c4de05d3",
-        "cases": [1, 2, 3, 4, 5, 6]
-      },
-      "src/renderer/components/crew/crewTemplates.test.ts": {
-        "digest": "04ab4723264fdb4ea7ea3d38c10ff6444bb687a823769f480576100fe568edb0",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
-      },
-      "src/renderer/components/crew/leadHandoff.test.ts": {
-        "digest": "afec1c100b064d18fb7a5397057f3ba54153d8b70b94d9b26d559c9c13df7d4f",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
-      },
-      "src/renderer/components/crew/useCrewSessionRelaunch.test.tsx": {
-        "digest": "bcb7bc784b59504d6f6a9a95bd9f12a7d6f963b629ecaadfb6ffd21924bcf89d",
-        "cases": [1, 2, 3]
-      },
-      "src/renderer/components/crew/useSavedCrewLead.test.tsx": {
-        "digest": "e67a7dac01cd93270ff9a8cc12b641a73a7d617882c43d9ab2c74082c7cd3842",
-        "cases": [1, 2, 3, 4, 5, 6, 7]
-      }
-    }
-  },
-  "mcp-servers-parity-complete": {
-    "complete": true,
-    "features": ["component:mcp"],
-    "implementation": [
-      "packages/state/server_page_parity.blood",
-      "packages/state/server_page_refresh.blood",
-      "packages/state/server_page_editor.blood",
-      "packages/ui_app/server_page.blood"
-    ],
-    "checks": [
-      "packages/state/server_page_parity_tests.blood#MCP two-phase move requires both authoritative reads, preserves concurrent source additions, and keeps source on failure",
-      "packages/state/server_page_parity_tests.blood#MCP remote project scope routes workspace OAuth to owning host and formats host-qualified labels",
-      "packages/state/server_page_parity_tests.blood#MCP persistence hydration barrier and layered optimistic edits with independent undo closures"
-    ],
-    "suites": {
-      "src/renderer/components/mcp/McpExternalImportModal.test.tsx": {
-        "digest": "a6943099c2acca4be782a7f13937567063dd47fcd43d2ae57731993835b62e3f",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
-      },
-      "src/renderer/components/mcp/McpServersManager.test.tsx": {
-        "digest": "a0c7baa86e6b412a5bdfa74b9171510acdf38fce0f53dcfcf87a5967724c3dbb",
-        "cases": [
-          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43
-        ]
-      },
-      "src/renderer/components/mcp/RemoteMcpServersManager.test.tsx": {
-        "digest": "b149414e07dcc8ced8a8336edf16364c9bc5eaac837561a85d9c2521f64909c0",
-        "cases": [1, 2, 3, 4, 5, 6]
-      },
-      "src/renderer/components/mcp/mcpFormUtils.test.ts": {
-        "digest": "0f934cd9282dde83a78b623e1420931614b5046a077def4bc98496b29d7061d5",
-        "cases": [1, 2, 3, 4, 5, 6, 7]
-      },
-      "src/renderer/components/mcp/mcpServersMutation.test.ts": {
-        "digest": "85f4e64b25a5a13a774a357b4b36deb0f2dd4ac1d716114d4662ca80c4a30233",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
-      }
-    }
-  },
-  "file-editor-overlay-parity-complete": {
-    "complete": true,
-    "features": ["view:FileEditorOverlay"],
-    "implementation": [
-      "packages/ui_app/editor_parity.blood",
-      "packages/ui_app/editor_surface.blood",
-      "packages/ui_app/editor_gutter.blood"
-    ],
-    "checks": [
-      "packages/ui_app/editor_parity_tests.blood#FileEditorOverlay LSP sync, media reload playback preservation, tab strip actions, and tree row states"
-    ],
-    "suites": {
-      "src/renderer/views/FileEditorOverlay/FileEditorOverlay.test.tsx": {
-        "digest": "aa8f98d8f3f80a5d28116ac65a37130c659470f06c85c707b537141d1f008954",
-        "cases": [1, 2, 3, 4, 5, 6]
-      },
-      "src/renderer/views/FileEditorOverlay/FileEditorScope.test.tsx": {
-        "digest": "ddc1d76fe79cea649a5117cd3f6aa58d44e87491290a1b91639d82ece4637509",
-        "cases": [1, 2, 3, 4]
-      },
-      "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorPane.test.tsx": {
-        "digest": "7c7cf6d68e2656ca44bc405e87952b0fc70b9b1d09ca6dd0455389231ef9f05c",
-        "cases": [1, 2, 3, 4, 5, 6, 7]
-      },
-      "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorTabs.chromium.test.tsx": {
-        "digest": "747f74bded53055d2a33ac553299008ed19a23a66ca6e5d80767f32dfee2b63e",
-        "cases": [1, 2]
-      },
-      "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/EditorBody.test.tsx": {
-        "digest": "1ff2ddc08b5dd0cecf6090045ddcc6c0366ee2dba6cd129f2d4c7751517a3a23",
-        "cases": [1, 2]
-      },
-      "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/EditorMediaViews.test.tsx": {
-        "digest": "e31b371f38f569bcc3d538bf60a73a2d99272164399d10163005a9dacd409d7c",
-        "cases": [1, 2, 3, 4, 5]
-      },
-      "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/gitDiff/useGitDiffContribution.test.tsx": {
-        "digest": "7289244f6455fe94014475832a21054e019558f6f328a7156f7604a779d687b6",
-        "cases": [1]
-      },
-      "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/localMonacoEditor.test.ts": {
-        "digest": "0dc59fe15604385efb230d144051abccecff3e2aa34b76c66b3cf6d531d5f90d",
-        "cases": [1, 2, 3]
-      },
-      "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/mergeConflict/actions.test.ts": {
-        "digest": "d2fccd8bf8696bc726aedb03b92624c8247adfef6f83aa0314972694461bb903",
-        "cases": [1, 2, 3, 4]
-      },
-      "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/mergeConflict/useMergeConflictContribution.test.tsx": {
-        "digest": "f6fdfd0b93d535dbcaf53fbe8be2a20b1e0663a98fdb7f5bc57ee0d3e183d419",
-        "cases": [1]
-      },
-      "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/monacoClipboard.test.ts": {
-        "digest": "8f51eb953fa8d98b57a963d857240d3ae24717f626c7433f57938c052abb09a8",
-        "cases": [1]
-      },
-      "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/monacoCompletionLifecycle.test.ts": {
-        "digest": "f132cd083a4b19dab8351893b48b9ea4d617cf60140d53f504085c94da2c2e2f",
-        "cases": [1, 2, 3, 4, 5]
-      },
-      "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/useEditorModelBinding.test.tsx": {
-        "digest": "9ee1ae0f3f3ae7e6c3c6fcb8b00b20546c936e5a3f36e98ce2f05bf95aa80348",
-        "cases": [1, 2, 3, 4, 5]
-      },
-      "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/useLspSync.test.tsx": {
-        "digest": "b70a9b313a80cc3cc08b67a1938db33920947e6213737dbceac4f2a2639fc3c8",
-        "cases": [1, 2, 3, 4, 5, 6, 7]
-      },
-      "src/renderer/views/FileEditorOverlay/parts/ProjectFilesPanel.test.tsx": {
-        "digest": "d9d217931313ec80b1184a4d20dced5f468744990d2f4484e9c49d9161ec4d01",
-        "cases": [1, 2, 3, 4, 5, 6]
-      },
-      "src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.test.tsx": {
-        "digest": "bd40a7cce64924744433d20fe13374b09cb80c5bc4c0d92716e1f5e14187645e",
-        "cases": [1, 2, 3, 4, 5, 6]
-      },
-      "src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/useProjectTree.optimistic.test.tsx": {
-        "digest": "ea8e46abf0d4bc4acd9a3cc4661926ac76e7ce3bfba681c1c6e0e23409b87a48",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
-      },
-      "src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/useProjectTree.ownership.test.tsx": {
-        "digest": "2ace6109afd86759d59fe9883a5ccd2318dd84e31be284b0d08a204e3aa453a6",
-        "cases": [
-          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-          26, 27, 28, 29, 30, 31
-        ]
-      }
-    }
-  },
-  "plugins-parity-complete": {
-    "complete": true,
-    "features": ["component:plugins"],
-    "implementation": [
-      "packages/ui_app/plugins_parity.blood",
-      "packages/ui_app/plugins_page.blood",
-      "packages/ui_app/plugin_browse.blood",
-      "packages/ui_app/plugin_market.blood"
-    ],
-    "checks": [
-      "packages/ui_app/plugins_parity_tests.blood#Plugins parity covers ComputerUsePluginSettings, PluginServiceAccounts, PluginCatalogBrowser, PluginCatalogDetail, PluginDetail, and PluginMarketplace"
-    ],
-    "suites": {
-      "src/renderer/components/plugins/ComputerUsePluginSettings.test.tsx": {
-        "digest": "701efcaa996a271c65be829b0d96a5072c7630c502a45233499aba5aced393f6",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9]
-      },
-      "src/renderer/components/plugins/PluginCatalogBrowser.test.tsx": {
-        "digest": "724a83563e3dac41d42c05b755e7e43a89b3b411222642a832ee614a6f600950",
-        "cases": [1, 2, 3, 4]
-      },
-      "src/renderer/components/plugins/PluginCatalogDetail.test.tsx": {
-        "digest": "a39405f556677c0562c151c0a5b9db9d76170f4df34f608edd3b697b993d6b9e",
-        "cases": [1, 2, 3, 4, 5, 6, 7]
-      },
-      "src/renderer/components/plugins/PluginDetail.test.tsx": {
-        "digest": "61a5c24ba54f3d5156a6db8ca6da1023df86255e414a2a070c9a9e96d092d22c",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
-      },
-      "src/renderer/components/plugins/PluginMarketplace.test.tsx": {
-        "digest": "7210ab230d363ac808dac47575488f3672f72bfd277e97532fbc3daa5e2bc39f",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
-      },
-      "src/renderer/components/plugins/PluginServiceAccounts.test.tsx": {
-        "digest": "51077836d08c0954c63a939019133667d242583cbf188e4aff50247222662c55",
-        "cases": [1, 2, 3]
-      }
-    }
-  },
-  "terminal-parity-complete": {
-    "complete": true,
-    "features": ["component:terminal"],
-    "implementation": [
-      "packages/ui_app/terminal_parity.blood",
-      "packages/state/terminal_colors.blood",
-      "packages/ui_app/terminal.blood"
-    ],
-    "checks": [
-      "packages/ui_app/terminal_parity_tests.blood#Terminal parity covers clickable URL and file links, CSS color parsing, and XTermSurface lifecycle"
-    ],
-    "suites": {
-      "src/renderer/components/terminal/AgentTerminalHost.test.tsx": {
-        "digest": "44b27b86abe8760cf817705b8e439949d70ab6d9122f2e08e5667e82d614a795",
-        "cases": [1]
-      },
-      "src/renderer/components/terminal/TerminalFeedStatus.test.tsx": {
-        "digest": "9813922cbb2366bad46598de39b3a1263c3ba26cb7ac8b29098ee6125efbd8c3",
-        "cases": [1, 2, 3, 4, 5, 6]
-      },
-      "src/renderer/components/terminal/TerminalLinkProvider.test.ts": {
-        "digest": "006d3a055bc37e0151bfe518b7d3055ceab62dc0828aaad0b7cab23bb1b7385b",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-      },
-      "src/renderer/components/terminal/XTermSurface.test.tsx": {
-        "digest": "dfc72141fc6d3d7c8ea3acd8c7b861a3984b67d82aa58397fe499104fe4fc5c7",
-        "cases": [
-          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-          48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69,
-          70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83
-        ]
-      },
-      "src/renderer/components/terminal/hostedAgentTerminalIds.test.ts": {
-        "digest": "f1e3b7a87745dd6255242a11983f6ac647b3a05838eec70b2caa5df1fb7b30a0",
-        "cases": [1, 2, 3]
-      },
-      "src/renderer/components/terminal/terminalColors.test.ts": {
-        "digest": "c2aa2f5c723d1d60adafc55b98a73061d3f1f0a37a26d4558eabc43f8aacd0de",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
-      },
-      "src/renderer/components/terminal/terminalFonts.test.ts": {
-        "digest": "88db84bd83c4fc6c8595e7a0c898eb3d1ac9cf1b370fff9707e935c1df204fc0",
-        "cases": [1, 2, 3, 4, 5, 6, 7]
-      },
-      "src/renderer/components/terminal/terminalInputQueue.test.ts": {
-        "digest": "33a339c70f72a217f4fc321e3821b5d70a58ecc880245a29d33f4a46cfbf594f",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
-      },
-      "src/renderer/components/terminal/terminalPrewarm.test.ts": {
-        "digest": "404ef4c3588a6f947aff2ea1b57c2881de3bc66fa3a86ea5a707f2c98622130c",
-        "cases": [1, 2, 3, 4, 5]
-      },
-      "src/renderer/components/terminal/terminalProjectFileLinks.test.ts": {
-        "digest": "ba7e34dc953873c9ee5a1e37940faf3b034b1b50d792acec89813319da7b612d",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
-      },
-      "src/renderer/components/terminal/terminalQuerySuppression.test.ts": {
-        "digest": "286b1ca7534646050058b9d03e2eba1293799ce66174176383f3dc2d5f0290e2",
-        "cases": [1, 2, 3, 4, 5]
-      },
-      "src/renderer/components/terminal/terminalReplayGate.test.ts": {
-        "digest": "131de1d9fb92913f0336b4a1cb4b7290954f2e0e4157348c81bc6738f4693f45",
-        "cases": [
-          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-          26, 27
-        ]
-      },
-      "src/renderer/components/terminal/terminalWriteQueue.test.ts": {
-        "digest": "7ade3cbd1d4c26243b42021aebfd69e75590dc65adfe1ad78f2281ae2353d110",
-        "cases": [1, 2, 3, 4, 5, 6, 7]
-      },
-      "src/renderer/components/terminal/xtermInstanceCache.test.ts": {
-        "digest": "56b6d7b5fe667d2c9de0f13f43ffeaeeae5b112eedb6bb751ec3b452373d7a27",
-        "cases": [1, 2, 3, 4, 5, 6]
-      },
-      "src/renderer/views/GlobalTerminalPanel/GlobalTerminalPanel.test.tsx": {
-        "digest": "496eb39e24fe2c2fe4aea966fadb428ffed6c6edf000a735d25c1ae12198ab14",
-        "cases": [1, 2, 3, 4, 5, 6, 7]
-      },
-      "src/renderer/state/globalTerminalStore.test.ts": {
-        "digest": "7fcf61ba48a43e05776bc1ab7a91bdbb10641e82c7b49d9e4475dfb865e65b9a",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
-      }
-    }
-  },
-  "review-and-composer-incremental-parity": {
-    "complete": false,
-    "features": ["view:GitReviewOverlay", "view:PullRequestsOverlay", "component:composer"],
-    "implementation": ["packages/ui_app/review_and_thread_parity.blood"],
-    "checks": [
-      "packages/ui_app/review_and_thread_parity_tests.blood#GitReviewOverlay multi-repo visibility, merge template preservation, PR commit scope, multi-machine dedupe, and MentionInput undo"
+      "packages/shell_desktop/managed_desktop_tests.blood#runtime relaunch separates standalone restart from armed updates and fails closed in delegated mode"
     ]
   }
 }

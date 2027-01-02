@@ -30,6 +30,7 @@ pub struct Directory {
     pub expanded:bool = true
     pub windows:bool = false
     pub local:bool = false
+    pub bootstrap_offered:bool = false
     pub material:bool = true
     pub paired:bool = false
     pub device_pages:Vec<PhonePage> = []
@@ -144,10 +145,11 @@ pub fn Directory.entries(d:Directory) -> Vec<str> {
     move ids
 }
 
-pub fn Directory.refresh(mut d:Directory,c:Connection,locale:Catalog,local:bool,windows:Option<bool> = .None) {
+pub fn Directory.refresh(mut d:Directory,c:Connection,locale:Catalog,local:bool,windows:Option<bool> = .None,bootstrap_runtime:Option<BootstrapFrontendRuntime> = .None) {
     let platform_windows=windows ?? d.windows
+    let offered=runtime_choices_with_bootstrap(c.settings,if local {bootstrap_runtime} else {.None}).offered
     if !d.pages.is_empty() && c.host_id==d.host && c.model_revision==d.revision &&
-        locale.locale==d.language && d.local==local && d.windows==platform_windows { return }
+        locale.locale==d.language && d.local==local && d.windows==platform_windows && d.bootstrap_offered==offered { return }
     d.pages.clear()
     d.heading=std.text.upper(locale.text("Settings").to_owned())
     d.generation+=1
@@ -156,6 +158,7 @@ pub fn Directory.refresh(mut d:Directory,c:Connection,locale:Catalog,local:bool,
     d.language=locale.locale.clone()
     d.local=local
     d.windows=platform_windows
+    d.bootstrap_offered=offered
     for (group,id,label) in [
         ("Personal","profile","Profile"),("Personal","workspaces","Workspaces"),
         ("Personal","general","General"),("Personal","appearance","Appearance"),
@@ -187,7 +190,7 @@ pub fn Directory.refresh(mut d:Directory,c:Connection,locale:Catalog,local:bool,
         }
         d.add(id,locale.text(group).to_owned(),locale.text(label).to_owned(),.None)
     }
-    if runtime_choices(c.settings).offered {d.add("experimental",locale.text("About").to_owned(),locale.text("Experimental").to_owned(),.None)}
+    if offered {d.add("experimental",locale.text("About").to_owned(),locale.text("Experimental").to_owned(),.None)}
     d.phone_pages(locale)
     d.matches=search_settings(d.query,locale,d.search_options())
     if d.index(d.active).is_none() { d.active="general";d.detail=false }

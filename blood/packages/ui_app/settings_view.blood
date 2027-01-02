@@ -130,7 +130,7 @@ pub fn Model.resume_wide_settings(mut s:Model,scene:ui.Scene<Msg>) -> bool {
 pub fn Model.refresh_settings_directory(mut s:Model) {
     let windows=s.settings_windows_host()
     s.directory.material=s.native_material
-    s.directory.refresh(s.connection,s.catalog,s.local_runtime(),.Some(windows))
+    s.directory.refresh(s.connection,s.catalog,s.local_runtime(),.Some(windows),s.form.bootstrap_runtime.clone())
 }
 
 pub fn Model.open_options(mut s:Model,section:str,direct:bool) {

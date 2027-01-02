@@ -53,6 +53,13 @@ pub struct ProjectOptionsEnvironment {
     pub current: bool = false
 }
 
+@derive(Eq, Show)
+pub struct ProjectPluginChoice {
+    pub id: str
+    pub global_enabled: bool
+    pub override_state: str
+}
+
 pub struct ProjectOptionsRepo {
     pub id: str
     pub name: str
@@ -132,6 +139,11 @@ pub struct ProjectOptions {
     pub action_seq: u64 = 0
     pub search_pattern_draft: str = ""
     pub plugin_name_draft: str = ""
+    pub project_is_paired: bool = false
+    pub plugin_choices: Vec<ProjectPluginChoice> = []
+    priv plugin_cache_model: u64 = 0
+    priv plugin_cache_project: str = ""
+    priv plugin_cache_raw: str = ""
     pub add_repo_open: bool = false
     pub add_repo_path: str = ""
     pub relocate_open: bool = false
@@ -223,4 +235,57 @@ priv fn po_rebuild_environments(mut s: ProjectOptions, c: Connection) {
         result.push(ProjectOptionsEnvironment { project_id: row.id.clone(), machine, current: row.id == s.project_id })
     }
     s.environments = move result
+}
+
+/// Rebuild cached switchable project plugins only when host settings or project
+/// data change, never per render frame. Suppresses local plugin overrides only
+/// when the project itself lives on a paired remote host (`remoteServerId`),
+/// preserving plugin management for remote web/PWA/attached clients connected
+/// to the project's owning host.
+pub fn ProjectOptions.sync_plugins(mut s: ProjectOptions, c: Connection) {
+    if !s.open { return }
+    if s.plugin_cache_model == c.model_revision && s.plugin_cache_project == s.project_id && s.plugin_cache_raw == s.raw {
+        return
+    }
+    s.plugin_cache_model = c.model_revision
+    s.plugin_cache_project = s.project_id.clone()
+    s.plugin_cache_raw = s.raw.clone()
+    let .Some(data) = s.data else {
+        s.project_is_paired = false
+        s.plugin_choices.clear()
+        return
+    }
+    s.project_is_paired = !data.location.remote_server_id.is_empty()
+    if s.project_is_paired {
+        s.plugin_choices.clear()
+        return
+    }
+    let out: Vec<ProjectPluginChoice> = []
+    let seen = Set.new<str>()
+    let parsed: Option<()> = try {
+        let doc = std.json.Cursor.new(c.settings)
+        if doc.opt_field("installedPlugins")? is .Some(plugins) {
+            let cursor = plugins
+            while cursor.next_field()? is .Some(entry) {
+                let id = entry.key_str()?
+                let enabled = entry.value.bool_or("enabled", true)?
+                if !seen.insert(id.clone()) { continue }
+                let choice = if (data.plugins.any { e => e.id == id && e.value }) { "on" }
+                    else if (data.plugins.any { e => e.id == id && !e.value }) { "off" }
+                    else { "inherit" }
+                out.push(ProjectPluginChoice { id, global_enabled: enabled, override_state: choice })
+            }
+        }
+    }
+    let _ = parsed
+    for ov in data.plugins {
+        if seen.insert(ov.id.clone()) {
+            out.push(ProjectPluginChoice {
+                id: ov.id.clone(),
+                global_enabled: true,
+                override_state: if ov.value { "on" } else { "off" },
+            })
+        }
+    }
+    s.plugin_choices = move out
 }

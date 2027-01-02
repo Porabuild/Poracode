@@ -147,3 +147,61 @@ uint32_t pc_open_path(const uint8_t *input, size_t n) {
 #endif
 #endif
 }
+
+extern uint32_t pc_executable_path(uint8_t *, size_t);
+
+// Standalone runtime relaunch, invoked only after launch() has joined all
+// workers and released the host owner lease. Never touches armed update state.
+uint32_t pc_relaunch_self(void) {
+    uint8_t utf8[32768];
+    uint32_t n = pc_executable_path(utf8, sizeof(utf8) - 1);
+    if (!n || n >= sizeof(utf8)) return 0;
+    utf8[n] = 0;
+#ifdef _WIN32
+    wchar_t *exe = calloc(32768, sizeof(wchar_t));
+    wchar_t *cmd = calloc(32768, sizeof(wchar_t));
+    int ok = 0;
+    if (exe && cmd && native_path(exe, utf8, n)) {
+        int len = swprintf(cmd, 32768, L"\"%ls\"", exe);
+        STARTUPINFOW startup = {0};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process = {0};
+        ok = len > 0 && len < 32767 &&
+             CreateProcessW(exe, cmd, NULL, NULL, FALSE, CREATE_NEW_PROCESS_GROUP, NULL, NULL, &startup, &process);
+        if (ok) { CloseHandle(process.hThread); CloseHandle(process.hProcess); }
+    }
+    free(exe);
+    free(cmd);
+    return ok;
+#else
+    char exe[32768];
+    if (!native_path(exe, utf8, n)) return 0;
+    posix_spawnattr_t attr;
+    if (posix_spawnattr_init(&attr)) return 0;
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&attr, 0);
+    pid_t pid;
+    int ok = 0;
+#ifdef __APPLE__
+    const char *marker = strstr(exe, ".app/Contents/MacOS/");
+    if (marker) {
+        size_t app_len = (size_t)(marker - exe) + 4;
+        char app_path[32768];
+        if (app_len < sizeof(app_path)) {
+            memcpy(app_path, exe, app_len);
+            app_path[app_len] = 0;
+            char *args[] = {"/usr/bin/open", "-n", app_path, NULL};
+            ok = posix_spawn(&pid, args[0], NULL, &attr, args, environ) == 0;
+        }
+    } else {
+        char *args[] = {exe, NULL};
+        ok = posix_spawn(&pid, args[0], NULL, &attr, args, environ) == 0;
+    }
+#else
+    char *args[] = {exe, NULL};
+    ok = posix_spawn(&pid, args[0], NULL, &attr, args, environ) == 0;
+#endif
+    posix_spawnattr_destroy(&attr);
+    return ok;
+#endif
+}

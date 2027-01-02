@@ -67,7 +67,7 @@ test "Experimental runtime projects bootstrap frontend status, all fallback reas
         version: "0.9.10"
     }
     let tls_hostd = r#"{"bloodHelpersBackend":"rust","experimentalRuntime":{"available":true,"activeBackend":"rust","environmentOverride":false,"frontendAvailable":false}}"#
-    let merged = runtime_choices_with_bootstrap(tls_hostd, .Some(bootstrap))
+    let merged = runtime_choices_with_bootstrap(tls_hostd, .Some(bootstrap.clone()))
     assert merged.offered && merged.frontend.selected && merged.frontend.enabled && !merged.frontend.pending
     assert merged.frontend.status == "Active: Blood"
 
@@ -88,4 +88,16 @@ test "Experimental runtime projects bootstrap frontend status, all fallback reas
 
     let stable = runtime_choices(r#"{"bloodHelpersBackend":"rust","bloodFrontend":false,"experimentalRuntime":{"available":false,"activeBackend":"rust","environmentOverride":false,"frontendAvailable":false}}"#)
     assert !stable.offered && !stable.backend.enabled && !stable.frontend.enabled
+
+    // TLS loopback bootstrap_runtime makes Experimental visible in the local sidebar,
+    // while remote sessions ignore local bootstrap_runtime.
+    let c = provide { std.sys.Host } { selection_connection()? }
+    c.settings = "{}"
+    let d = Directory {}
+    d.refresh(c, Catalog.source(), true, .None, .None)
+    assert d.index("experimental").is_none()
+    d.refresh(c, Catalog.source(), true, .None, .Some(bootstrap.clone()))
+    assert d.index("experimental").is_some()
+    d.refresh(c, Catalog.source(), false, .None, .Some(bootstrap))
+    assert d.index("experimental").is_none()
 }
