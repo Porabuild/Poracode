@@ -2,11 +2,11 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood) · `UPSTREAM(blood/native-line-inset)`
 
-Version `0.0.28` · Platforms macOS Metal, Linux Vulkan, Windows D3D12 (native text renderers) · Status Reproduced ([#13331](https://github.com/anomalyco/blood/issues/13331))
+Version `0.0.30` · Platforms macOS Metal, Linux Vulkan, Windows D3D12 (native text renderers) · Status Reproduced ([#13331](https://github.com/anomalyco/blood/issues/13331))
 
 ## Root cause
 
-In Blood `0.0.28`, `pkg/ui/ui_clips.h` (`ui_line_inset`) distributes extra leading on untrimmed explicit-`line_height` runs (`trim_line_height: false`, `0x80000000` in `Font.run_style()`) proportionally to `baseline / natural` (~78% top, 22% bottom) instead of CSS's 50/50 half-leading `(h + asc - desc) * 0.5`. On 12/18px single-line text (such as `InlineAlert` rows in `kit-surfaces`), this shifts glyphs downward by ~1.0–1.5 pt (`3 px` at 2×) relative to Chromium/Electron and `ui.web`.
+In Blood `0.0.30`, `pkg/ui/ui_clips.h` (`ui_line_inset`) distributes extra leading on untrimmed explicit-`line_height` runs (`trim_line_height: false`, `0x80000000` in `Font.run_style()`) proportionally to `baseline / natural` (~78% top, 22% bottom) instead of CSS's 50/50 half-leading `(h + asc - desc) * 0.5`. On 12/18px single-line text (such as `InlineAlert` rows in `kit-surfaces`), this shifts glyphs downward by ~1.0–1.5 pt (`3 px` at 2×) relative to Chromium/Electron and `ui.web`.
 
 ## Minimal repro
 

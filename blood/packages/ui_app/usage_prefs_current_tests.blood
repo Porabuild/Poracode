@@ -30,7 +30,7 @@ test "current host page separates tracked rows from collapsed more providers and
     assert h.find("$tracked/rows/#0/body").is_some()
     assert h.find("$tracked/rows/#0/top/text/chips").is_none()
     let window_bar = "$tracked/rows/#0/body/windows/window-0/bar"
-    assert up_value(h, window_bar) == "12%"
+    assert a11y_value(h, window_bar) == "12%"
     let .Some(bar_flags) = h.flags(window_bar) else { assert false; return }
     assert (bar_flags & ui.READ_ONLY) != 0u8
     assert h.click(expand)
@@ -148,13 +148,13 @@ test "current host refresh cadence saves global intervals and per-provider overr
     let refresh = "$root/scopes/host/body/refresh/group/interval"
     let edit = "$refresh/number/edit"
     assert h.speak(edit).contains("Auto-refresh interval in minutes, 0 to turn off")
-    assert up_value(h, edit) == "5"
+    assert a11y_value(h, edit) == "5"
     assert h.click("$refresh/number/increment/action")
     h.redraw()
     assert h.model.prefs.pending && h.model.prefs.key == "usage"
     let _ = up_settings_write(mut h)?
     assert state.usage_policy(h.model.connection.settings).refresh_interval_minutes == 6u64
-    assert up_value(h, edit) == "6"
+    assert a11y_value(h, edit) == "6"
     let tracked = "$root/scopes/host/body/tracked"
     let placeholder = "$tracked/rows/#0/top/actions/cadence/input/placeholder/text"
     assert h.find(placeholder).is_some()
@@ -165,7 +165,7 @@ test "current host refresh cadence saves global intervals and per-provider overr
     assert h.model.prefs.pending && h.model.prefs.key == "usage"
     let _ = up_settings_write(mut h)?
     assert state.usage_policy(h.model.connection.settings).refresh_interval_minutes == 30u64
-    assert up_value(h, edit) == "30"
+    assert a11y_value(h, edit) == "30"
 
     for (input, expected) in [("1", 2u64), ("999", 120u64)] {
         up_replace_input(mut h, edit, input)
@@ -174,7 +174,7 @@ test "current host refresh cadence saves global intervals and per-provider overr
         assert h.model.prefs.pending && h.model.prefs.key == "usage"
         let _ = up_settings_write(mut h)?
         assert state.usage_policy(h.model.connection.settings).refresh_interval_minutes == expected
-        assert up_value(h, edit) == "$expected"
+        assert a11y_value(h, edit) == "$expected"
     }
 
     let cadence = "$tracked/rows/#0/top/actions/cadence/input/edit"
@@ -186,7 +186,7 @@ test "current host refresh cadence saves global intervals and per-provider overr
     let written = up_settings_write(mut h)?
     assert written.contains("\"providerRefreshIntervals\":{\"alpha\":10}")
     assert state.usage_policy(h.model.connection.settings).provider_minutes("alpha") is .Some(10)
-    assert up_value(h, cadence) == "10"
+    assert a11y_value(h, cadence) == "10"
     assert h.find("$tracked/rows/#0/top/actions/cadence/input/placeholder/text").is_none()
 
     up_replace_input(mut h, cadence, "")
@@ -204,9 +204,9 @@ test "current host refresh cadence saves global intervals and per-provider overr
     let _ = up_settings_write(mut h)?
     let policy = state.usage_policy(h.model.connection.settings)
     assert !policy.auto_refresh && policy.refresh_interval_minutes == 120u64
-    assert up_value(h, edit) == "0"
+    assert a11y_value(h, edit) == "0"
     assert h.find(placeholder).is_some()
-    assert up_value(h, "$tracked/rows/#0/top/actions/cadence/input/edit").is_empty()
+    assert a11y_value(h, "$tracked/rows/#0/top/actions/cadence/input/edit").is_empty()
     }
 }
 

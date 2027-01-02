@@ -1,10 +1,10 @@
 # poradiff
 
-A code and diff viewer for Blood 0.0.28. The [Pierre Diffs API](https://diffs.com/docs) inspired the layout, annotation and review model. Blood's diff and syntax packages supply line edits, patch parsing and lexing. The core has no UI, storage or network capabilities.
+A code and diff viewer for Blood 0.0.30. The [Pierre Diffs API](https://diffs.com/docs) inspired the layout, annotation and review model. Blood's diff and syntax packages supply line edits, patch parsing and lexing. The core has no UI, storage or network capabilities.
 
 ## Using the packages
 
-Add `"libs/poradiff/*"` to the workspace members. Reference `Dep { name: "poradiff" }` from a logic package and `Dep { name: "poradiff.ui" }` from a Blood UI package. The adapter uses PoraUI 0.4.0. Both can run on native platforms and WebAssembly.
+Add `"libs/poradiff/*"` to the workspace members. Reference `Dep { name: "poradiff" }` from a logic package and `Dep { name: "poradiff.ui" }` from a Blood UI package. The adapter uses PoraUI 0.5.0. Both can run on native platforms and WebAssembly.
 
 ```blood
 let patch = poradiff.FileDiff.from_files("index.ts", before, after)?

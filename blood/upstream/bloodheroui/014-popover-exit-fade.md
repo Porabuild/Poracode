@@ -1,8 +1,8 @@
 # Let a popover close without an exit fade
 
-[Porabuild/PoraUI](https://github.com/Porabuild/PoraUI/tree/v0.4.0) · `UPSTREAM(bloodheroui/popover-exit-fade)`
+[Porabuild/PoraUI](https://github.com/Porabuild/PoraUI/tree/v0.5.0) · `UPSTREAM(bloodheroui/popover-exit-fade)`
 
-Version `0.4.0` · Platforms Desktop and Wasm · Status API gap
+Version `0.5.0` · Platforms Desktop and Wasm · Status API gap
 
 ## Root cause
 

@@ -44,7 +44,7 @@ Run `blood test --guard poradrag` and `blood test --guard poradrag.ui` from a wo
 
 Version 1 exposes `poradrag_abi_version`, `poradrag_split` and `poradrag_reorder`. The split preview accepts start percent, signed delta, extent, minimum and an inversion flag (0 or 1). The reorder operation takes distinct UTF-8 IDs separated and terminated by NUL, zero-based source and final indices and a disjoint caller-owned output buffer. It accepts up to 4096 items of 1–4096 bytes each and 65536 bytes in total. Invalid input returns zero. A short buffer is untouched and the required byte count is returned.
 
-Run the example on macOS with Blood 0.0.25, a C compiler and Node. Use a `.so` suffix for the shared object on Linux.
+Run the example on macOS with Blood 0.0.30, a C compiler and Node. Use a `.so` suffix for the shared object on Linux.
 
 ```sh
 out="$(mktemp -d)"

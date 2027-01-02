@@ -518,13 +518,7 @@ priv fn tp_font_case_missing() -> bool needs { std.sys.Fs } fails { std.sys.IoEr
     assert missing.find(detail_path).is_some()
     // The hint is drawn as a decorative child and announced exactly once
     // by the selectable option, so assistive focus stays on that option.
-    let .Some(option)=missing.scene.a11y.node(poraui.scene.id(saved_option)) else {assert false;return false}
-    // UPSTREAM(blood/utf8-speech): Unavailable font tests preserve the em dash in the selected value.
-    let bytes=missing.scene.a11y.curr.name_bytes()
-    let start=option.value_at.to_u64()
-    let end=start+option.value_len.to_u64()
-    assert end<=bytes.len()
-    assert std.text.from_utf8_slice(bytes[start..end])?=="Unavailable — using default"
+    assert missing.speak(saved_option).contains(", Unavailable — using default")
     assert missing.speak(detail_path).is_empty()
     assert missing.model.terminal_prefs.values.font_family=="Removed Mono"
     assert missing.model.terminal_prefs.fonts.options("Removed Mono")[2].detail==state.TerminalFontDetail.Unavailable

@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46) · `UPSTREAM(blood/frost-coverage)`
 
-Version `0.0.28` · Platforms macOS Metal · Status Confirmed bug ([#13177](https://github.com/anomalyco/blood/issues/13177))
+Version `0.0.30` · Platforms macOS Metal · Status Confirmed bug ([#13177](https://github.com/anomalyco/blood/issues/13177))
 
 ## Root cause
 

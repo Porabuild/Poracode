@@ -111,11 +111,7 @@ test "desktop link handoff shows pairing progress in the icon slot and disables 
     assert h.find("page/pair/icon").is_none() && h.find("page/pair/progress").is_some()
     let _=h.settle(200)
     let .Some(node)=h.scene.a11y.node(poraui.scene.id(send)) else {assert false;return}
-    // UPSTREAM(blood/utf8-speech): Desktop link handoff checks the actual UTF-8 label and the spoken state separately.
-    let bytes=h.scene.a11y.curr.name_bytes()
-    let at=node.label_at.to_u64()
-    assert std.text.from_utf8_slice(bytes[at..at+node.label_len.to_u64()])?=="Pairing…"
-    assert h.speak(send).ends_with(", button, Busy, dimmed")
+    assert h.speak(send)=="Pairing…, button, Busy, dimmed"
     assert (node.flags&ui.DISABLED)!=0u8
     assert h.model.link.is_empty()
     let .Some(req)=h.model.connection.take() else {assert false;return}

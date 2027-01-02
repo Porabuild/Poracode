@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46) · `UPSTREAM(blood/web-tracking)`
 
-Version `0.0.28` · Platforms WebGPU and Canvas 2D · Status Confirmed gap ([#13178](https://github.com/anomalyco/blood/issues/13178))
+Version `0.0.30` · Platforms WebGPU and Canvas 2D · Status Confirmed gap ([#13178](https://github.com/anomalyco/blood/issues/13178))
 
 ## Root cause
 

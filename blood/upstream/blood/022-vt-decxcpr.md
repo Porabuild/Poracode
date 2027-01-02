@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46) · `UPSTREAM(blood/vt-decxcpr)`
 
-Version `0.0.28` · Platforms Portable VT on desktop and Wasm · Status API gap ([#10617](https://github.com/anomalyco/blood/issues/10617))
+Version `0.0.30` · Platforms Portable VT on desktop and Wasm · Status API gap ([#10617](https://github.com/anomalyco/blood/issues/10617))
 
 ## Root cause
 

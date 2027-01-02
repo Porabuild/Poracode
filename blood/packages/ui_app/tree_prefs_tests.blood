@@ -74,17 +74,8 @@ priv fn twu_open(surface: Surface, width: f32, height: f32, remote: bool, mode: 
     move h
 }
 
-// UPSTREAM(blood/utf8-speech): twu_label and twu_value decode the real localized names and values.
-priv fn twu_label(h: poraui.scene.Harness<Model, Msg>, path: str) -> str {
-    let .Some(node) = h.scene.a11y.node(poraui.scene.id(path)) else { return "" }
-    let bytes = h.scene.a11y.curr.name_bytes()
-    let at = node.label_at.to_u64()
-    let end = at + node.label_len.to_u64()
-    if end > bytes.len() { return "" }
-    std.text.from_utf8_slice(bytes[at..end]) ?? ""
-}
-
-priv fn twu_value(h: poraui.scene.Harness<Model, Msg>, path: str) -> str {
+/// Reads a node's raw accessible value.
+priv fn a11y_value(h: poraui.scene.Harness<Model, Msg>, path: str) -> str {
     let .Some(node) = h.scene.a11y.node(poraui.scene.id(path)) else { return "" }
     let bytes = h.scene.a11y.curr.name_bytes()
     let at = node.value_at.to_u64()
@@ -286,7 +277,7 @@ test "worktree base folder picker is enabled on a remote desktop and opens the h
     assert h.find("$modal/body/results/list/dir/#0/item/action").is_some()
     assert h.find("$modal/body/results/list/dir/#1/item/action").is_some()
     assert h.find("$modal/body/results/list/file/#0/name").is_some()
-    assert twu_label(h, "$modal/body/nav/path/label") == "/Users/zoë"
+    assert h.speak("$modal/body/nav/path/label") == "/Users/zoë, text"
     assert h.find("$modal/body/actions/use/action").is_some()
     assert (h.flags("$modal/body/actions/use/action") ?? 0u8) & ui.DISABLED == 0u8
     assert h.click("$modal/body/actions/cancel/action")
@@ -343,8 +334,8 @@ test "worktree base folder picker browses a host's folders in a browser" {
     assert h.model.connection.accept(retry, 200, "{\"result\":$result}", "")
     h.model.update_tree_prefs()
     h.redraw()
-    assert twu_label(h, "$modal/body/nav/path/label") == "/Users/zoë"
-    assert twu_label(h, "$modal/body/results/list/dir/#0/item/action").contains("项目")
+    assert h.speak("$modal/body/nav/path/label") == "/Users/zoë, text"
+    assert h.speak("$modal/body/results/list/dir/#0/item/action") == "项目, button"
     assert h.speak("$modal/body/results/list/dir/#1/item/action").contains(".config")
     assert h.find("$modal/body/results/list/file/#0/name").is_some()
     assert h.speak("$modal/body/nav/up/action").contains("Up one level")
@@ -356,7 +347,7 @@ test "worktree base folder picker browses a host's folders in a browser" {
     assert h.model.connection.accept(enter, 200, "{\"result\":$project_page}", "")
     h.model.update_tree_prefs()
     h.redraw()
-    assert twu_label(h, "$modal/body/nav/path/label").contains("/Users/zoë/项目")
+    assert h.speak("$modal/body/nav/path/label") == "/Users/zoë/项目, text"
     assert h.speak("$modal/body/results/list/dir/#0/item/action").contains("src")
     h.input(.Focus(poraui.scene.id("$modal/body/search-row/search/input/edit")))
     h.input(.Commit { text: "zzz" })
@@ -382,7 +373,7 @@ test "worktree base folder picker browses a host's folders in a browser" {
     assert h.model.connection.accept(first_match, 200, "{\"result\":$src_page}", "")
     h.model.update_tree_prefs()
     h.redraw()
-    assert twu_label(h, "$modal/body/nav/path/label").contains("/Users/zoë/项目/src")
+    assert h.speak("$modal/body/nav/path/label") == "/Users/zoë/项目/src, text"
     assert h.click("$modal/body/nav/up/action")
     h.redraw()
     let .Some(up_req) = h.model.connection.take() else { assert false; return }
@@ -410,7 +401,7 @@ test "worktree base folder picker browses a host's folders in a browser" {
     h.redraw()
     assert !h.model.prefs.pending && !h.model.prefs.failed
     assert h.model.tree_prefs.view().base_path == "/Users/zoë"
-    assert twu_value(h, choose) == "/Users/zoë"
+    assert a11y_value(h, choose) == "/Users/zoë"
     assert (h.flags("$page/group/base-folder/control/restore/action") ?? 0u8) & ui.DISABLED == 0u8
 }
 

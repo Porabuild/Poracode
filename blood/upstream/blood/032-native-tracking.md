@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood) · `UPSTREAM(blood/native-tracking)`
 
-Version `0.0.28` · Platforms Native desktop · Status Reproduced on macOS
+Version `0.0.30` · Platforms Native desktop · Status Reproduced on macOS
 
 ## Root cause
 

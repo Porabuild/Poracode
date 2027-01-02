@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood) · `UPSTREAM(blood/web-secondary-click)`
 
-Version `0.0.28` · Platforms Wasm browser and PWA · Status Confirmed gap
+Version `0.0.30` · Platforms Wasm browser and PWA · Status Confirmed gap
 
 ## Root cause
 

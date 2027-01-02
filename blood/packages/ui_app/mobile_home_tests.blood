@@ -87,7 +87,7 @@ test "compact home harness lists active threads flat and opens one through its c
     assert h.speak(first).contains("Thread w2")
     // The title button owns the row semantics. The project is its
     // accessible value and also a separately painted decorative caption.
-    assert twu_value(h,first)=="Poracode"
+    assert a11y_value(h,first)=="Poracode"
     assert file_row_text(h.scene.slab.v.decl,"$base/#0/item/info/project/caption/label")=="Poracode"
     assert h.click(first)
     h.redraw()
@@ -282,7 +282,7 @@ test "compact home harness keeps cached remote threads and targets a reachable p
     h.redraw()
     assert h.model.mobile_home.compose_project == "local-1"
     assert h.speak("surface/workspace/body/threads/thread/#0/open").contains("Thread r1")
-    assert twu_value(h,"surface/workspace/body/threads/thread/#0/open")=="Mac Poracode"
+    assert a11y_value(h,"surface/workspace/body/threads/thread/#0/open")=="Mac Poracode"
     assert file_row_text(h.scene.slab.v.decl,"surface/workspace/body/threads/thread/#0/item/info/project/caption/label")=="Mac Poracode"
     assert h.speak("surface/workspace/body/threads/thread/#1/open").contains("Thread p1")
     assert h.click("surface/workspace/body/dock/compose/new/action")

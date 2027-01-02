@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46) · `UPSTREAM(blood/shadow-ink)`
 
-Version `0.0.28` · Platforms WebGPU, Canvas 2D and native UI · Status API gap ([#5379](https://github.com/anomalyco/blood/issues/5379))
+Version `0.0.30` · Platforms WebGPU, Canvas 2D and native UI · Status API gap ([#5379](https://github.com/anomalyco/blood/issues/5379))
 
 ## Root cause
 

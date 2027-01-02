@@ -22,14 +22,9 @@ test "desktop usage rail uses host inventory, reserves overflow and keeps the ac
     assert h.speak("$root/overflow/target").contains("+9")
     assert h.model.usage_rail.all[2].id=="id-2"
     assert h.model.usage_rail.all[2].open_label=="Agent 2 usage — open usage panel"
-    // Access.speak flattens non-ASCII bytes for its diagnostic. Assert
-    // the complete UTF-8 name that is actually handed to each platform.
     let .Some(control)=h.scene.a11y.node(poraui.scene.id("$root/account/#2/target")) else {assert false;return}
     assert control.role is .Button && control.flags==0
-    // UPSTREAM(blood/utf8-speech): Quota rail reads the full name containing an em dash.
-    let bytes=h.scene.a11y.curr.name_bytes()
-    let at=control.label_at.to_u64()
-    assert std.text.from_utf8_slice(bytes[at..at+control.label_len.to_u64()])?=="Agent 2 usage — open usage panel"
+    assert h.speak("$root/account/#2/target")=="Agent 2 usage — open usage panel, button"
     assert h.find("$rail/heading/environment/action").is_none()
     assert h.click("$root/account/#2/target")
     h.redraw()

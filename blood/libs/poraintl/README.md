@@ -1,6 +1,6 @@
 # Poraintl
 
-Zero-dependency internationalization (i18n) for Blood 0.0.28, C11, and
+Zero-dependency internationalization (i18n) for Blood 0.0.30, C11, and
 import-free WebAssembly. Apache-2.0. The portable `poraintl` core has
 `caps: []` and zero external package dependencies. It compiles GNU gettext /
 Lingui `.po` files into a flat binary catalog (`PINT` v1), canonicalizes
@@ -81,7 +81,7 @@ buffers never mutate caller memory and still report the exact required size.
 Prepare localized strings once with `poraintl.ui.prepare_plain(text, theme)`
 or `poraintl.ui.prepare_rich(locale, pattern, args, theme, tag_style)` (or
 reuse scratch memory via `poraintl.ui.RichBuffer`). Render into any Blood
-0.0.28 `ui.View<Msg>` with `poraintl.ui.message(mut v, key, msg, on_link, on_slot)`:
+0.0.30 `ui.View<Msg>` with `poraintl.ui.message(mut v, key, msg, on_link, on_slot)`:
 
 - Maps inline tags via `TagStyle` (`Plain`, `Bold`, `Italic`, `Code`,
   `Link(u64)`, `Custom(u32)`).
@@ -152,7 +152,7 @@ Poracode `en`/`uk` `.po` catalogs vs `@lingui/format-po` + precompiled
 
 ## Reproduce
 
-Requires Blood 0.0.28, a C11 compiler (`cc`), `wasm-ld`, and Node 26+. The
+Requires Blood 0.0.30, a C11 compiler (`cc`), `wasm-ld`, and Node 26+. The
 Blood packages and ABI test have zero JS dependencies; `differential.mjs`
 and `benchmarks/run.mjs` optionally compare against `@lingui/format-po`,
 `@lingui/core`, and `@lingui/message-utils` when present in the repository
@@ -161,7 +161,7 @@ Native/Wasm checks).
 
 ```sh
 out=$(mktemp -d)
-export PATH="$HOME/.blood/toolchains/v0.0.28:$PATH"
+export PATH="$HOME/.blood/toolchains/v0.0.30:$PATH"
 export BLOOD_DB="$out/store" BLOOD_CACHE_DIR="$out/cache" BLOOD_PKG_CACHE="$out/pkg"
 sh build.sh "$out"
 blood check

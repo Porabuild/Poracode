@@ -63,7 +63,7 @@ priv fn shadow_box_peak(w:f32,h:f32,py:f32,blur:f32,dy:f32) -> f32 {
 }
 
 /// The rounded-box GPU approximation assumes infinite straight edges.
-/// Blood 0.0.28 also masks box shadows inside the casting quad's own
+/// Blood 0.0.30 also masks box shadows inside the casting quad's own
 /// fill_cov, so a full-size sharp caster clips rounded corners. Cast wide
 /// popover shadows from a sharp sibling rect strictly inset inside the
 /// rounded corner arc (a >= r*(1 - 1/sqrt(2))) with exact Gaussian peak

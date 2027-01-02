@@ -330,7 +330,7 @@ fn bind_families(mut v:ui.View<Msg>,faces:u16) {
     }
 }
 
-/// Blood 0.0.28 splits extra leading on untrimmed line_height runs by
+/// Blood 0.0.30 splits extra leading on untrimmed line_height runs by
 /// baseline/natural (~78/22) on native renderers instead of CSS 50/50
 /// half-leading. Keep native text vertically centered like CSS while
 /// preserving the authored line-height minimum box height.

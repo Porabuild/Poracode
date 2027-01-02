@@ -1,6 +1,6 @@
 # Koralist
 
-Variable-height list geometry and a keyed viewport for Blood 0.0.28, C and
+Variable-height list geometry and a keyed viewport for Blood 0.0.30, C and
 WebAssembly. Apache-2.0. The portable core needs no capabilities, UI toolkit,
 runtime service or global registry. Each list owns its own measurements.
 
