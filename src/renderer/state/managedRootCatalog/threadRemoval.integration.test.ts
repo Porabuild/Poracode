@@ -152,12 +152,17 @@ it("opens a cold GUI thread while done worktrees are being removed, even when on
   const cleanup = Promise.withResolvers<void>();
   const fetchImpl = globalThis.fetch;
   const removals: Array<{ path: string; body: unknown }> = [];
+  // The host answers a removal only once it has finished, which for eight
+  // worktrees can outlast `waitFor` on a loaded runner.
+  const answers: Promise<Response>[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     const path = new URL(String(url)).pathname;
     if (path.startsWith("/api/threads/done-") && path.endsWith("/command")) {
       const rawBody = typeof init?.body === "string" ? init.body : undefined;
       removals.push({ path, body: rawBody ? (JSON.parse(rawBody) as unknown) : undefined });
-      await cleanup.promise;
+      const answer = cleanup.promise.then(() => fetchImpl(url, init));
+      answers.push(answer);
+      return answer;
     }
     return fetchImpl(url, init);
   });
@@ -183,6 +188,7 @@ it("opens a cold GUI thread while done worktrees are being removed, even when on
   } finally {
     cleanup.resolve();
     await vi.waitFor(() => expect(removals).toHaveLength(1));
+    await Promise.allSettled(answers);
     await vi.waitFor(() => expect(rootThreads()).toHaveLength(2));
     await vi.waitFor(() => expect(toastDanger).toHaveBeenCalledWith(failure));
   }

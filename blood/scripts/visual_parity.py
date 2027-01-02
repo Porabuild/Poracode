@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 
+import live_checks
 import visual_fixture
 import visual_ports
 
@@ -29,6 +30,7 @@ KIT_SCENES = tuple(KIT_REGISTRY)
 KIT_SURFACES = ("electron", "desktop-pwa", "mobile-pwa")
 SIZES = ("1440x900", "1280x800", "390x844")
 BREAKPOINTS = ("767x844", "768x844", "889x844", "890x844")
+SCREENSHOT_SIZES = (*SIZES, *BREAKPOINTS, "540x720")
 
 
 def run(args, *, env, label):
@@ -45,6 +47,7 @@ def run(args, *, env, label):
 def prepare_reference(env):
     # A previous build can outlive a renderer fix in the same worktree.
     # Never use the stale client as the visual reference after a style change.
+    TMP.mkdir(exist_ok=True, parents=True)
     index = TMP / "pwa/index.html"
     sources = (REPO / "src/renderer", REPO / "src/shared")
     if not index.is_file() or any(
@@ -180,20 +183,27 @@ def full_app(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", type=Path)
-    parser.add_argument("--size", choices=(*SIZES,*BREAKPOINTS,"540x720"), nargs="+")
+    parser.add_argument("--size", choices=(*SCREENSHOT_SIZES, *live_checks.SIZES), nargs="+")
     parser.add_argument("--kit", action="store_true", help="compare every isolated kit fixture")
     parser.add_argument("--surface", choices=KIT_SURFACES, nargs="+")
     parser.add_argument("--backend", choices=("webgpu", "canvas"), nargs="+")
     parser.add_argument("--variant", nargs="+", help="capture only these variants of a single kit scene")
     parser.add_argument("--guard-kit", action="store_true", help="lint and run the fixture guards before capture")
-    parser.add_argument("--theme", choices=("dark", "light"), nargs="+", default=["dark", "light"])
-    parser.add_argument("--scene", choices=(*SCENES, *DEEP, *KIT_SCENES), nargs="+")
+    parser.add_argument("--theme", choices=("dark", "light"), nargs="+")
+    parser.add_argument("--scene", choices=tuple(dict.fromkeys((*SCENES, *DEEP, *KIT_SCENES, *live_checks.SCENES))), nargs="+")
     parser.add_argument("--verify-browser", action="store_true", help="verify the browser panel against the disposable Electron owner")
     parser.add_argument("--verify-fork", action="store_true", help="exercise the last tools capture against a disposable owner")
     parser.add_argument("--deep", action="store_true", help="desktop interaction and destructive intent checks")
     parser.add_argument("--update-budget", action="store_true", help="record new contexts and tighten measured limits")
     parser.add_argument("--verify-live-chrome", action="store_true", help="verify real macOS traffic lights")
+    live_checks.add_arguments(parser)
     args = parser.parse_args()
+    themes, args.theme = args.theme, args.theme or ["dark", "light"]
+    live_checks.validate(parser, args, SCREENSHOT_SIZES)
+    if live_checks.selected(args):
+        raise SystemExit(live_checks.run(args, themes, repo=REPO, prepare_reference=prepare_reference))
+    if any(s not in (*SCENES, *DEEP, *KIT_SCENES) for s in args.scene or []):
+        parser.error("That scene belongs to --verify-responsive or --verify-motion")
     args.deep = args.deep or any(s in DEEP for s in args.scene or [])
     if args.deep or args.verify_live_chrome:
         if args.session or args.kit or args.verify_browser or args.verify_fork:
