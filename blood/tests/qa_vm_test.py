@@ -1,6 +1,7 @@
 """Verify SwiftVM cleanup and ownership without touching a real machine."""
 from pathlib import Path
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -19,6 +20,13 @@ class DisposableVmTest(unittest.TestCase):
         self.failure = None
         self.enterContext(patch.object(qa_vm, "inventory", side_effect=lambda: dict(self.items)))
         self.enterContext(patch.object(qa_vm, "run", side_effect=self.invoke))
+        self.enterContext(patch.object(qa_vm.subprocess, "run", side_effect=self.command))
+
+    def command(self, args, **_):
+        # discard() calls swiftvm directly to capture stderr. Keep it off real machines.
+        self.assertEqual(args[:2], ["swiftvm", "delete"])
+        self.invoke("delete", args[2])
+        return subprocess.CompletedProcess(args, 0, "", "")
 
     def invoke(self, action, machine, *args):
         self.calls.append(action)
