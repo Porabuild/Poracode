@@ -29,7 +29,9 @@ test "pageDriver v2 single-eval builder and picker protocol/script enforce versi
     assert script.contains("window.__poracode_picker_cancel")
     assert script.contains("attachShadow({mode:'closed'})")
     assert script.contains("mousemove")
-    assert script.contains("requestAnimationFrame(()=>requestAnimationFrame")
+    assert script.contains("if(payload.kind!=='picked'||document.hidden){commit();return;}")
+    assert script.contains("visibilitychange")
+    assert script.contains("raf1=requestAnimationFrame(()=>{raf2=requestAnimationFrame(commit);})")
     assert script.contains("Click to pick element - Esc to cancel")
     assert script.contains("poracode-picker://commit")
 }

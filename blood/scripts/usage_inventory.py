@@ -81,7 +81,7 @@ function parseBalanceRules() {
   };
 }
 
-function parseTabUrlRule(fn) {
+function parseTabUrlRule(id, fn) {
   if (typeof fn !== "function") return undefined;
   const src = fn.toString();
   const param = src.match(/searchParams\.get\("([^"]+)"\)/)?.[1];
@@ -93,20 +93,27 @@ function parseTabUrlRule(fn) {
       origin = loginConfigsSrc.match(new RegExp(`const\\s+${varName}\\s*=\\s*"([^"]+)"`))?.[1];
     }
   }
-  if (!origin || !param) return undefined;
+  if (!origin || !param) {
+    throw new Error(`Failed to extract validateTabUrl rule for usage login provider: ${id}`);
+  }
   return { origin, requiredQueryParam: param };
 }
 
-function parseSessionProbe(fn) {
+function parseSessionProbe(id, fn) {
   if (typeof fn !== "function") return undefined;
   const src = fn.toString();
   if (src.includes("isAlibabaConsoleSessionCandidate")) {
     const fnBody = loginConfigsSrc.match(/function\s+isAlibabaConsoleSessionCandidate[\s\S]*?\n\}/)?.[0] ?? "";
     const names = [...fnBody.matchAll(/names\.has\("([^"]+)"\)/g)].map((m) => m[1]);
+    const requiredAll = names.slice(0, 1);
+    const requiredAny = names.slice(1);
+    if (requiredAll.length === 0 || requiredAny.length === 0) {
+      throw new Error(`Failed to extract cookie_set session probe for usage login provider: ${id}`);
+    }
     return {
       kind: "cookie_set",
-      requiredAll: names.slice(0, 1),
-      requiredAny: names.slice(1),
+      requiredAll,
+      requiredAny,
     };
   }
   if (src.includes("isOpenCodeSessionLive")) {
@@ -118,7 +125,18 @@ function parseSessionProbe(fn) {
     const signedOutFn = openCodeWebSrc.match(/export function looksSignedOut[\s\S]*?\n\}/)?.[0] ?? "";
     const signedOutMarkers = [...signedOutFn.matchAll(/lower\.includes\((['"`])(.+?)\1\)/g)].map((m) => m[2]);
     const idPrefix = openCodeWebSrc.match(/startsWith\("([^"]+)"\)/)?.[1] ?? "";
-    const timeoutMs = Number(openCodeWebSrc.match(/timeoutMs:\s*([\d_]+)/)?.[1]?.replaceAll("_", "") ?? "5000");
+    const timeoutMs = Number(openCodeWebSrc.match(/timeoutMs:\s*([\d_]+)/)?.[1]?.replaceAll("_", "") ?? "0");
+    if (
+      !serverId ||
+      cookieFilterNames.length === 0 ||
+      !endpoint ||
+      !origin ||
+      signedOutMarkers.length === 0 ||
+      !idPrefix ||
+      !(timeoutMs > 0)
+    ) {
+      throw new Error(`Failed to extract http_server_fn session probe for usage login provider: ${id}`);
+    }
     return {
       kind: "http_server_fn",
       cookieFilterNames,
@@ -134,7 +152,10 @@ function parseSessionProbe(fn) {
   if (src.includes("isQoderSessionLive")) {
     const endpoint = qoderCollectorSrc.match(/QODER_USAGES_ENDPOINT\s*=\s*"([^"]+)"/)?.[1] ?? "";
     const origin = endpoint ? new URL(endpoint).origin : "";
-    const timeoutMs = Number(qoderCollectorSrc.match(/timeoutMs:\s*([\d_]+)/)?.[1]?.replaceAll("_", "") ?? "15000");
+    const timeoutMs = Number(qoderCollectorSrc.match(/timeoutMs:\s*([\d_]+)/)?.[1]?.replaceAll("_", "") ?? "0");
+    if (!endpoint || !origin || !(timeoutMs > 0)) {
+      throw new Error(`Failed to extract http_status_2xx session probe for usage login provider: ${id}`);
+    }
     return {
       kind: "http_status_2xx",
       endpoint,
@@ -144,7 +165,7 @@ function parseSessionProbe(fn) {
       timeoutMs,
     };
   }
-  return undefined;
+  throw new Error(`Unsupported validateSession probe for usage login provider: ${id}`);
 }
 
 const balanceTiming = parseBalanceTiming();
@@ -191,10 +212,10 @@ for (const [id, cfg] of Object.entries(PROVIDER_CONFIGS)) {
       pattern: cfg.authCookiePattern.source,
       tokens: [],
     };
-    const tabUrlRule = parseTabUrlRule(cfg.validateTabUrl);
+    const tabUrlRule = parseTabUrlRule(id, cfg.validateTabUrl);
     if (tabUrlRule) row.validateTabUrl = tabUrlRule;
     if (cfg.captureUrlParams) row.captureUrlParams = cfg.captureUrlParams;
-    const probe = parseSessionProbe(cfg.validateSession);
+    const probe = parseSessionProbe(id, cfg.validateSession);
     if (probe) row.sessionProbe = probe;
   }
   rows.push(row);
@@ -220,3 +241,19 @@ def stage(repo: Path, destination: Path) -> None:
         json.dumps(rows, separators=(",", ":")), encoding="utf-8")
     (destination / "usage-login-catalog.json").write_text(
         json.dumps(payload["loginRows"], separators=(",", ":")), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    import sys
+    import tempfile
+
+    repo_root = Path(__file__).resolve().parents[2]
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        out = Path(tmp_dir)
+        stage(repo_root, out)
+        catalog = json.loads((out / "usage-catalog.json").read_text(encoding="utf-8"))
+        login_catalog = json.loads((out / "usage-login-catalog.json").read_text(encoding="utf-8"))
+        if not catalog or not login_catalog:
+            raise SystemExit("Empty usage catalog or usage-login catalog")
+        if "--check" in sys.argv:
+            print(f"usage_inventory OK: {len(catalog)} collectors, {len(login_catalog)} login configs")

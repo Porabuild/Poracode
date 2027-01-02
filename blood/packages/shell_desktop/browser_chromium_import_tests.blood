@@ -78,7 +78,11 @@ test "chromiumImportSources, Crypto, and Service cover roots, PBKDF2/CBC/GCM, co
         let (ek, ab) = parse_chromium_local_state("{\"os_crypt\":{\"encrypted_key\":\"RFBBUEk=\",\"app_bound_encrypted_key\":\"v20\"}}")
         assert ek == .Some("RFBBUEk=") && ab
 
-        // Keychain / keyring command builders and hostdb-writer stdio request.
+        // Keychain / keyring command builders, Windows & POSIX path containment, and hostdb-writer stdio request.
+        assert path_contained_in("/Users/dev/Chrome/Default", "/Users/dev/Chrome")
+        assert !path_contained_in("/Users/dev/Chrome2/Default", "/Users/dev/Chrome")
+        assert path_contained_in("C:\\Users\\dev\\AppData\\Local\\Google\\Chrome\\User Data\\Default", "C:\\Users\\dev\\AppData\\Local\\Google\\Chrome\\User Data")
+        assert !path_contained_in("C:\\Users\\dev\\AppData\\Local\\Google\\Chrome\\User Data2\\Default", "C:\\Users\\dev\\AppData\\Local\\Google\\Chrome\\User Data")
         assert chromium_keychain_args("Chrome Safe Storage").len() == 4
         assert chromium_secret_tool_args("chrome").len() == 3
         assert chromium_kwallet_args("Chrome Safe Storage", "Chrome Keys", "kdewallet").len() == 5

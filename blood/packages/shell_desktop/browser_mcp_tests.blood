@@ -29,6 +29,9 @@ test "browserMcpTools and perform enforce annotations, schemas, aliases, fail-cl
     assert validate_perform_payload("{\"steps\":[{\"action\":\"click\",\"steps\":[]}]}", [], false, false).is_err()
     assert validate_perform_payload("{\"steps\":[{\"action\":\"click\"},{\"action\":\"select\"}]}", ["select"], false, false).is_err()
     assert validate_perform_payload("{\"steps\":[{\"action\":\"click\"}]}", ["snapshot"], false, false).is_err()
+    assert validate_perform_payload("{\"steps\":[{\"action\":\"click\"}]}", ["inspect"], false, false).is_err()
+    assert validate_perform_payload("{\"observe\":\"none\",\"steps\":[{\"action\":\"press\"}]}", ["key"], false, false).is_err()
+    assert validate_perform_payload("{\"observe\":\"none\",\"steps\":[{\"action\":\"type\"}]}", ["keyboard_type"], false, false).is_err()
     assert validate_perform_payload("{\"observe\":\"none\",\"steps\":[{\"action\":\"click\"}]}", ["snapshot"], false, false).is_ok()
     // Fail-closed eval & data access inside perform batches; wait with empty/absent js is allowed.
     assert validate_perform_payload("{\"steps\":[{\"action\":\"eval\",\"js\":\"1\"}]}", [], false, true).is_err()
@@ -75,11 +78,14 @@ test "browserMcpIngress enforces fail-closed policy, HTTP methods, parse errors,
         // Fail-closed defaults!
         assert !ingress.allow_eval && !ingress.allow_data_access
 
-        // HTTP method validation (OPTIONS -> 204, GET -> 405) and malformed JSON -> 400 / -32700.
+        // HTTP method & host validation (non-loopback OPTIONS -> 403, loopback OPTIONS -> 204, GET -> 405 + Allow: POST) and malformed JSON -> 400 / -32700.
+        let bad_opt = McpHttpRequest { method: "OPTIONS", path: "/mcp", host: "evil.test:48100" }
+        assert mcp_ingress_handle_http(ingress, bad_opt, { _, _, _ => McpToolResult {} }).status == 403
         let opt_req = McpHttpRequest { method: "OPTIONS", path: "/mcp", host: "127.0.0.1:48100" }
         assert mcp_ingress_handle_http(ingress, opt_req, { _, _, _ => McpToolResult {} }).status == 204
         let get_req = McpHttpRequest { method: "GET", path: "/mcp", host: "127.0.0.1:48100" }
-        assert mcp_ingress_handle_http(ingress, get_req, { _, _, _ => McpToolResult {} }).status == 405
+        let get_res = mcp_ingress_handle_http(ingress, get_req, { _, _, _ => McpToolResult {} })
+        assert get_res.status == 405 && get_res.allow == "POST"
         let bad_json = McpHttpRequest {
             method: "POST", path: "/mcp", host: "127.0.0.1:48100"
             authorization: "Bearer ${ingress.master_token}", body: "{not valid json"

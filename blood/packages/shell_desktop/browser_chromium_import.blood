@@ -263,12 +263,10 @@ priv fn is_chromium_profile_dir_name(name: str) -> bool {
 
 priv fn path_contained_in(child_resolved: str, root_resolved: str) -> bool {
     if child_resolved == root_resolved { return false }
-    let prefix = if root_resolved.ends_with("/") || root_resolved.ends_with("\\") {
-        root_resolved.clone()
-    } else {
-        "$root_resolved/"
+    if root_resolved.ends_with("/") || root_resolved.ends_with("\\") {
+        return child_resolved.starts_with(root_resolved)
     }
-    child_resolved.starts_with(prefix)
+    child_resolved.starts_with("$root_resolved/") || child_resolved.starts_with("$root_resolved\\")
 }
 
 /// Discover Chromium browser profiles on disk without ever touching OS Keychain.

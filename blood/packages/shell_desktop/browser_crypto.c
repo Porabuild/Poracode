@@ -301,8 +301,8 @@ static int ensure_private_dirs_w(const wchar_t *path, SECURITY_ATTRIBUTES *sa) {
                 DWORD err = GetLastError();
                 if (err != ERROR_ALREADY_EXISTS) return 0;
                 DWORD attr = GetFileAttributesW(buf);
-                if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY) ||
-                    (attr & FILE_ATTRIBUTE_REPARSE_POINT)) return 0;
+                /* Allow redirected/OneDrive ancestor mount points; enforce strict reparse check on leaf. */
+                if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) return 0;
             }
             buf[i] = saved;
         }
@@ -313,6 +313,8 @@ static int ensure_private_dirs_w(const wchar_t *path, SECURITY_ATTRIBUTES *sa) {
         DWORD attr = GetFileAttributesW(buf);
         if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY) ||
             (attr & FILE_ATTRIBUTE_REPARSE_POINT)) return 0;
+        if (sa && sa->lpSecurityDescriptor &&
+            !SetFileSecurityW(buf, DACL_SECURITY_INFORMATION, sa->lpSecurityDescriptor)) return 0;
     }
     return 1;
 }

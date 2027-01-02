@@ -41,7 +41,7 @@ pub struct McpHttpRequest {
 pub struct McpHttpResponse {
     pub status: u64
     pub body: str
-    pub session_grant_header: bool = false
+    pub allow: str = ""
 }
 
 /// Core state machine shared by `BrowserMcpIngress` (`server_id = "browser"`)
@@ -374,12 +374,15 @@ priv fn mcp_ingress_handle_http(
     if base_path != "/mcp" {
         return McpHttpResponse { status: 404, body: "{\"error\":\"Not found\"}" }
     }
+    if !is_valid_mcp_host(req.host, m.port) {
+        return McpHttpResponse { status: 403, body: "{\"error\":\"Unauthorized\"}" }
+    }
     let method = std.text.ascii_upper_str(req.method.trim())
     if method == "OPTIONS" {
         return McpHttpResponse { status: 204, body: "" }
     }
     if method != "POST" {
-        return McpHttpResponse { status: 405, body: "{\"error\":\"Method not allowed\"}" }
+        return McpHttpResponse { status: 405, body: "{\"error\":\"Method not allowed\"}", allow: "POST" }
     }
     if req.body.len() > MCP_MAX_BODY_BYTES {
         return McpHttpResponse { status: 413, body: "{\"error\":\"Payload too large\"}" }

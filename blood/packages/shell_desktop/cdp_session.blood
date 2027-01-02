@@ -324,10 +324,25 @@ priv fn match_regex_or_substring(text: str, filter: str, ci_fallback: bool) -> b
 
 priv fn net_cap_list(n: NetworkCapture, filter: str, limit: u64) -> Vec<NetworkRequestEntry> {
     let cap = clamp_wait_ms(limit, 100, 1, NETWORK_BUFFER_SIZE)
+    let f = filter.trim()
     let matched: Vec<NetworkRequestEntry> = []
-    for entry in n.entries {
-        if match_regex_or_substring(entry.url, filter, true) {
-            matched.push(entry.clone())
+    if f.is_empty() {
+        for entry in n.entries { matched.push(entry.clone()) }
+    } else if parse_slash_regex(f) is .Some((pattern, icase)) {
+        if (try regex.compile_pcre_with(pattern, regex.PcreOptions { case_insensitive: icase })) is .Ok(re) {
+            for entry in n.entries {
+                if re.captures_at(entry.url, 0u64).is_some() { matched.push(entry.clone()) }
+            }
+        } else {
+            let low = std.text.ascii_lower_str(f)
+            for entry in n.entries {
+                if std.text.ascii_lower_str(entry.url).contains(low) { matched.push(entry.clone()) }
+            }
+        }
+    } else {
+        let low = std.text.ascii_lower_str(f)
+        for entry in n.entries {
+            if std.text.ascii_lower_str(entry.url).contains(low) { matched.push(entry.clone()) }
         }
     }
     let start = if matched.len() > cap { matched.len() - cap } else { 0u64 }

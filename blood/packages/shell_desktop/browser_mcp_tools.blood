@@ -160,6 +160,13 @@ priv fn slice_has_str(items: [str], needle: str) -> bool {
     false
 }
 
+priv fn disabled_tools_blocks(disabled_tools: [str], norm_action: str) -> bool {
+    for entry in disabled_tools {
+        if normalize_disabled_tool_entry(entry) == norm_action { return true }
+    }
+    false
+}
+
 /// Returns true when a JSON object has a non-empty string `js` field.
 priv fn has_non_empty_js_field(cur: std.json.Cursor) -> bool {
     match try cur.get_field("js") {
@@ -235,7 +242,7 @@ priv fn validate_perform_payload(
         if !is_page_tool_name(action) {
             return .Err("Unsupported perform action: $action")
         }
-        if slice_has_str(disabled_tools, action) || slice_has_str(disabled_tools, "chrome_$action") {
+        if disabled_tools_blocks(disabled_tools, action) {
             return .Err("Tool disabled by Poracode: $action")
         }
         if tool_policy_violation(action, elem, allow_eval, allow_data_access) is .Some(err) {
@@ -248,7 +255,7 @@ priv fn validate_perform_payload(
         }
     }
     if steps.is_empty() { return .Err("perform requires at least 1 step") }
-    if observe != "none" && (slice_has_str(disabled_tools, "snapshot") || slice_has_str(disabled_tools, "chrome_snapshot")) {
+    if observe != "none" && disabled_tools_blocks(disabled_tools, "snapshot") {
         return .Err("Tool disabled by Poracode: snapshot; use observe:none")
     }
     .Ok(PerformPlan { observe: move observe, steps: move steps })
