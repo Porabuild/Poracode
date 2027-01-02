@@ -195,6 +195,7 @@ pub(super) fn permission_normalizer(
     config: &super::ProviderSessionConfig,
 ) -> Option<PermissionShape> {
     match provider_id {
+        "antigravity" => Some(Box::new(super::antigravity_acp::normalize_permission)),
         "commandcode" => Some(Box::new(super::commandcode_acp::question_from_input)),
         "fx" => Some(Box::new(super::fx_acp::file_approval_title)),
         "gemini" => {

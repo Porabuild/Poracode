@@ -1,0 +1,134 @@
+namespace supervisor_host_providers
+
+priv fn make_antigravity_adapter() -> Result<LiveProviderAdapter, str> {
+    let disp = provider_registry.dispatcher("[]", false) catch { err => return .Err(err.message()) }
+    let plan = disp.resolve("antigravity") catch { err => return .Err(err.message()) }
+    open_adapter_for_plan(plan, AdapterLaunchSpec { provider_id: "antigravity", cwd: "/work/repo" })
+}
+
+priv fn open_acp_adapter(mut adapter: LiveProviderAdapter, modes_json: str, config_json: str) -> Result<(), str> {
+    let _ = adapter.begin_initialize(AdapterLaunchSpec { provider_id: "antigravity", cwd: "/work/repo" }, 1)?
+    adapter.ack_outbound_write()?
+    let _ = adapter.feed_inbound_line(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}}}}"#, 2)?
+    let _ = adapter.acp_client.session_new("/work/repo", []) catch { err => return .Err(err.describe()) }
+    adapter.ack_outbound_write()?
+    let line = "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"s1\",\"modes\":$modes_json,\"configOptions\":$config_json}}"
+    let _ = adapter.feed_inbound_line(line, 3)?
+    .Ok(())
+}
+
+test "antigravity launch flags cover full bypass and terminal modes" {
+    for policy in ["never", "bypassPermissions", "yolo", "dontAsk"] {
+        assert antigravity_launch_flags(hostdb.tagged("approvalPolicy", policy), true) == ["--dangerously-skip-permissions"]
+    }
+    assert antigravity_launch_flags(hostdb.tagged("approvalPolicy", "auto"), true).is_empty()
+    assert antigravity_launch_flags(hostdb.tagged("approvalPolicy", "auto"), false) == ["--mode", "auto"]
+    let plan_sandbox = hostdb.record([("mode", .Str("plan")), ("approvalPolicy", .Str("auto")), ("sandboxMode", .Str("sandbox"))])
+    assert antigravity_launch_flags(plan_sandbox, false) == ["--mode", "plan", "--sandbox"]
+    let term_yolo = hostdb.tagged("approvalPolicy", "yolo")
+    assert antigravity_launch_flags(term_yolo, false) == ["--dangerously-skip-permissions"]
+}
+
+test "antigravity passive detection profile omits unverified auto mode" {
+    let profile = detection_profile("antigravity")
+    let .Some(entry) = find_capability("antigravity") else { assert false; return }
+    let caps = profile.capabilities(entry, false)
+    let policies = caps.array_at("approvalPolicies") ?? []
+    assert policies.len() == 3
+    for p in policies { assert !p.is_text("id", "auto") }
+}
+
+test "acp mode switches to auto when offered and completes via config option" {
+    let .Ok(adapter) = make_antigravity_adapter() else { assert false; return }
+    let modes = r#"{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"accept-edits"},{"id":"auto"},{"id":"plan"}]}"#
+    let opts = r#"[{"id":"mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default"},{"value":"accept-edits"},{"value":"auto"},{"value":"plan"}]}]"#
+    assert open_acp_adapter(mut adapter, modes, opts).is_ok()
+    assert adapter.can_resume_session
+
+    let cfg = hostdb.tagged("approvalPolicy", "auto")
+    let .Ok(.Send(frame)) = adapter.acp_modes.prepare_turn(mut adapter.acp_client, "s1", cfg) else { assert false; return }
+    assert frame.contains("session/set_config_option") && frame.contains("\"value\":\"auto\"")
+    assert adapter.ack_outbound_write().is_ok()
+    let reply = r#"{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"mode","category":"mode","type":"select","currentValue":"auto","options":[{"value":"default"},{"value":"accept-edits"},{"value":"auto"},{"value":"plan"}]}]}}"#
+    let .Ok(events) = adapter.feed_inbound_line(reply, 4) else { assert false; return }
+    assert events.len() == 1 && events[0].contains("acp_mode_ready")
+    assert adapter.acp_modes.current == .Some("auto")
+    assert adapter.acp_modes.prepare_turn(mut adapter.acp_client, "s1", cfg) is .Ok(.Ready)
+}
+
+test "unavailable auto mode reports fallback and syncs thread config" {
+    let .Ok(adapter) = make_antigravity_adapter() else { assert false; return }
+    let modes = r#"{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"accept-edits"},{"id":"plan"}]}"#
+    let opts = r#"[{"id":"mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default"},{"value":"accept-edits"},{"value":"plan"}]}]"#
+    assert open_acp_adapter(mut adapter, modes, opts).is_ok()
+
+    let cfg = hostdb.tagged("approvalPolicy", "auto")
+    let .Ok(.Fallback { requested, kept, frame, warn }) = adapter.acp_modes.prepare_turn(mut adapter.acp_client, "s1", cfg) else {
+        assert false; return
+    }
+    assert requested == "auto" && kept == "default" && frame.is_none() && warn
+    let .Ok(.Fallback { warn: second_warn, .. }) = adapter.acp_modes.prepare_turn(mut adapter.acp_client, "s1", cfg) else {
+        assert false; return
+    }
+    assert !second_warn
+    acp_apply_mode_config(mut cfg, kept, adapter.acp_modes.available())
+    assert cfg.is_text("approvalPolicy", "default") && cfg.is_text("mode", "agent")
+}
+
+test "refused auto mode emits warning while unsafe refusal fails closed" {
+    let .Ok(adapter) = make_antigravity_adapter() else { assert false; return }
+    let modes = r#"{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"auto"},{"id":"plan"}]}"#
+    let opts = r#"[{"id":"mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default"},{"value":"auto"},{"value":"plan"}]}]"#
+    assert open_acp_adapter(mut adapter, modes, opts).is_ok()
+
+    let cfg = hostdb.tagged("approvalPolicy", "auto")
+    assert adapter.acp_modes.prepare_turn(mut adapter.acp_client, "s1", cfg) is .Ok(.Send(_))
+    assert adapter.ack_outbound_write().is_ok()
+    let err_line = r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"Terminal sandbox unavailable"}}"#
+    let .Ok(events) = adapter.feed_inbound_line(err_line, 4) else { assert false; return }
+    assert events.len() == 3
+    assert events[0].contains("acp_mode_synced") && events[0].contains("default")
+    assert events[1].contains("warning") && events[1].contains("Terminal sandbox unavailable")
+    assert events[2].contains("acp_mode_ready")
+
+    // Refusing a stricter mode (plan) must fail closed.
+    let plan_cfg = hostdb.record([("mode", .Str("plan")), ("approvalPolicy", .Str("auto"))])
+    assert adapter.acp_modes.prepare_turn(mut adapter.acp_client, "s1", plan_cfg) is .Ok(.Send(_))
+    assert adapter.ack_outbound_write().is_ok()
+    let plan_err = r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32602,"message":"plan refused"}}"#
+    assert adapter.feed_inbound_line(plan_err, 5) is .Err(_)
+}
+
+test "antigravity permission normalization mirrors command line and auto review reason" {
+    let .Ok(adapter) = make_antigravity_adapter() else { assert false; return }
+    adapter.remote_session_id = .Some("s1")
+    let line = r#"{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"c1","kind":"execute","title":"git push origin main","rawInput":{"CommandLine":"git push origin main","BypassSandbox":true}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}],"_meta":{"antigravity":{"autoReview":{"reason":"Pushing to a remote repository is irreversible."}}}}}"#
+    let .Some(ev_str) = permission_event(line, adapter) else { assert false; return }
+    let .Some(ev) = hostdb.read_json(ev_str) else { assert false; return }
+    assert ev.is_text("requestType", "command_execution_approval")
+    let details = ev.copy_at("payload").copy_at("details")
+    assert details.copy_at("input").is_text("command", "git push origin main")
+    assert details.is_text("decisionReason", "Pushing to a remote repository is irreversible.")
+}
+
+test "host auto approve answers plain requests only when not natively bypassing" {
+    let .Ok(adapter) = make_antigravity_adapter() else { assert false; return }
+    let modes = r#"{"currentModeId":"default","availableModes":[{"id":"default"}]}"#
+    assert open_acp_adapter(mut adapter, modes, "[]").is_ok()
+    let never = hostdb.tagged("approvalPolicy", "never")
+
+    // Native bypass (--dangerously-skip-permissions) never auto-answers in host.
+    adapter.acp_modes.bypassing = true
+    assert adapter.acp_modes.prepare_turn(mut adapter.acp_client, "s1", never) is .Ok(.Ready)
+    assert !adapter.acp_modes.auto_approve
+
+    // Without native bypass, host auto-approves plain permission requests (not questions).
+    adapter.acp_modes.bypassing = false
+    assert adapter.acp_modes.prepare_turn(mut adapter.acp_client, "s1", never) is .Ok(.Ready)
+    assert adapter.acp_modes.auto_approve
+    let req = r#"{"jsonrpc":"2.0","id":11,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t1","title":"Run ls"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Deny","kind":"reject_once"}]}}"#
+    let events: Vec<str> = []
+    handle_acp_request(mut adapter, mut events, req, "session/request_permission", std.json.Value.from_u64(11))
+    assert events.is_empty()
+    assert adapter.outbound is .Some(reply) && reply.contains("\"optionId\":\"yes\"")
+}

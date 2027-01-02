@@ -41,11 +41,19 @@ pub fn ThreadSessionService.open_wire_session(mut svc: ThreadSessionService, thr
     let cwd = svc.entries[idx].worktree_path.clone()
     match svc.entries[idx].adapter.lane {
         .AcpGeneric | .GrokAcp | .AntigravityAcp => {
+            svc.entries[idx].adapter.acp_modes.bypassing = config.is_true("_acpBypassing")
             let resume = svc.entries[idx].adapter.remote_session_id.clone()
             let servers = launch_acp_servers(config)?
             let frame = try {
-                if resume is .Some(id) { svc.entries[idx].adapter.acp_client.session_load(id, cwd, servers)? }
-                else { svc.entries[idx].adapter.acp_client.session_new(cwd, servers)? }
+                if resume is .Some(id) {
+                    if svc.entries[idx].adapter.can_resume_session {
+                        svc.entries[idx].adapter.acp_client.session_resume(id, cwd, servers)?
+                    } else {
+                        svc.entries[idx].adapter.acp_client.session_load(id, cwd, servers)?
+                    }
+                } else {
+                    svc.entries[idx].adapter.acp_client.session_new(cwd, servers)?
+                }
             } catch { err => return .Err(err.describe()) }
             .Ok(encode_json_line(move frame))
         },

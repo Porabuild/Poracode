@@ -708,13 +708,16 @@ pub fn parse_antigravity_model_variants_output(
     out
 }
 
-fn cli_approval_policies() -> Vec<Value> {
-    vec![
+fn cli_approval_policies(include_auto: bool) -> Vec<Value> {
+    let mut policies = vec![
         json!({ "id": "default", "label": "Request Review" }),
         json!({ "id": "accept-edits", "label": "Accept Edits" }),
-        json!({ "id": "auto", "label": "Auto" }),
-        json!({ "id": "yolo", "label": "Trusted" }),
-    ]
+    ];
+    if include_auto {
+        policies.push(json!({ "id": "auto", "label": "Auto" }));
+    }
+    policies.push(json!({ "id": "yolo", "label": "Trusted" }));
+    policies
 }
 
 fn thread_title_commands() -> Vec<Value> {
@@ -935,12 +938,18 @@ fn probe_with_auth_context_and_login_timeout(
         (None, None, None)
     };
 
+    let live_auto_supported = live_acp_out.as_ref().is_some_and(|acp| {
+        acp.approval_policies
+            .iter()
+            .any(|policy| policy["id"].as_str() == Some("auto"))
+    });
+
     let mut cli_caps = ProbedCapabilities {
         modes: Some(vec!["agent".to_owned(), "plan".to_owned()]),
-        approval_policies: Some(cli_approval_policies()),
+        approval_policies: Some(cli_approval_policies(live_auto_supported)),
         default_approval_policy: Some("yolo".to_owned()),
         bypass_permissions: Some(json!({ "approvalPolicy": "yolo" })),
-        auto_approval: Some(json!({ "approvalPolicy": "auto" })),
+        auto_approval: live_auto_supported.then(|| json!({ "approvalPolicy": "auto" })),
         supports_resume: Some(true),
         supports_one_shot: Some(true),
         supports_direct_input: Some(true),
@@ -1018,15 +1027,16 @@ fn probe_with_auth_context_and_login_timeout(
         runtime_label: Some("ACP".to_owned()),
         show_runtime_label_in_picker: Some(false),
         modes: Some(vec!["agent".to_owned(), "plan".to_owned()]),
+        // Auto requires the OS terminal sandbox and an eligible account; only
+        // advertise it once a live `agy acp` probe confirms it is offered.
         approval_policies: Some(vec![
             json!({ "id": "default", "label": "Default" }),
             json!({ "id": "accept-edits", "label": "Accept edits" }),
-            json!({ "id": "auto", "label": "Auto" }),
             json!({ "id": "never", "label": "Trusted" }),
         ]),
         default_approval_policy: Some("never".to_owned()),
         bypass_permissions: Some(json!({ "approvalPolicy": "never" })),
-        auto_approval: Some(json!({ "approvalPolicy": "auto" })),
+        auto_approval: None,
         supports_resume: Some(true),
         supports_one_shot: Some(false),
         supports_direct_input: Some(true),
@@ -1486,8 +1496,10 @@ mod tests {
         assert_eq!(gui["modelEfforts"]["gemini-pro-orchestrator"], json!([]));
         assert_eq!(
             gui["approvalPolicies"].as_array().expect("policies").len(),
-            4
+            3
         );
+        assert!(gui.get("autoApproval").is_none());
+        assert!(status.capabilities.auto_approval.is_none());
     }
 
     #[test]
@@ -1676,6 +1688,10 @@ if (args[0] === 'acp' && args[1] === '--app-data-dir' && args[2] === 'antigravit
             json!([])
         );
         assert_eq!(gui["autoApproval"], json!({ "approvalPolicy": "auto" }));
+        assert_eq!(
+            status.capabilities.auto_approval,
+            Some(json!({ "approvalPolicy": "auto" }))
+        );
         assert_eq!(gui["defaultApprovalPolicy"], "never");
         assert!(
             gui["approvalPolicies"]
@@ -1683,6 +1699,75 @@ if (args[0] === 'acp' && args[1] === '--app-data-dir' && args[2] === 'antigravit
                 .expect("policies")
                 .iter()
                 .any(|p| p["id"] == "never")
+        );
+    }
+
+    #[test]
+    fn live_probe_without_auto_mode_omits_auto_on_both_chat_and_cli() {
+        const FAKE_AGY_NO_AUTO: &str = r#"
+const args = process.argv.slice(2);
+if (args[0] === 'login' && args[1] === '--status') {
+  process.exit(0);
+}
+if (args[0] === '--help') {
+  process.stderr.write('  --effort  Reasoning effort (low|medium|high)\n');
+  process.exit(0);
+}
+if (args[0] === 'models') {
+  process.stdout.write('gemini-4-neon-high\tGemini Neon (High)\n');
+  process.exit(0);
+}
+if (args[0] === 'acp' && args[1] === '--app-data-dir' && args[2] === 'antigravity-acp') {
+  const modes = [
+    { id: 'default', name: 'Default' },
+    { id: 'accept-edits', name: 'Accept edits' },
+    { id: 'plan', name: 'Plan' },
+  ];
+  require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+    const { id, method } = JSON.parse(line);
+    const reply = (result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
+    if (method === 'initialize') {
+      reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } } });
+    } else if (method === 'session/new') {
+      reply({
+        sessionId: 'probe-win',
+        modes: { currentModeId: 'default', availableModes: modes },
+        configOptions: [
+          { id: 'model', category: 'model', type: 'select', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon', name: 'Gemini Neon' }] },
+          { id: 'mode', category: 'mode', type: 'select', currentValue: 'default', options: modes.map((m) => ({ value: m.id, name: m.name })) },
+        ],
+      });
+    } else if (method === 'session/close') {
+      reply({});
+      process.exit(0);
+    }
+  });
+} else {
+  process.exit(9);
+}
+"#;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let binary = write_node_agy_fixture(dir.path(), FAKE_AGY_NO_AUTO);
+        let status =
+            probe_with_auth_context(Some(&binary), Some("1.6.6"), false, Some(dir.path()), None);
+        assert!(status.capabilities.auto_approval.is_none());
+        assert!(
+            !status
+                .capabilities
+                .approval_policies
+                .as_ref()
+                .expect("cli policies")
+                .iter()
+                .any(|p| p["id"] == "auto")
+        );
+        let gui = &status.runtime_variants.as_ref().expect("variants")["acp"]["capabilities"];
+        assert!(gui.get("autoApproval").is_none());
+        assert!(
+            !gui["approvalPolicies"]
+                .as_array()
+                .expect("gui policies")
+                .iter()
+                .any(|p| p["id"] == "auto")
         );
     }
 

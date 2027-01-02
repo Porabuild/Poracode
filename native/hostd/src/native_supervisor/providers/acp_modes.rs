@@ -133,12 +133,29 @@ fn allows_no_more(posture: &Posture<'_>, current: Option<&str>, target: &str) ->
     wanted == 3 || current.and_then(freedom).is_some_and(|kept| kept <= wanted)
 }
 
+/// Outcome of applying the thread's permission posture to the ACP session.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum Applied {
+    /// The session is in a mode matching the requested posture.
+    Matched,
+    /// The agent does not offer the requested non-default policy, so the
+    /// session ran in a stricter fallback mode instead.
+    Fallback { requested: String, kept: String },
+}
+
 /// A mode switch that did not happen.
 pub(super) struct Refused {
     pub(super) message: String,
     /// The agent answered no, and the mode it kept allows no more than the one
     /// asked for.
     pub(super) harmless: bool,
+    /// The mode the session stayed in when known.
+    pub(super) kept: Option<String>,
+}
+
+/// Whether `policy` names the agent's baseline interactive mode.
+fn is_default_policy(policy: &str) -> bool {
+    matches!(key(policy).as_str(), "default" | "agent" | "code")
 }
 
 /// The mode selector among the session's config options.
@@ -210,30 +227,48 @@ impl SessionModes {
         session_id: &str,
         client: &mut AcpBackend<R, W>,
         handler: &mut dyn AcpClientHandler,
-    ) -> Result<(), Refused> {
-        let Some(target) = (profile.resolve)(posture, &self.available(options.as_ref())) else {
-            return Ok(());
+    ) -> Result<Applied, Refused> {
+        let available = self.available(options.as_ref());
+        let Some(target) = (profile.resolve)(posture, &available) else {
+            return Ok(Applied::Matched);
         };
-        if self
+        let unavailable = posture
+            .policy
+            .filter(|policy| {
+                !posture.plan
+                    && !posture.is_full_bypass()
+                    && !is_default_policy(policy)
+                    && !has_native(posture, &available)
+            })
+            .map(str::to_owned);
+        if !self
             .current
             .as_deref()
             .is_some_and(|current| key(current) == key(&target))
         {
-            return Ok(());
+            let config_id = mode_option(options.as_ref()).and_then(|o| o["id"].as_str());
+            let refreshed = client
+                .set_mode(session_id, config_id, &target, handler)
+                .map_err(|error| Refused {
+                    message: format!("The agent did not switch to {target} mode: {error}"),
+                    harmless: matches!(error, AcpClientError::Rpc { .. })
+                        && allows_no_more(posture, self.current.as_deref(), &target),
+                    kept: self.current.clone(),
+                })?;
+            if let Some(refreshed) = refreshed {
+                *options = Some(refreshed);
+            }
+            self.current = Some(target.clone());
         }
-        let config_id = mode_option(options.as_ref()).and_then(|o| o["id"].as_str());
-        let refreshed = client
-            .set_mode(session_id, config_id, &target, handler)
-            .map_err(|error| Refused {
-                message: format!("The agent did not switch to {target} mode: {error}"),
-                harmless: matches!(error, AcpClientError::Rpc { .. })
-                    && allows_no_more(posture, self.current.as_deref(), &target),
-            })?;
-        if let Some(refreshed) = refreshed {
-            *options = Some(refreshed);
+        if let Some(requested) = unavailable
+            && key(&target) != key(&requested)
+        {
+            return Ok(Applied::Fallback {
+                requested,
+                kept: target,
+            });
         }
-        self.current = Some(target);
-        Ok(())
+        Ok(Applied::Matched)
     }
 }
 

@@ -116,6 +116,7 @@ describe("permission picker Auto/Trusted rule", () => {
       kind: "toggle",
       label: "Auto",
       displayLabel: { message: "Auto" },
+      tooltip: { message: "Review on request" },
       iconKind: "permission",
       isSelected: false,
     });
@@ -129,6 +130,7 @@ describe("permission picker Auto/Trusted rule", () => {
     expect(trusted.permission).toMatchObject({
       kind: "toggle",
       label: "Trusted",
+      tooltip: { message: "No prompts" },
       isSelected: true,
     });
     (trusted.permission as ToggleControl).onChange?.(false);
@@ -162,6 +164,12 @@ describe("permission picker Auto/Trusted rule", () => {
       "Don't Ask",
       "Trusted",
     ]);
+    expect(menuOptions(permission).find((option) => option.id === "auto")?.hint).toBe(
+      "Review on request",
+    );
+    expect(menuOptions(permission).find((option) => option.id === "bypassPermissions")?.hint).toBe(
+      "No prompts",
+    );
   });
 
   it("selects Trusted (or Auto when Trusted is unavailable) when a new composer's provider default is hidden", () => {

@@ -25,17 +25,49 @@ priv fn send_input(ctx: hostd_http_v3.ServerContext, mut session: Session, mut s
     if session.input.len() + 12 * data.len() + 65536 > 4194304 {
         return .Err(failed("Terminal input queue is full."))
     }
-    let frame = if session.sidecar {
+    let frame = ""
+    let deferred_mode = false
+    if session.sidecar {
         let .Some(turn) = oscrypto.uuid() else { return .Err(failed("Turn unavailable.")) }
         session.active_turn = turn
-        supervisor_host_providers.sidecar_prompt(session.instance, data, session.active_turn, session.segments,
+        frame = supervisor_host_providers.sidecar_prompt(session.instance, data, session.active_turn, session.segments,
             session.before, session.launch_settings, session.local_profile)
     } else {
         let .Some(gen) = svc.active_generation(session.thread) else { return .Err(invalid("Session unavailable.")) }
-        let prompt = svc.begin_prompt(session.thread, gen, data, session.segments, hostd_core.now_unix_ms())
-        match prompt {
-            .Ok(line) => line,
+        let mode_step = match svc.prepare_acp_mode(session.thread, gen, session.before) {
+            .Ok(step) => step,
             .Err(e) => return .Err(hostd_repositories.domain_err(e.status, e.code, e.message)),
+        }
+        match move mode_step {
+            .Send(wire) => {
+                frame = wire
+                deferred_mode = true
+            },
+            .Fallback { requested, kept, frame: maybe_wire, warn } => {
+                supervisor_host_providers.acp_apply_mode_config(mut session.before, kept, svc.acp_available_modes(session.thread))
+                if warn && !session.delegated {
+                    let notice = hostdb.record([("type", .Str("warning")),
+                        ("message", .Str("This agent does not offer \"$requested\" mode in this environment; running in \"$kept\" mode instead. Switch to Trusted to run commands without approval prompts."))])
+                    let _ = persist_batch(ctx, mut svc, session, hostdb.J.Arr([notice]))
+                }
+                if maybe_wire is .Some(wire) {
+                    frame = wire
+                    deferred_mode = true
+                } else {
+                    let prompt = svc.begin_prompt(session.thread, gen, data, session.segments, hostd_core.now_unix_ms())
+                    frame = match prompt {
+                        .Ok(line) => line,
+                        .Err(e) => return .Err(hostd_repositories.domain_err(e.status, e.code, e.message)),
+                    }
+                }
+            },
+            .Ready => {
+                let prompt = svc.begin_prompt(session.thread, gen, data, session.segments, hostd_core.now_unix_ms())
+                frame = match prompt {
+                    .Ok(line) => line,
+                    .Err(e) => return .Err(hostd_repositories.domain_err(e.status, e.code, e.message)),
+                }
+            },
         }
     }
     if frame.len() + session.input.len() + 1 > 4194304 || (!session.delegated && !record_prompt(ctx, mut svc, mut session, data)) {
@@ -43,7 +75,11 @@ priv fn send_input(ctx: hostd_http_v3.ServerContext, mut session: Session, mut s
         session.deadline = 1
         return .Err(failed("Could not save the prompt."))
     }
-    session.segments = .Null
+    if deferred_mode {
+        session.pending_mode_prompt = .Some(data.clone())
+    } else {
+        session.segments = .Null
+    }
     if !queue_frame(mut session, frame) { return .Err(failed("Terminal input queue is full.")) }
     session.turn += 1
     session.emitted = false

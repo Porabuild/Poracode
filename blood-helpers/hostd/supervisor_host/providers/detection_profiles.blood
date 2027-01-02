@@ -103,6 +103,7 @@ pub fn detection_profile(kind: str) -> DetectionProfile {
             login: "agy",
             environment: [("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
             models: [("default", "Default")],
+            policies: [("default", "Default"), ("accept-edits", "Accept edits"), ("never", "Trusted")],
         },
         "commandcode" => DetectionProfile {
             variables: ["COMMAND_CODE_API_KEY", "COMMANDCODE_API_KEY"],

@@ -249,3 +249,194 @@ fn a_stop_while_the_process_restarts_cancels_the_waiting_turn() {
     );
     assert_eq!(sink.count("request.opened"), 0);
 }
+
+const AUTO_FALLBACK_AGENT: &str = r#"
+const lines = require('readline').createInterface({ input: process.stdin });
+const send = (message) =>
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+const offerAuto = process.env.OFFER_AUTO === '1';
+const refuseAuto = process.env.REFUSE_AUTO === '1';
+const modes = [
+  { id: 'default', name: 'Default' },
+  { id: 'accept-edits', name: 'Accept edits' },
+  ...(offerAuto ? [{ id: 'auto', name: 'Auto' }] : []),
+  { id: 'plan', name: 'Plan' },
+];
+let prompt;
+lines.on('line', (line) => {
+  const { id, method, params, result } = JSON.parse(line);
+  if (method === 'initialize') {
+    send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  } else if (method === 'session/new') {
+    send({
+      id,
+      result: {
+        sessionId: 's1',
+        modes: { currentModeId: 'default', availableModes: modes },
+        configOptions: [{
+          id: 'mode',
+          category: 'mode',
+          type: 'select',
+          currentValue: 'default',
+          options: modes.map((m) => ({ value: m.id, name: m.name })),
+        }],
+      },
+    });
+  } else if (method === 'session/set_config_option') {
+    if (refuseAuto && params.configId === 'mode' && params.value === 'auto') {
+      send({ id, error: { code: -32602, message: 'Terminal sandbox unavailable for Auto mode' } });
+    } else {
+      send({
+        id,
+        result: {
+          configOptions: [{
+            id: 'mode',
+            category: 'mode',
+            type: 'select',
+            currentValue: params.value,
+            options: modes.map((m) => ({ value: m.id, name: m.name })),
+          }],
+        },
+      });
+    }
+  } else if (method === 'session/prompt') {
+    prompt = id;
+    send({
+      id: 'ask',
+      method: 'session/request_permission',
+      params: {
+        sessionId: 's1',
+        toolCall: {
+          toolCallId: 't',
+          kind: 'execute',
+          title: 'git status',
+          rawInput: { CommandLine: 'git status', BypassSandbox: true },
+        },
+        options: [
+          { optionId: 'allow', kind: 'allow_once', name: 'Allow' },
+          { optionId: 'deny', kind: 'reject_once', name: 'Deny' },
+        ],
+        _meta: { antigravity: { autoReview: { reason: 'Needs host git config access.' } } },
+      },
+    });
+  } else if (id === 'ask') {
+    const update = {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: `answered=${result.outcome.optionId}` },
+    };
+    send({ method: 'session/update', params: { sessionId: 's1', update } });
+    send({ id: prompt, result: { stopReason: 'end_turn' } });
+  }
+});
+"#;
+
+fn open_antigravity_script(
+    script_body: &str,
+    policy: &str,
+    extra_env: &[(&str, &str)],
+) -> (Arc<dyn ProviderSessionHandle>, Arc<Sink>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("fixture");
+    let script = dir.path().join("agent.js");
+    std::fs::write(&script, script_body).expect("agent script");
+    let execd = Arc::new(
+        ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
+            .expect("direct execd"),
+    );
+    let mut config = ProviderSessionConfig::new(
+        "antigravity",
+        "thread",
+        dir.path().to_string_lossy().as_ref(),
+    )
+    .with_command_override("node")
+    .with_args_override(vec![script.to_string_lossy().into_owned()]);
+    config.approval_mode = Some(policy.to_owned());
+    for key in ["HOME", "USERPROFILE"] {
+        config
+            .env
+            .insert(key.to_owned(), dir.path().to_string_lossy().into_owned());
+    }
+    for (k, v) in extra_env {
+        config.env.insert((*k).to_owned(), (*v).to_owned());
+    }
+    let sink = Arc::new(Sink::default());
+    let session = open_acp_session(
+        &execd,
+        RuntimeLane::AntigravityAcp,
+        None,
+        &config,
+        Arc::clone(&sink) as Arc<dyn ProviderEventSink>,
+    )
+    .expect("session");
+    (session, sink, dir)
+}
+
+#[test]
+fn unavailable_auto_mode_warns_syncs_config_and_normalizes_antigravity_approval() {
+    let (session, sink, _dir) = open_antigravity_script(AUTO_FALLBACK_AGENT, "auto", &[]);
+    session
+        .start_turn("turn-1", "go", Some(&json!({"approvalPolicy": "auto"})))
+        .expect("enqueue");
+    let request = sink.wait("permission request", "request.opened", 1);
+    assert_eq!(request["requestType"], "command_execution_approval");
+    assert_eq!(
+        request["payload"]["details"]["input"]["command"],
+        "git status"
+    );
+    assert_eq!(
+        request["payload"]["details"]["decisionReason"],
+        "Needs host git config access."
+    );
+    session
+        .respond_server_request(
+            request["requestId"].as_str().expect("request id"),
+            json!({"optionId": "allow"}),
+        )
+        .expect("respond");
+    sink.wait("turn end", "turn.completed", 1);
+
+    let events = sink.events();
+    let warnings: Vec<_> = events.iter().filter(|e| e["type"] == "warning").collect();
+    assert_eq!(warnings.len(), 1, "events: {events:?}");
+    let msg = warnings[0]["message"].as_str().unwrap_or_default();
+    assert!(msg.contains("\"auto\"") && msg.contains("\"default\"") && msg.contains("Trusted"));
+    assert!(
+        events
+            .iter()
+            .any(|e| { e["type"] == "config.changed" && e["config"]["mode"] == "agent" })
+    );
+    session.close().expect("close");
+}
+
+#[test]
+fn refused_auto_mode_emits_warning_instead_of_failing_silently() {
+    let (session, sink, _dir) = open_antigravity_script(
+        AUTO_FALLBACK_AGENT,
+        "auto",
+        &[("OFFER_AUTO", "1"), ("REFUSE_AUTO", "1")],
+    );
+    session
+        .start_turn("turn-1", "go", Some(&json!({"approvalPolicy": "auto"})))
+        .expect("enqueue");
+    let request = sink.wait("permission request", "request.opened", 1);
+    session
+        .respond_server_request(
+            request["requestId"].as_str().expect("request id"),
+            json!({"optionId": "allow"}),
+        )
+        .expect("respond");
+    sink.wait("turn end", "turn.completed", 1);
+
+    let warnings: Vec<_> = sink
+        .events()
+        .into_iter()
+        .filter(|e| e["type"] == "warning")
+        .collect();
+    assert_eq!(warnings.len(), 1, "warnings: {warnings:?}");
+    assert!(
+        warnings[0]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Terminal sandbox unavailable")
+    );
+    session.close().expect("close");
+}

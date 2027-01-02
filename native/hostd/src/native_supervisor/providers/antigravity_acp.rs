@@ -51,6 +51,58 @@ pub(super) const MCP: McpAssumption = McpAssumption {
     stdio_may_fail: false,
 };
 
+/// Normalize an Antigravity `session/request_permission` payload before the
+/// shared approval card reads it: mirror PascalCase tool inputs (`CommandLine`,
+/// `Path`, …) and surface `_meta.antigravity.autoReview` escalation reasons.
+pub(super) fn normalize_permission(request: &mut Value) {
+    if let Some(raw_input) = request
+        .get_mut("toolCall")
+        .and_then(|call| call.get_mut("rawInput"))
+    {
+        super::antigravity_acp_shape::mirror_arguments(raw_input);
+    }
+    if let Some(reason) = auto_review_reason(request) {
+        request["_meta"]["decisionReason"] = json!(reason);
+    }
+}
+
+fn auto_review_reason(request: &Value) -> Option<String> {
+    let review = request
+        .pointer("/_meta/antigravity/autoReview")
+        .or_else(|| request.pointer("/toolCall/_meta/antigravity/autoReview"));
+    if let Some(review) = review {
+        if let Some(text) = review.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(text.to_owned());
+        }
+        for key in ["reason", "message", "summary", "explanation"] {
+            if let Some(text) = review[key]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(text.to_owned());
+            }
+        }
+        for key in ["trigger", "category", "decision"] {
+            if let Some(text) = review[key]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(format!("Auto review escalated: {text}"));
+            }
+        }
+    }
+    if request
+        .pointer("/toolCall/rawInput/BypassSandbox")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return Some("Command requested execution outside the terminal sandbox.".to_owned());
+    }
+    None
+}
+
 static REBUILD_OR_NOT_FOUND: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"(?i)\bfailed to rebuild agent\b|\bsession not found\b").ok());
 static NOT_ON_DISK: LazyLock<Option<Regex>> =
@@ -198,5 +250,78 @@ mod tests {
         assert!(!dropped_session(-32002, missing, None));
         assert!(!dropped_session(-32002, "Resource not found: file", None));
         assert!(!dropped_session(-32603, "Internal error", None));
+    }
+
+    #[test]
+    fn permission_normalization_mirrors_command_line_and_auto_review_reason() {
+        let mut request = json!({
+            "sessionId": "s1",
+            "toolCall": {
+                "toolCallId": "c1",
+                "kind": "execute",
+                "title": "git push origin main",
+                "rawInput": {
+                    "CommandLine": "git push origin main",
+                    "BypassSandbox": true
+                }
+            },
+            "options": [
+                { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+            ],
+            "_meta": {
+                "antigravity": {
+                    "autoReview": {
+                        "reason": "Pushing to a remote repository is irreversible."
+                    }
+                }
+            }
+        });
+        normalize_permission(&mut request);
+        let (kind, payload) = super::super::acp_permissions::approval(&request, None);
+        assert_eq!(kind, "command_execution_approval");
+        assert_eq!(
+            payload["details"]["input"]["command"],
+            "git push origin main"
+        );
+        assert_eq!(
+            payload["details"]["decisionReason"],
+            "Pushing to a remote repository is irreversible."
+        );
+
+        let mut bypass_only = json!({
+            "toolCall": {
+                "kind": "execute",
+                "title": "gh pr list",
+                "rawInput": {
+                    "CommandLine": "gh pr list",
+                    "BypassSandbox": true
+                }
+            },
+            "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }]
+        });
+        normalize_permission(&mut bypass_only);
+        let (_, payload) = super::super::acp_permissions::approval(&bypass_only, None);
+        assert_eq!(payload["details"]["input"]["command"], "gh pr list");
+        assert_eq!(
+            payload["details"]["decisionReason"],
+            "Command requested execution outside the terminal sandbox."
+        );
+
+        let mut trigger_only = json!({
+            "toolCall": {
+                "kind": "execute",
+                "title": "rm -rf build",
+                "rawInput": { "CommandLine": "rm -rf build" },
+                "_meta": { "antigravity": { "autoReview": { "trigger": "outside_sandbox" } } }
+            },
+            "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }]
+        });
+        normalize_permission(&mut trigger_only);
+        let (_, payload) = super::super::acp_permissions::approval(&trigger_only, None);
+        assert_eq!(
+            payload["details"]["decisionReason"],
+            "Auto review escalated: outside_sandbox"
+        );
     }
 }

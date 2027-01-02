@@ -9,16 +9,32 @@ pub fn LiveProviderAdapter.feed_inbound_line(
     let events: Vec<str> = []
     match adapter.lane {
         .AcpGeneric | .AntigravityAcp | .GrokAcp => {
-            let action = adapter.acp_client.receive_line(std.bytes.of_str(line)) catch {
-                err => return .Err(err.describe())
+            let action = match (try adapter.acp_client.receive_line(std.bytes.of_str(line))) {
+                .Ok(act) => act,
+                .Err(.Rpc(rpc)) if adapter.acp_modes.pending_target.is_some() => {
+                    match adapter.acp_modes.refuse_mode_rpc(rpc.message) {
+                        .Ok((kept, notice, warn)) => {
+                            events.push(event_json("acp_mode_synced", kept))
+                            if warn {
+                                events.push(hostdb.record([("type", .Str("warning")), ("message", .Str(notice))]).serde())
+                            }
+                            events.push(event_json("acp_mode_ready", ""))
+                            return .Ok(events)
+                        },
+                        .Err(msg) => return .Err(msg),
+                    }
+                },
+                .Err(err) => return .Err(err.describe()),
             }
             match move action {
                 .Initialized(init) => {
                     adapter.steering_offer = steering_offer(line)
                     adapter.can_load_session = init.agent_capabilities.load_session
+                    adapter.can_resume_session = init.agent_capabilities.session_capabilities.supports_resume()
                     events.push(event_json("initialized", ""))
                 },
                 .Opened(s) => {
+                    adapter.acp_modes.observe_open(s.raw.clone())
                     adapter.remote_session_id = .Some(s.session_id.clone())
                     events.push(event_json("session_ready", s.session_id))
                 },
@@ -32,6 +48,10 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                         if adapter.remote_session_id == .Some(u.session_id.clone()) && hostdb.read_json(u.payload.encode()) is .Some(doc) {
                             emit_context(mut events, usage_counter(doc, ["used"]), usage_counter(doc, ["size"]))
                         }
+                    },
+                    .Other("current_mode_update" | "config_option_update") => {
+                        adapter.acp_modes.observe_update(u.payload)
+                        events.push(event_json("session_update", u.session_id))
                     },
                     _ => events.push(event_json("session_update", u.session_id)),
                 },
@@ -52,7 +72,14 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                     }
                 },
                 .Write(value) => { adapter.outbound = .Some(encode_json_line(move value)) },
-                .Result(_) => events.push(event_json("rpc_completed", "")),
+                .Result(res) => {
+                    if adapter.acp_modes.pending_target.is_some() {
+                        adapter.acp_modes.complete_mode_rpc(res)
+                        events.push(event_json("acp_mode_ready", ""))
+                    } else {
+                        events.push(event_json("rpc_completed", ""))
+                    }
+                },
                 _ => (),
             }
         },

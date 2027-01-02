@@ -16,6 +16,10 @@ import type { AgentCapability } from "@/shared/contracts";
 export const TRUSTED_PERMISSION_LABEL = msg`Trusted`;
 /** Localized display label for the provider's declared Auto permission option. */
 export const AUTO_PERMISSION_LABEL = msg`Auto`;
+/** Localized short posture hint for full-bypass ("Trusted"). */
+export const TRUSTED_PERMISSION_HINT = msg`No prompts`;
+/** Localized short posture hint for auto-reviewed ("Auto"). */
+export const AUTO_PERMISSION_HINT = msg`Review on request`;
 /** Stable English identity of the Trusted toggle (`ComposerControl.label`). */
 export const TRUSTED_PERMISSION_CONTROL_LABEL = "Trusted";
 /** Stable English identity of an Auto/Trusted toggle while Auto is selected. */
@@ -86,7 +90,22 @@ function reshapePermissionMenu(
   const options = control.options.map((option) => {
     const record = optionRecord(option);
     const kind = classifyApprovalPolicy(capabilities, record.id);
-    return { ...record, label: permissionModeLabel(kind, record.label), kind };
+    const defaultHint =
+      kind === "trusted"
+        ? i18n._(TRUSTED_PERMISSION_HINT)
+        : kind === "auto"
+          ? i18n._(AUTO_PERMISSION_HINT)
+          : undefined;
+    return {
+      ...record,
+      label: permissionModeLabel(kind, record.label),
+      ...(record.hint !== undefined
+        ? { hint: record.hint }
+        : defaultHint !== undefined
+          ? { hint: defaultHint }
+          : {}),
+      kind,
+    };
   });
   const strip = ({ kind: _kind, ...option }: (typeof options)[number]) => option;
   if (showAllPermissionModes) return { ...control, options: options.map(strip) };
@@ -116,6 +135,7 @@ function reshapePermissionMenu(
 export const AUTO_PERMISSION_TOGGLE_OFF = {
   label: AUTO_PERMISSION_CONTROL_LABEL,
   displayLabel: AUTO_PERMISSION_LABEL,
+  tooltip: AUTO_PERMISSION_HINT,
 };
 
 /**
@@ -124,17 +144,19 @@ export const AUTO_PERMISSION_TOGGLE_OFF = {
  */
 export function permissionToggle(input: {
   isTrusted: boolean;
-  off: { label: string; displayLabel?: MessageDescriptor };
+  off: { label: string; displayLabel?: MessageDescriptor; tooltip?: MessageDescriptor };
   isDisabled?: boolean;
   hideLabelOnWrap?: boolean;
   tier?: number;
   onChange?: (isSelected: boolean) => void;
 }): ComposerControl {
   const displayLabel = input.isTrusted ? TRUSTED_PERMISSION_LABEL : input.off.displayLabel;
+  const tooltip = input.isTrusted ? TRUSTED_PERMISSION_HINT : input.off.tooltip;
   return {
     kind: "toggle",
     label: input.isTrusted ? TRUSTED_PERMISSION_CONTROL_LABEL : input.off.label,
     ...(displayLabel ? { displayLabel } : {}),
+    ...(tooltip ? { tooltip } : {}),
     iconKind: "permission",
     isSelected: input.isTrusted,
     isCurrentState: true,
