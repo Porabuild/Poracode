@@ -3,6 +3,8 @@
 namespace shell_desktop
 
 pub const CHROME_REQUEST_TIMEOUT_MS: u64 = 30000
+pub const CHROME_MAX_EVENTS: u64 = 500
+pub const CHROME_MAX_UNHANDLED: u64 = 256
 
 @derive(std.Json, Eq)
 pub struct ChromeTabInfo {
@@ -47,7 +49,7 @@ pub struct ExternalChromeConnection {
 }
 
 /// Exact thread-scope match: unscoped and scoped threads never cross-reuse tabs.
-fn ExternalChromeConnection.is_attached_for(c: ExternalChromeConnection, group_key: Option<str>) -> bool {
+priv fn chrome_conn_is_attached_for(c: ExternalChromeConnection, group_key: Option<str>) -> bool {
     if c.attached_tab_id.is_none() { return false }
     let cur = if c.attached_group_key is .Some(v) && !v.is_empty() { v.clone() } else { "" }
     let want = if group_key is .Some(v) && !v.is_empty() { v.clone() } else { "" }
@@ -68,6 +70,12 @@ priv fn append_group_fields(body: str, grp: ChromeThreadGroupFields) -> str {
     move out
 }
 
+priv fn is_json_object_text(raw: str) -> bool {
+    let trimmed = raw.trim()
+    if !trimmed.starts_with("{") || !trimmed.ends_with("}") { return false }
+    is_valid_json_value(trimmed)
+}
+
 priv fn ExternalChromeConnection.enqueue_request(mut c: ExternalChromeConnection, kind: str, payload_fields: str) -> Option<u64> {
     if c.disposed { return .None }
     let id = c.next_id
@@ -78,11 +86,11 @@ priv fn ExternalChromeConnection.enqueue_request(mut c: ExternalChromeConnection
     .Some(id)
 }
 
-fn ExternalChromeConnection.request_list_tabs(mut c: ExternalChromeConnection) -> Option<u64> {
+priv fn chrome_conn_request_list_tabs(mut c: ExternalChromeConnection) -> Option<u64> {
     c.enqueue_request("listTabs", "")
 }
 
-fn ExternalChromeConnection.request_attach(
+priv fn chrome_conn_request_attach(
     mut c: ExternalChromeConnection,
     tab_id: Option<u64>,
     grp: ChromeThreadGroupFields,
@@ -92,7 +100,7 @@ fn ExternalChromeConnection.request_attach(
     c.enqueue_request("attach", fields)
 }
 
-fn ExternalChromeConnection.request_resolve_session_tab(
+priv fn chrome_conn_request_resolve_session_tab(
     mut c: ExternalChromeConnection,
     grp: ChromeThreadGroupFields,
 ) -> Option<u64> {
@@ -101,7 +109,7 @@ fn ExternalChromeConnection.request_resolve_session_tab(
 }
 
 /// Omit `reuse` unless explicitly `false` (matches `ExternalChromeConnection.ts`).
-fn ExternalChromeConnection.request_open_tab(
+priv fn chrome_conn_request_open_tab(
     mut c: ExternalChromeConnection,
     url: Option<str>,
     reuse: bool,
@@ -114,9 +122,9 @@ fn ExternalChromeConnection.request_open_tab(
     c.enqueue_request("openTab", fields)
 }
 
-/// Pinned CDP send: refuses with the exact batch-abort message if attachment
-/// changed away from `expected_tab_id` (never reopens or reattaches).
-fn ExternalChromeConnection.send_cdp_pinned(
+/// Pinned CDP send: validates `params_json` is a JSON object and refuses with
+/// the exact batch-abort message if attachment changed away from `expected_tab_id`.
+priv fn chrome_conn_send_cdp_pinned(
     mut c: ExternalChromeConnection,
     expected_tab_id: u64,
     method: str,
@@ -127,8 +135,12 @@ fn ExternalChromeConnection.send_cdp_pinned(
         return .Err("Chrome attachment changed during the batch; remaining actions were stopped")
     }
     let fields = ",\"tabId\":$expected_tab_id,\"method\":${std.json.encode(method)}"
-    if !params_json.is_empty() && params_json != "{}" {
-        fields.push(",\"params\":$params_json")
+    let trimmed = params_json.trim()
+    if !trimmed.is_empty() && trimmed != "{}" {
+        if !is_json_object_text(trimmed) {
+            return .Err("CDP params must be a valid JSON object")
+        }
+        fields.push(",\"params\":$trimmed")
     }
     let .Some(id) = c.enqueue_request("cdp", fields) else {
         return .Err("Chrome connection closed")
@@ -137,7 +149,7 @@ fn ExternalChromeConnection.send_cdp_pinned(
 }
 
 /// Safe detach: no-op if already detached or `expected_tab_id` doesn't match.
-fn ExternalChromeConnection.request_detach(
+priv fn chrome_conn_request_detach(
     mut c: ExternalChromeConnection,
     expected_tab_id: Option<u64>,
 ) -> Option<u64> {
@@ -147,7 +159,7 @@ fn ExternalChromeConnection.request_detach(
 }
 
 /// Complete a detach only if the active tab did not switch while detach was in flight.
-fn ExternalChromeConnection.complete_detach(mut c: ExternalChromeConnection, detached_tab_id: u64) -> bool {
+priv fn chrome_conn_complete_detach(mut c: ExternalChromeConnection, detached_tab_id: u64) -> bool {
     if c.attached_tab_id != .Some(detached_tab_id) { return false }
     c.attached_tab_id = .None
     c.attached_group_key = .None
@@ -161,23 +173,23 @@ priv fn should_fallback_resolve_session_tab(error: str) -> bool {
 }
 
 /// Coalesce concurrent `ensureWorkspace` calls by normalized group key.
-fn ExternalChromeConnection.begin_workspace_flight(mut c: ExternalChromeConnection, group_key: Option<str>) -> bool {
+priv fn chrome_conn_begin_workspace_flight(mut c: ExternalChromeConnection, group_key: Option<str>) -> bool {
     let key = if group_key is .Some(k) { k.clone() } else { "" }
     if c.pending_workspace_keys.contains(key) { return false }
     c.pending_workspace_keys.push(move key)
     true
 }
 
-fn ExternalChromeConnection.end_workspace_flight(mut c: ExternalChromeConnection, group_key: Option<str>) {
+priv fn chrome_conn_end_workspace_flight(mut c: ExternalChromeConnection, group_key: Option<str>) {
     let key = if group_key is .Some(k) { k.clone() } else { "" }
-    let next: Vec<str> = []
-    for k in c.pending_workspace_keys {
-        if k != key { next.push(k.clone()) }
+    let i = 0u64
+    while i < c.pending_workspace_keys.len() {
+        if c.pending_workspace_keys[i] == key { let _ = c.pending_workspace_keys.try_remove(i) }
+        else { i += 1 }
     }
-    c.pending_workspace_keys = move next
 }
 
-fn ExternalChromeConnection.set_attached(
+priv fn chrome_conn_set_attached(
     mut c: ExternalChromeConnection,
     tab: ChromeTabInfo,
     group_key: Option<str>,
@@ -187,44 +199,55 @@ fn ExternalChromeConnection.set_attached(
     c.attached_tab = .Some(tab.clone())
 }
 
+priv fn push_bounded_cdp_event(mut events: Vec<CdpEvent>, ev: CdpEvent) {
+    if events.len() >= CHROME_MAX_EVENTS { let _ = events.try_remove(0) }
+    events.push(ev.clone())
+}
+
 /// Single-pass inbound WebSocket text frame router.
-fn ExternalChromeConnection.on_message(mut c: ExternalChromeConnection, raw_json: str) {
-    if c.disposed { return }
+/// Enforces `CHROME_BRIDGE_MAX_PAYLOAD`, drains settled requests from `pending`
+/// immediately (returning the settled entry instead of pinning large payloads),
+/// and bounds `cdp_events` & `unhandled_messages`.
+priv fn chrome_conn_on_message(
+    mut c: ExternalChromeConnection,
+    raw_json: str,
+) -> Option<ChromePendingRequest> {
+    if c.disposed || raw_json.len() > CHROME_BRIDGE_MAX_PAYLOAD { return .None }
     let cur = std.json.Cursor.new(raw_json)
-    let .Ok(msg_type) = try cur.str_or("type", "") else { return }
+    let .Ok(msg_type) = try cur.str_or("type", "") else { return .None }
     if msg_type == "result" {
-        let .Ok(req_id) = try cur.u64_or("id", 0) else { return }
+        let .Ok(req_id) = try cur.u64_or("id", 0) else { return .None }
         let ok = match try cur.get_field("ok") {
             .Ok(.Some(f)) => match try f.as_bool() { .Ok(b) => b, _ => false }
             _ => false
         }
         let err = match try cur.str_or("error", "") { .Ok(v) => move v, _ => "" }
-        for req in mut c.pending {
-            if req.id == req_id {
-                req.settled = true
-                req.ok = ok
-                req.error = err.clone()
-                req.result_json = raw_json.clone()
-                return
+        for i in 0..c.pending.len() {
+            if c.pending[i].id == req_id {
+                let .Some(req) = c.pending.try_remove(i) else { return .None }
+                return .Some(ChromePendingRequest {
+                    id: req.id, kind: move req.kind, settled: true, ok
+                    error: move err, result_json: raw_json.clone()
+                })
             }
         }
-        return
+        return .None
     }
     if msg_type == "cdpEvent" {
         let ev_tab: Option<u64> = match try cur.get_field("tabId") {
             .Ok(.Some(f)) => try f.as_u64()
             _ => .None
         }
-        if ev_tab is .Some(tid) && c.attached_tab_id != .Some(tid) { return }
+        if ev_tab is .Some(tid) && c.attached_tab_id != .Some(tid) { return .None }
         let method = match try cur.str_or("method", "") { .Ok(v) => move v, _ => "" }
         let params = match try cur.get_field("params") {
             .Ok(.Some(f)) => cursor_raw_or(f, "{}")
             _ => "{}"
         }
         if !method.is_empty() {
-            c.cdp_events.push(CdpEvent { method: move method, params_json: move params })
+            push_bounded_cdp_event(mut c.cdp_events, CdpEvent { method: move method, params_json: move params })
         }
-        return
+        return .None
     }
     if msg_type == "detached" {
         let det_tab: Option<u64> = match try cur.get_field("tabId") {
@@ -235,15 +258,25 @@ fn ExternalChromeConnection.on_message(mut c: ExternalChromeConnection, raw_json
             c.attached_tab_id = .None
             c.attached_group_key = .None
             c.attached_tab = .None
-            c.cdp_events.push(CdpEvent { method: CDP_DETACHED_EVENT.clone(), params_json: "{}" })
+            push_bounded_cdp_event(mut c.cdp_events, CdpEvent { method: CDP_DETACHED_EVENT.clone(), params_json: "{}" })
         }
-        return
+        return .None
+    }
+    if c.unhandled_messages.len() >= CHROME_MAX_UNHANDLED {
+        let _ = c.unhandled_messages.try_remove(0)
     }
     c.unhandled_messages.push(raw_json.clone())
+    .None
 }
 
-fn ExternalChromeConnection.dispose(mut c: ExternalChromeConnection, code: u64, reason: str) {
-    if c.disposed { return }
+/// Dispose connection: drains and returns all rejected in-flight requests and
+/// clears all retained buffers.
+priv fn chrome_conn_dispose(
+    mut c: ExternalChromeConnection,
+    code: u64,
+    reason: str,
+) -> Vec<ChromePendingRequest> {
+    if c.disposed { return [] }
     c.disposed = true
     c.close_code = code
     c.close_reason = reason.clone()
@@ -251,12 +284,17 @@ fn ExternalChromeConnection.dispose(mut c: ExternalChromeConnection, code: u64, 
     c.attached_group_key = .None
     c.attached_tab = .None
     c.pending_workspace_keys.clear()
-    for req in mut c.pending {
-        if !req.settled {
-            req.settled = true
-            req.ok = false
-            req.error = "Chrome connection closed"
-        }
+    c.outbound.clear()
+    c.cdp_events.clear()
+    c.unhandled_messages.clear()
+    let rejected: Vec<ChromePendingRequest> = []
+    for req in c.pending {
+        rejected.push(ChromePendingRequest {
+            id: req.id, kind: req.kind.clone(), settled: true, ok: false
+            error: "Chrome connection closed"
+        })
     }
+    c.pending.clear()
     c.closed_notifications += 1
+    move rejected
 }

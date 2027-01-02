@@ -1,7 +1,11 @@
 namespace shell_desktop
 
-test "browserCrypto seals and opens lc-safe:v1 secrets, computes HMAC-SHA256, and writes private files" {
+test "browserCrypto seals and opens lc-safe:v1 secrets, rejects all-zero keys, computes HMAC-SHA256, and writes private files" {
     provide { std.sys.Host, transport_native.Network, BrowserCrypto } {
+        let zero_key = [0u8; 32]
+        assert seal_safe_secret(zero_key, "hello").is_none()
+        assert open_safe_secret(zero_key, "lc-safe:v1:AAAA:BBBB:CCCC").is_none()
+
         let key = [0u8; 32]
         for i in 0..32 { key[i] = (i + 7).to_u8() }
 
@@ -31,9 +35,10 @@ test "browserCrypto seals and opens lc-safe:v1 secrets, computes HMAC-SHA256, an
         assert !constant_time_str_equal(mac1, mac3)
         assert !constant_time_str_equal(mac1, "short")
 
-        // PBKDF2-SHA1 key derivation matches Chromium's macOS/Linux parameters.
+        // PBKDF2-SHA1 key derivation matches Chromium's macOS/Linux parameters and rejects huge iters.
         let derived = [0u8; 16]
         assert BrowserCrypto.pbkdf2_sha1("peanuts", "saltysalt", 1, mut derived) == 1
         assert std.enc.hex_str(derived) == "fd621fe5a2b402539dfa147ca9272778"
+        assert BrowserCrypto.pbkdf2_sha1("peanuts", "saltysalt", 20000000, mut derived) == 0
     }
 }

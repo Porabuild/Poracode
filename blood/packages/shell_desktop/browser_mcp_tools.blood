@@ -19,9 +19,16 @@ pub struct McpToolAnnotations {
 }
 
 @derive(std.Json, Eq)
+pub struct McpInputSchema {
+    @std.Json(rename: "type") pub kind: str = "object"
+    pub required: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
 pub struct McpToolSpec {
     pub name: str
     pub description: str
+    @std.Json(rename: "inputSchema") pub input_schema: McpInputSchema = McpInputSchema {}
     pub annotations: McpToolAnnotations = McpToolAnnotations {}
 }
 
@@ -48,44 +55,68 @@ priv fn normalize_browser_tool_name(raw: str) -> str {
     n.clone()
 }
 
-priv fn page_tool_names() -> Vec<str> {
-    [
-        "back", "check", "click", "cookies", "dblclick", "eval", "fill", "find",
-        "focus", "forward", "frames", "get", "hover", "is", "press", "query",
-        "scroll", "select", "snapshot", "storage", "type", "uncheck", "wait",
-        "wait_for", "wait_for_js", "wait_for_text", "wait_for_url"
-    ]
-}
-
 priv fn is_page_tool_name(name: str) -> bool {
-    page_tool_names().contains(name)
+    match name {
+        "back" | "check" | "click" | "cookies" | "dblclick" | "eval" | "fill" | "find" |
+        "focus" | "forward" | "frames" | "get" | "hover" | "is" | "press" | "query" |
+        "scroll" | "select" | "snapshot" | "storage" | "type" | "uncheck" | "wait" |
+        "wait_for" | "wait_for_js" | "wait_for_text" | "wait_for_url" => true
+        _ => false
+    }
 }
 
 priv fn advertised_browser_tool_names() -> Vec<str> {
     [
-        "api", "enable", "disable", "list_tabs", "new_tab", "activate_tab", "close_tab",
-        "navigate", "reload", "get_url", "get_title", "screenshot", "snapshot", "find",
-        "click", "fill", "type", "press", "scroll", "wait", "perform", "console",
-        "requests", "dialog", "eval"
+        "api", "perform", "enable", "disable", "list_tabs", "open", "new_tab",
+        "activate_tab", "close_tab", "navigate", "reload", "screenshot", "snapshot",
+        "find", "click", "fill", "type", "press", "wait", "scroll", "console",
+        "requests", "dialog", "addscript", "addstyle"
     ]
 }
 
 priv fn is_known_browser_tool(raw: str) -> bool {
     let name = normalize_browser_tool_name(raw)
-    if advertised_browser_tool_names().contains(name) || is_page_tool_name(name) { return true }
-    name == "addscript" || name == "addstyle" || name == "status"
+    if is_page_tool_name(name) { return true }
+    match name {
+        "api" | "perform" | "enable" | "disable" | "list_tabs" | "new_tab" |
+        "activate_tab" | "close_tab" | "navigate" | "reload" | "get_url" |
+        "get_title" | "screenshot" | "console" | "requests" | "dialog" |
+        "addscript" | "addstyle" | "status" => true
+        _ => false
+    }
 }
 
+/// Aligns annotations with `src/main/browser-host/mcp/tools/specs.ts`.
 priv fn browser_tool_annotations(raw: str) -> McpToolAnnotations {
     let name = normalize_browser_tool_name(raw)
-    if name == "api" || name == "status" || name == "list_tabs" || name == "get_url" ||
-        name == "get_title" || name == "snapshot" || name == "find" || name == "get" ||
-        name == "is" || name == "query" || name == "frames" || name == "screenshot" ||
-        name == "console" || name == "requests" {
-        return McpToolAnnotations { read_only: true, destructive: false, idempotent: true }
+    match name {
+        "api" | "status" | "list_tabs" | "get_url" | "get_title" | "screenshot" |
+        "query" | "wait_for" | "snapshot" | "get" | "is" | "find" |
+        "wait_for_url" | "wait_for_text" | "frames" =>
+            McpToolAnnotations { read_only: true, destructive: false, idempotent: true, open_world: true }
+        "enable" | "disable" =>
+            McpToolAnnotations { read_only: false, destructive: false, idempotent: true, open_world: false }
+        "wait" | "wait_for_js" | "perform" | "close_tab" | "click" | "dblclick" |
+        "type" | "fill" | "check" | "uncheck" | "select" | "eval" | "press" |
+        "cookies" | "storage" | "dialog" | "addscript" | "addstyle" =>
+            McpToolAnnotations { read_only: false, destructive: true, idempotent: false, open_world: true }
+        _ =>
+            McpToolAnnotations { read_only: false, destructive: false, idempotent: false, open_world: true }
     }
-    // `wait` and `wait_for_js` can execute arbitrary page expressions, so mark potentially destructive.
-    McpToolAnnotations { read_only: false, destructive: true, idempotent: false, open_world: true }
+}
+
+priv fn browser_tool_input_schema(raw: str) -> McpInputSchema {
+    let req: Vec<str> = match raw {
+        "open" | "navigate" => ["url"]
+        "activate_tab" | "close_tab" => ["tabId"]
+        "query" | "wait_for" => ["selector"]
+        "type" | "fill" => ["text"]
+        "press" => ["key"]
+        "eval" | "wait_for_js" => ["js"]
+        "perform" => ["steps"]
+        _ => []
+    }
+    McpInputSchema { kind: "object", required: move req }
 }
 
 priv fn advertised_browser_tool_specs() -> Vec<McpToolSpec> {
@@ -94,6 +125,7 @@ priv fn advertised_browser_tool_specs() -> Vec<McpToolSpec> {
         out.push(McpToolSpec {
             name: name.clone()
             description: "Poracode browser control tool: $name"
+            input_schema: browser_tool_input_schema(name)
             annotations: browser_tool_annotations(name)
         })
     }
@@ -116,11 +148,6 @@ pub struct PerformPlan {
     pub steps: Vec<PerformStep> = []
 }
 
-/// Validate a `perform` payload BEFORE touching any browser tab:
-/// - `observe` in `"" | "text" | "none"`
-/// - 1..=20 steps, each with `action` in `PAGE_TOOL_NAMES`
-/// - forbids `tabId`, `steps`, `observe` inside step objects
-/// - rejects disabled actions and implicit `"snapshot"` when `observe != "none"`
 priv fn cursor_raw_or(cur: std.json.Cursor, fallback: str) -> str {
     if (try cur.raw()) is .Ok(b) {
         if (try std.text.from_utf8_slice(b)) is .Ok(s) { return move s }
@@ -133,7 +160,48 @@ priv fn slice_has_str(items: [str], needle: str) -> bool {
     false
 }
 
-priv fn validate_perform_payload(raw_json: str, disabled_tools: [str]) -> Result<PerformPlan, str> {
+/// Returns true when a JSON object has a non-empty string `js` field.
+priv fn has_non_empty_js_field(cur: std.json.Cursor) -> bool {
+    match try cur.get_field("js") {
+        .Ok(.Some(f)) => match try f.as_str() {
+            .Ok(s) => !s.trim().is_empty()
+            _ => false
+        }
+        _ => false
+    }
+}
+
+/// Policy check for a single page tool action (`eval`, `wait_for_js`, `wait` with
+/// non-empty `js`, `cookies`, `storage`) against `allow_eval` and `allow_data_access`.
+priv fn tool_policy_violation(
+    norm_action: str,
+    args_cur: std.json.Cursor,
+    allow_eval: bool,
+    allow_data_access: bool,
+) -> Option<str> {
+    if !allow_data_access && (norm_action == "cookies" || norm_action == "storage") {
+        return .Some("Browser data access (cookies/storage) is disabled by Poracode.")
+    }
+    if !allow_eval && (norm_action == "eval" || norm_action == "wait_for_js") {
+        return .Some("JavaScript eval is disabled by Poracode.")
+    }
+    if !allow_eval && norm_action == "wait" && has_non_empty_js_field(args_cur) {
+        return .Some("JavaScript eval is disabled by Poracode.")
+    }
+    .None
+}
+
+/// Validate a `perform` payload BEFORE touching any browser tab:
+/// - `observe` in `"" | "text" | "none"`
+/// - 1..=20 steps, each with `action` in `PAGE_TOOL_NAMES`
+/// - forbids `tabId`, `steps`, `observe` inside step objects
+/// - enforces `allow_eval`, `allow_data_access`, disabled actions, and implicit `"snapshot"`
+priv fn validate_perform_payload(
+    raw_json: str,
+    disabled_tools: [str],
+    allow_eval: bool,
+    allow_data_access: bool,
+) -> Result<PerformPlan, str> {
     let root = std.json.Cursor.new(raw_json)
     let observe = match try root.get_field("observe") {
         .Ok(.Some(f)) => match try f.as_str() {
@@ -170,6 +238,9 @@ priv fn validate_perform_payload(raw_json: str, disabled_tools: [str]) -> Result
         if slice_has_str(disabled_tools, action) || slice_has_str(disabled_tools, "chrome_$action") {
             return .Err("Tool disabled by Poracode: $action")
         }
+        if tool_policy_violation(action, elem, allow_eval, allow_data_access) is .Some(err) {
+            return .Err(move err)
+        }
         let raw_step = cursor_raw_or(elem, "{}")
         steps.push(PerformStep { action: move action, args_json: move raw_step })
         if steps.len() > MAX_PERFORM_STEPS {
@@ -201,7 +272,7 @@ pub struct PerformBatchResult {
 }
 
 /// Execute validated `perform` steps sequentially with `animate_cursor = false`.
-/// Stops on step error/not-found/abort; runs final compact snapshot unless `observe == "none"`.
+/// Stops on step failure (still taking final observation unless aborted or `observe == "none"`).
 priv fn run_perform_batch(
     plan: PerformPlan,
     is_aborted: () -> bool,
@@ -209,6 +280,8 @@ priv fn run_perform_batch(
     take_snapshot: () -> Option<str>,
 ) -> PerformBatchResult {
     let outcomes: Vec<PerformStepOutcome> = []
+    let failed_index: i64 = -1
+    let step_error = ""
     for i in 0..plan.steps.len() {
         if is_aborted() {
             return PerformBatchResult {
@@ -219,38 +292,58 @@ priv fn run_perform_batch(
         let (step_ok, res_json) = run_step(step.action, step.args_json)
         outcomes.push(PerformStepOutcome { action: step.action.clone(), ok: step_ok, result_json: res_json.clone() })
         if !step_ok {
-            return PerformBatchResult {
-                ok: false, steps: move outcomes, error: move res_json, failed_index: i.to_i64()
-            }
+            failed_index = i.to_i64()
+            step_error = move res_json
+            break
         }
     }
+    let steps_ok = failed_index < 0
     if plan.observe == "none" {
-        return PerformBatchResult { ok: true, steps: move outcomes }
+        return PerformBatchResult {
+            ok: steps_ok, steps: move outcomes, error: move step_error, failed_index
+        }
     }
     if is_aborted() {
+        let err_msg = if steps_ok {
+            "Actions completed but final observation failed; do not replay them."
+        } else {
+            move step_error
+        }
         return PerformBatchResult {
-            ok: false, steps: move outcomes
-            error: "Actions completed but final observation failed; do not replay them."
+            ok: false, steps: move outcomes, error: move err_msg, failed_index
             observation_error: "Request aborted"
         }
     }
     if take_snapshot() is .Some(obs) {
-        return PerformBatchResult { ok: true, steps: move outcomes, observation: move obs }
+        return PerformBatchResult {
+            ok: steps_ok, steps: move outcomes, error: move step_error, failed_index
+            observation: move obs
+        }
+    }
+    let err_msg = if steps_ok {
+        "Actions completed but final observation failed; do not replay them."
+    } else {
+        move step_error
     }
     PerformBatchResult {
-        ok: false, steps: move outcomes
-        error: "Actions completed but final observation failed; do not replay them."
+        ok: false, steps: move outcomes, error: move err_msg, failed_index
         observation_error: "snapshot failed"
     }
 }
 
 /// Format MCP tool output matching `src/main/browser/mcp/tools/formatResult.ts`.
 priv fn format_browser_tool_result(
-    tool_name: str,
+    raw_tool_name: str,
     result_json: str,
     image_base64: Option<str>,
     image_mime: str,
 ) -> McpToolResult {
+    let stripped = if raw_tool_name.starts_with("chrome_") {
+        raw_tool_name[7..raw_tool_name.len()].clone()
+    } else {
+        raw_tool_name.clone()
+    }
+    let tool_name = normalize_browser_tool_name(stripped)
     if tool_name == "screenshot" && image_base64 is .Some(b64) && !b64.is_empty() {
         let mime = if image_mime.is_empty() { "image/png" } else { image_mime.clone() }
         return McpToolResult {
@@ -275,10 +368,10 @@ priv fn format_browser_tool_result(
     }
 }
 
-/// Truncate oversized `eval` string results at 64 KiB (`MAX_EVAL_RESULT_CHARS`).
+/// UTF-8-safe truncation of oversized `eval` string results at 64 KiB (`MAX_EVAL_RESULT_CHARS`).
 priv fn truncate_eval_result(value: str) -> str {
     if value.len() <= MAX_EVAL_RESULT_CHARS { return value.clone() }
-    "${value[0..MAX_EVAL_RESULT_CHARS]}...[truncated]"
+    "${utf8_truncate_bytes(value, MAX_EVAL_RESULT_CHARS)}...[truncated]"
 }
 
 @derive(Copy, Eq)

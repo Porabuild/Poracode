@@ -4518,7 +4518,7 @@
       "packages/state/canvas_marks_tests.blood#commits from a quarter of the width",
       "packages/state/canvas_marks_tests.blood#commits a flick only when it is fast, long enough and agrees with the drag",
       "packages/state/canvas_marks_tests.blood#never commits without a measurable width",
-      "packages/state/canvas_marks_tests.blood#scales with distance over speed and clamps to 160–320 ms",
+      "packages/state/canvas_marks_tests.blood#scales with distance over speed and clamps to 160\u2013320 ms",
       "packages/state/canvas_marks_tests.blood#measures over the samples of the last 100 ms",
       "packages/state/canvas_marks_tests.blood#ignores samples older than the window",
       "packages/state/canvas_marks_tests.blood#has no velocity from a single sample or a zero time span",
@@ -9563,7 +9563,7 @@
       "packages/state/shell_summary_tests.blood#shell summary: resolves Join-Path variable assignments into a ranged view",
       "packages/state/shell_summary_tests.blood#shell summary: resolves environment variable paths literally with filePath disabled",
       "packages/state/shell_summary_tests.blood#shell summary: skips shell redirections when locating the head file operand",
-      "packages/state/shell_summary_tests.blood#shell summary: strips PowerShell cd …; before intent",
+      "packages/state/shell_summary_tests.blood#shell summary: strips PowerShell cd \u2026; before intent",
       "packages/state/shell_summary_tests.blood#shell summary: summarizes mixed actions as first title plus a count",
       "packages/state/shell_summary_tests.blood#shell summary: undefined",
       "packages/state/shell_summary_tests.blood#shell summary: unescapes double-quoted -Command without mangling backslash paths",
@@ -16349,7 +16349,7 @@
       "packages/state/request_elicitation_tests.blood#always steps optional text fields and Enter submits only on the last step",
       "packages/state/request_elicitation_tests.blood#can clear an optional choice by pressing its selected row again",
       "packages/state/request_elicitation_tests.blood#disables question navigation along with the answer controls",
-      "packages/state/request_elicitation_tests.blood#keeps Submit disabled until every required key — array included — is filled",
+      "packages/state/request_elicitation_tests.blood#keeps Submit disabled until every required key \u2014 array included \u2014 is filled",
       "packages/state/request_elicitation_tests.blood#keeps disabled answer rows from changing their value",
       "packages/state/request_elicitation_tests.blood#keeps multi-select answers while navigating and validates every step",
       "packages/state/request_elicitation_tests.blood#keeps the server's request text visible while a field is active",
@@ -29324,7 +29324,7 @@
       "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of Pora.code and a second repository without merging them",
       "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of Pora.take and a second repository without merging them",
       "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of Research Notes and a second repository without merging them",
-      "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of Étude Cœur and a second repository without merging them",
+      "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of \u00c9tude C\u0153ur and a second repository without merging them",
       "packages/state/group_index_catalog_tests.blood#project group catalog: groups renamed environments by origin and splits names with different origins",
       "packages/state/group_index_catalog_tests.blood#project group catalog: keeps a manual separation after an SSH alias becomes unknown",
       "packages/state/group_index_catalog_tests.blood#project group catalog: never syncs one alias text across hosts before each authority is confirmed",
@@ -34401,7 +34401,7 @@
       "packages/state/git_cache_store_tests.blood#replaces PR details when check timing changes",
       "packages/state/git_cache_store_tests.blood#returns false for a non-summary incoming status",
       "packages/state/git_cache_store_tests.blood#returns false when every summary row matches a previous entry",
-      "packages/state/git_cache_store_tests.blood#returns true when a file moved sections (external git add) — key no longer matches",
+      "packages/state/git_cache_store_tests.blood#returns true when a file moved sections (external git add) \u2014 key no longer matches",
       "packages/state/git_cache_store_tests.blood#returns true when the previous snapshot is missing entirely",
       "packages/state/git_cache_store_tests.blood#treats a brand-new untracked row as a miss (full refresh fills its counts)",
       "packages/state/git_cache_store_tests.blood#publishes a branch list whose only change is the remote default branch"
@@ -38866,86 +38866,36 @@
       "packages/ui_app/changes_tests.blood#narrow desktop Git covers the window"
     ]
   },
-  "desktop-browser-stores": {
-    "complete": true,
-    "implementation": [
-      "packages/shell_desktop/browser_stores.blood",
-      "packages/shell_desktop/browser_host_runtime.blood",
-      "packages/shell_desktop/browser_host_dispatch.blood"
-    ],
+  "desktop-browser-bookmarks": {
+    "complete": false,
+    "implementation": ["packages/shell_desktop/browser_stores.blood"],
     "checks": [
-      "packages/shell_desktop/browser_stores_tests.blood#browserBookmarks adds, deduplicates, ignores non-http, removes, persists, and toggles bar",
-      "packages/shell_desktop/browser_stores_tests.blood#browserHistory ranks prefix and frequency, deduplicates, matches title/url, clears, and parses suggestions"
+      "packages/shell_desktop/browser_stores_tests.blood#browserBookmarks adds, deduplicates, ignores non-http, removes, persists, and toggles bar"
     ],
-    "features": [
-      "shell:src/main/browser/browserBookmarks.ts",
-      "shell:src/main/browser/browserHistory.ts"
-    ],
+    "features": ["shell:src/main/browser/browserBookmarks.ts"],
     "suites": {
       "src/main/browser/browserBookmarks.test.ts": {
         "digest": "c50c8b97da2653b273d46302b637b41726e13c1bdabcd824ba315007c43b2a95",
         "cases": [1, 2, 3, 4, 5]
-      },
-      "src/main/browser/browserHistory.test.ts": {
-        "digest": "9d6bf366cff386842d93f39c1d45374ec109dc62f2b49c013bfe9d71db2df9ae",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9]
       }
     }
   },
-  "desktop-browser-credentials-downloads": {
-    "complete": true,
-    "implementation": [
-      "packages/shell_desktop/browser_crypto.blood",
-      "packages/shell_desktop/browser_crypto.c",
-      "packages/shell_desktop/browser_credentials.blood",
-      "packages/shell_desktop/browser_downloads.blood"
-    ],
-    "checks": [
-      "packages/shell_desktop/browser_crypto_tests.blood#browserCrypto seals and opens lc-safe:v1 secrets, computes HMAC-SHA256, and writes private files",
-      "packages/shell_desktop/browser_credentials_tests.blood#browserCredentialStore normalizes origins, seals passwords, handles batch/id/v0/v2/rollback custody",
-      "packages/shell_desktop/browser_downloads_tests.blood#browserDownloadManager enforces opaque IDs, live controls, restart custody, 500-cap eviction, and v2 preservation"
-    ],
-    "features": [
-      "shell:src/main/browser/BrowserCredentialStore.ts",
-      "shell:src/main/browser/BrowserDownloadManager.ts"
-    ],
-    "suites": {
-      "src/main/browser/BrowserCredentialStore.test.ts": {
-        "digest": "92ba3a5b9bdd19814bd977e447ac83540a3f7f81bb6f86b1a514b6bc16610942",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
-      },
-      "src/main/browser/BrowserDownloadManager.test.ts": {
-        "digest": "b32042421f883f5329c4ee4ef124169d093a8bb04a42041940cf852d75820951",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
-      }
-    }
-  },
-  "desktop-browser-policy-and-preview": {
-    "complete": true,
+  "desktop-browser-pure-policy-and-preview": {
+    "complete": false,
     "implementation": [
       "packages/shell_desktop/browser_policy.blood",
-      "packages/shell_desktop/browser_crypto.blood"
+      "packages/shell_desktop/browser_crypto.blood",
+      "packages/shell_desktop/browser_crypto.c"
     ],
     "checks": [
-      "packages/shell_desktop/browser_policy_tests.blood#browserPolicy enforces URL navigation, PDF viewer frames, session permissions, and local font origin gates",
       "packages/shell_desktop/browser_policy_tests.blood#browserUserAgent, captureGeometry, and clientPdfPreview match reference behavior"
     ],
     "features": [
-      "shell:src/main/browser/permissions.ts",
-      "shell:src/main/browser/localFontPermissions.ts",
       "shell:src/main/browser/userAgent.ts",
       "shell:src/main/browser/browserCaptureGeometry.ts",
       "shell:src/main/browser/clientPdfPreview.ts"
     ],
     "suites": {
-      "src/main/browser/permissions.test.ts": {
-        "digest": "802e25489e807ee4274165c520ee9c5416a73074f2522950fdde2ef8369289b8",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
-      },
-      "src/main/browser/localFontPermissions.test.ts": {
-        "digest": "b4c7356b52ba865a8749e1893c96c3fb8b58379e4d02a6d56ec8d6118b8f9ffe",
-        "cases": [1, 2]
-      },
       "src/main/browser/userAgent.test.ts": {
         "digest": "dfa582c68e27db84e26266fab82b1a5c999dc5a024849e58ee573f4c9d018f99",
         "cases": [1, 2, 3]
@@ -38960,8 +38910,8 @@
       }
     }
   },
-  "desktop-browser-chromium-import": {
-    "complete": true,
+  "desktop-browser-chromium-import-pure": {
+    "complete": false,
     "implementation": [
       "packages/shell_desktop/browser_chromium_import.blood",
       "packages/shell_desktop/browser_crypto.blood",
@@ -38971,27 +38921,18 @@
       "packages/shell_desktop/browser_chromium_import_tests.blood#chromiumImportSources, Crypto, and Service cover roots, PBKDF2/CBC/GCM, cookies, v20 skip, and discovery"
     ],
     "features": [
-      "shell:src/main/browser/ChromiumImportService.ts",
       "shell:src/main/browser/chromiumImportCrypto.ts",
       "shell:src/main/browser/chromiumImportSources.ts"
     ],
     "suites": {
-      "src/main/browser/ChromiumImportService.test.ts": {
-        "digest": "f7c8fc154d4224822f53307a4e5c3738d581f1a7ddaa137a5accba2d6a60611a",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-      },
-      "src/main/browser/ChromiumImportService.native.test.ts": {
-        "digest": "9492876c82e0163b072dac9f8691969d1607fe0710347bbda87b4b8beccc1cc7",
-        "cases": [1, 2, 3, 4, 5]
-      },
       "src/main/browser/chromiumImportCrypto.test.ts": {
         "digest": "478f2e5c56f16b39e3d3a63d2ca737fb9a4eaec619713cace60b9ec8baaab2b6",
         "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
       }
     }
   },
-  "desktop-browser-cdp-and-vision": {
-    "complete": true,
+  "desktop-browser-cdp-and-vision-pure": {
+    "complete": false,
     "implementation": [
       "packages/shell_desktop/cdp_session.blood",
       "packages/shell_desktop/cdp_tools.blood",
@@ -39009,26 +38950,15 @@
       "shell:src/main/browser-host/cdp/dialogController.ts",
       "shell:src/main/browser-host/cdp/networkCapture.ts",
       "shell:src/main/browser-host/cdp/tools.ts",
-      "shell:src/main/browser/cdp/cdpClient.ts",
       "shell:src/main/browser-host/pageDriver.ts",
-      "shell:src/main/browser/picker/pickerProtocol.ts",
-      "shell:src/main/browser/picker/pickerScript.ts",
       "shell:src/main/browser-host/tabScreencast.ts",
       "shell:src/main/browser-host/cursorOverlay.ts",
       "shell:src/main/browser/agentVisionFeed.ts"
     ],
     "suites": {
-      "src/main/browser/cdp/cdpClient.test.ts": {
-        "digest": "c835aa6ae1427aa85814aa026bd6f7267e9520e4ab0ef92da4d0641dbf8f4333",
-        "cases": [1]
-      },
       "src/main/browser-host/pageDriver.test.ts": {
         "digest": "c98c5725c4e99ba0dcadd04d4ebec60b6b1b812847585a21446d2997e4ad1d2d",
         "cases": [1, 2]
-      },
-      "src/main/browser/picker/pickerScript.test.ts": {
-        "digest": "feb43532d728edf4bdcf28456a4b32d5bca2b6449107ebfe3f785af747427982",
-        "cases": [1, 2, 3, 4]
       },
       "src/main/browser-host/tabScreencast.test.ts": {
         "digest": "12178adc2fe505c615259d4417d40e23328fa0007d0cefb825a72b625a25c088",
@@ -39044,25 +38974,158 @@
       }
     }
   },
-  "desktop-browser-tabs-and-panel": {
-    "complete": true,
+  "desktop-browser-tab-groups": {
+    "complete": false,
+    "implementation": ["packages/shell_desktop/browser_tab.blood"],
+    "checks": [
+      "packages/shell_desktop/browser_tab_panel_tests.blood#browserTab and BrowserTabGroups enforce isolated zoom, mobile emulation, shortcuts, history, and grouping"
+    ],
+    "features": ["shell:src/main/browser/BrowserTabGroups.ts"],
+    "suites": {}
+  },
+  "desktop-browser-mcp-tools-pure": {
+    "complete": false,
+    "implementation": ["packages/shell_desktop/browser_mcp_tools.blood"],
+    "checks": [
+      "packages/shell_desktop/browser_mcp_tests.blood#browserMcpTools and perform enforce annotations, schemas, aliases, fail-closed policy, observation on failure, and formatting"
+    ],
+    "features": [
+      "shell:src/main/browser/mcp/toolRegistry.ts",
+      "shell:src/main/browser/mcp/tools/formatResult.ts",
+      "shell:src/main/browser/mcp/tools/helpers.ts",
+      "shell:src/main/browser/mcp/tools/types.ts",
+      "shell:src/main/browser-host/mcp/tools/helpers.ts",
+      "shell:src/main/browser-host/mcp/tools/page.ts",
+      "shell:src/main/browser-host/mcp/tools/perform.ts",
+      "shell:src/main/browser-host/mcp/tools/specs.ts",
+      "shell:src/main/browser-host/mcp/tools/types.ts"
+    ],
+    "suites": {
+      "src/main/browser/mcp/toolRegistry.test.ts": {
+        "digest": "051db986a27844469504a3880bf80cf978c3b064dda9d73ccbee6e92f2f69f20",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+      },
+      "src/main/browser/mcp/tools/perform.test.ts": {
+        "digest": "60ef70b442908aa02684c44d8cd4aa4ed7530b36ce07a8f5d9a2d0211db80b93",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+      }
+    }
+  },
+  "desktop-chrome-native-host-framing": {
+    "complete": false,
+    "implementation": ["packages/shell_desktop/chrome_bridge.blood"],
+    "checks": [
+      "packages/shell_desktop/chrome_bridge_tests.blood#chromeBridgeServer enforces mutual HMAC proof, nonce replay protection, displacement, queue reset, and dispose"
+    ],
+    "features": ["shell:src/main/browser-host/external/chromeNativeHost.fixture.ts"],
+    "suites": {}
+  },
+  "desktop-browser-history-partial": {
+    "complete": false,
+    "implementation": ["packages/shell_desktop/browser_stores.blood"],
+    "checks": [
+      "packages/shell_desktop/browser_stores_tests.blood#browserHistory ranks prefix and frequency, deduplicates, matches title/url, clears, and parses suggestions"
+    ],
+    "features": ["shell:src/main/browser/browserHistory.ts"],
+    "suites": {
+      "src/main/browser/browserHistory.test.ts": {
+        "digest": "9d6bf366cff386842d93f39c1d45374ec109dc62f2b49c013bfe9d71db2df9ae",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 9]
+      }
+    }
+  },
+  "desktop-browser-credentials-downloads-partial": {
+    "complete": false,
     "implementation": [
-      "packages/shell_desktop/browser_tab.blood",
-      "packages/shell_desktop/browser_panel.blood",
-      "packages/shell_desktop/browser_host_runtime.blood",
-      "packages/shell_desktop/browser_host_dispatch.blood"
+      "packages/shell_desktop/browser_crypto.blood",
+      "packages/shell_desktop/browser_crypto.c",
+      "packages/shell_desktop/browser_credentials.blood",
+      "packages/shell_desktop/browser_downloads.blood"
     ],
     "checks": [
+      "packages/shell_desktop/browser_crypto_tests.blood#browserCrypto seals and opens lc-safe:v1 secrets, rejects all-zero keys, computes HMAC-SHA256, and writes private files",
+      "packages/shell_desktop/browser_credentials_tests.blood#browserCredentialStore normalizes origins, seals passwords, uses unique IDs across restarts, and enforces custody",
+      "packages/shell_desktop/browser_downloads_tests.blood#browserDownloadManager enforces opaque IDs, restart ID uniqueness, live controls, 500-cap eviction, and v2 custody"
+    ],
+    "features": [
+      "shell:src/main/browser/BrowserCredentialStore.ts",
+      "shell:src/main/browser/BrowserDownloadManager.ts"
+    ],
+    "suites": {
+      "src/main/browser/BrowserCredentialStore.test.ts": {
+        "digest": "92ba3a5b9bdd19814bd977e447ac83540a3f7f81bb6f86b1a514b6bc16610942",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+      },
+      "src/main/browser/BrowserDownloadManager.test.ts": {
+        "digest": "b32042421f883f5329c4ee4ef124169d093a8bb04a42041940cf852d75820951",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      }
+    }
+  },
+  "desktop-browser-policy-partial": {
+    "complete": false,
+    "implementation": [
+      "packages/shell_desktop/browser_policy.blood",
+      "packages/shell_desktop/browser_page_driver.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/browser_policy_tests.blood#browserPolicy enforces URL navigation, control-char bypasses, PDF viewer frames, permissions, and local font gates",
+      "packages/shell_desktop/browser_page_driver_tests.blood#pageDriver v2 single-eval builder and picker protocol/script enforce version, isConnected, and Shadow DOM"
+    ],
+    "features": [
+      "shell:src/main/browser/permissions.ts",
+      "shell:src/main/browser/localFontPermissions.ts",
+      "shell:src/main/browser/picker/pickerProtocol.ts",
+      "shell:src/main/browser/picker/pickerScript.ts"
+    ],
+    "suites": {
+      "src/main/browser/permissions.test.ts": {
+        "digest": "802e25489e807ee4274165c520ee9c5416a73074f2522950fdde2ef8369289b8",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23]
+      },
+      "src/main/browser/localFontPermissions.test.ts": {
+        "digest": "b4c7356b52ba865a8749e1893c96c3fb8b58379e4d02a6d56ec8d6118b8f9ffe",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "desktop-browser-chromium-import-service-partial": {
+    "complete": false,
+    "implementation": ["packages/shell_desktop/browser_chromium_import.blood"],
+    "checks": [
+      "packages/shell_desktop/browser_chromium_import_tests.blood#chromiumImportSources, Crypto, and Service cover roots, PBKDF2/CBC/GCM, cookies, v20 skip, and discovery"
+    ],
+    "features": ["shell:src/main/browser/ChromiumImportService.ts"],
+    "suites": {
+      "src/main/browser/ChromiumImportService.test.ts": {
+        "digest": "f7c8fc154d4224822f53307a4e5c3738d581f1a7ddaa137a5accba2d6a60611a",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+      }
+    }
+  },
+  "desktop-browser-tabs-panel-partial": {
+    "complete": false,
+    "implementation": [
+      "packages/shell_desktop/cdp_session.blood",
+      "packages/shell_desktop/browser_tab.blood",
+      "packages/shell_desktop/browser_panel.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/cdp_tests.blood#cdpSession, DialogController, NetworkCapture, and cdpTools match browser-host CDP behavior",
       "packages/shell_desktop/browser_tab_panel_tests.blood#browserTab and BrowserTabGroups enforce isolated zoom, mobile emulation, shortcuts, history, and grouping",
       "packages/shell_desktop/browser_tab_panel_tests.blood#browserPanelManager enforces host security, internal pages, restore, persistence exclusions, automation, and picker"
     ],
     "features": [
+      "shell:src/main/browser/cdp/cdpClient.ts",
       "shell:src/main/browser/BrowserTab.ts",
-      "shell:src/main/browser/BrowserTabGroups.ts",
       "shell:src/main/browser/BrowserPanelManager.ts",
       "shell:src/main/browser/index.ts"
     ],
     "suites": {
+      "src/main/browser/cdp/cdpClient.test.ts": {
+        "digest": "c835aa6ae1427aa85814aa026bd6f7267e9520e4ab0ef92da4d0641dbf8f4333",
+        "cases": [1]
+      },
       "src/main/browser/BrowserTab.test.ts": {
         "digest": "cdef3b74a1ea7e5f759f832a299c268dae0ff7c8754db080167219f5bfe8b7d8",
         "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
@@ -39075,69 +39138,44 @@
       }
     }
   },
-  "desktop-browser-mcp-ingress": {
-    "complete": true,
+  "desktop-browser-mcp-ingress-partial": {
+    "complete": false,
     "implementation": [
       "packages/shell_desktop/browser_mcp_tools.blood",
-      "packages/shell_desktop/browser_mcp_ingress.blood",
-      "packages/shell_desktop/browser_crypto.blood"
+      "packages/shell_desktop/browser_mcp_ingress.blood"
     ],
     "checks": [
-      "packages/shell_desktop/browser_mcp_tests.blood#browserMcpTools and perform enforce annotations, aliases, batch validation, screenshot ladder, and formatting",
-      "packages/shell_desktop/browser_mcp_tests.blood#browserMcpIngress enforces loopback host, session grants, dynamic restrictions, batch RPC, and revoke"
+      "packages/shell_desktop/browser_mcp_tests.blood#browserMcpTools and perform enforce annotations, schemas, aliases, fail-closed policy, observation on failure, and formatting",
+      "packages/shell_desktop/browser_mcp_tests.blood#browserMcpIngress enforces fail-closed policy, HTTP methods, parse errors, grants, and revoke refcount"
     ],
     "features": [
       "shell:src/main/browser/BrowserMcpIngress.ts",
-      "shell:src/main/browser/mcp/toolRegistry.ts",
       "shell:src/main/browser/mcp/tools/dispatch.ts",
-      "shell:src/main/browser/mcp/tools/formatResult.ts",
-      "shell:src/main/browser/mcp/tools/helpers.ts",
-      "shell:src/main/browser/mcp/tools/screenshot.ts",
-      "shell:src/main/browser/mcp/tools/types.ts",
-      "shell:src/main/browser-host/mcp/tools/helpers.ts",
-      "shell:src/main/browser-host/mcp/tools/page.ts",
-      "shell:src/main/browser-host/mcp/tools/perform.ts",
-      "shell:src/main/browser-host/mcp/tools/specs.ts",
-      "shell:src/main/browser-host/mcp/tools/types.ts"
+      "shell:src/main/browser/mcp/tools/screenshot.ts"
     ],
     "suites": {
       "src/main/browser/BrowserMcpIngress.test.ts": {
         "digest": "3eff2234f982417bb8996f814a6102bad18779d98656d55aac92b448b07d1749",
         "cases": [1, 2, 3, 4, 5, 6]
-      },
-      "src/main/browser/mcp/toolRegistry.test.ts": {
-        "digest": "051db986a27844469504a3880bf80cf978c3b064dda9d73ccbee6e92f2f69f20",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
-      },
-      "src/main/browser/mcp/tools/perform.test.ts": {
-        "digest": "60ef70b442908aa02684c44d8cd4aa4ed7530b36ce07a8f5d9a2d0211db80b93",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-      },
-      "src/main/browser/browserWorkflow.perf.test.ts": {
-        "digest": "68c599a7f8407a8929a35cbcf70fdbd3b59cb0342873ef269f0b7707ae9362c8",
-        "cases": [1]
       }
     }
   },
-  "desktop-chrome-external-bridge": {
-    "complete": true,
+  "desktop-chrome-external-bridge-partial": {
+    "complete": false,
     "implementation": [
-      "packages/shell_desktop/chrome_connection.blood",
       "packages/shell_desktop/chrome_bridge.blood",
+      "packages/shell_desktop/chrome_connection.blood",
       "packages/shell_desktop/chrome_mcp.blood",
-      "packages/shell_desktop/browser_mcp_ingress.blood",
-      "packages/shell_desktop/browser_crypto.blood",
-      "packages/shell_desktop/browser_crypto.c"
+      "packages/shell_desktop/browser_mcp_ingress.blood"
     ],
     "checks": [
-      "packages/shell_desktop/chrome_bridge_tests.blood#externalChromeConnection enforces exact thread scoping, coalescing, pinned CDP, safe detach, and dispose",
-      "packages/shell_desktop/chrome_bridge_tests.blood#chromeBridgeServer enforces mutual HMAC proof, displacement, sidebar queue/rate-limit, native-host framing, and dispose",
-      "packages/shell_desktop/chrome_bridge_tests.blood#chromeTools and ChromeMcpIngress enforce chrome_ aliases, native keys, pre-attach policy, safe disable, and vision isolation"
+      "packages/shell_desktop/chrome_bridge_tests.blood#externalChromeConnection enforces exact thread scoping, coalescing, pinned CDP validation, drained pending, and dispose",
+      "packages/shell_desktop/chrome_bridge_tests.blood#chromeBridgeServer enforces mutual HMAC proof, nonce replay protection, displacement, queue reset, and dispose",
+      "packages/shell_desktop/chrome_bridge_tests.blood#chromeTools and ChromeMcpIngress enforce chrome_ aliases, native keys, pre-attach policy including perform, safe disable, and vision isolation"
     ],
     "features": [
       "shell:src/main/browser-host/external/ExternalChromeConnection.ts",
       "shell:src/main/browser-host/external/ChromeBridgeServer.ts",
-      "shell:src/main/browser-host/external/chromeNativeHost.fixture.ts",
       "shell:src/main/browser-host/external/chromeTools.ts",
       "shell:src/main/browser-host/external/ChromeMcpIngress.ts"
     ],
@@ -39145,10 +39183,6 @@
       "src/main/browser-host/external/ExternalChromeConnection.test.ts": {
         "digest": "26f147d2c6f19eb841125ba58de6669bd658161917a58fbe00a63b37f8ea9a72",
         "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
-      },
-      "src/main/browser-host/external/ChromeBridgeServer.shutdown.test.ts": {
-        "digest": "ac690421996c86100853a8429cc2ecae60046e159e39f363a33718244afc8229",
-        "cases": [1, 2, 3, 4]
       },
       "src/main/browser-host/external/ChromeBridgeServer.sidebar.test.ts": {
         "digest": "128cd758c73cddfc441e202c58b4be714b585ab1d942b62c89f3947c56e37ab5",
@@ -39168,8 +39202,8 @@
       }
     }
   },
-  "desktop-usage-login": {
-    "complete": true,
+  "desktop-usage-login-partial": {
+    "complete": false,
     "implementation": [
       "packages/shell_desktop/browser_login_capture.blood",
       "packages/shell_desktop/usage_login_balance.blood",
@@ -39179,8 +39213,8 @@
     ],
     "checks": [
       "packages/shell_desktop/browser_login_capture_tests.blood#browserLoginCaptureCoordinator enforces pre-attach cancel, validateSession caching, change reload, tabUrl gate, and revalidate",
-      "packages/shell_desktop/usage_login_tests.blood#usageLoginBalance parses strict USD and GCP credits, validates billing URLs, and guards reloadBalance teardown",
-      "packages/shell_desktop/usage_login_tests.blood#usageLoginManager, CookieMirror, Probes, and VisibleBalance enforce all 5 login flows without provider literals"
+      "packages/shell_desktop/usage_login_tests.blood#usageLoginBalance parses strict USD and suffixed credits, validates billing URLs, and guards reloadBalance teardown",
+      "packages/shell_desktop/usage_login_tests.blood#usageLoginManager, CookieMirror, Probes, and VisibleBalance enforce all 5 login flows with neutral fixtures"
     ],
     "features": [
       "shell:src/main/browser/BrowserLoginCaptureCoordinator.ts",
@@ -39205,7 +39239,7 @@
       },
       "src/main/usageLogin/UsageLoginManager.test.ts": {
         "digest": "df5c74c6c47665a622482cea1cc8025e00c4e481d886a4743278832919a484c7",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+        "cases": [1, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
       },
       "src/main/usageLogin/aiStudioBalance.test.ts": {
         "digest": "58553135d78b4fe56d46686d66881680bac956649304ef6bec8ff34a7fc065bf",

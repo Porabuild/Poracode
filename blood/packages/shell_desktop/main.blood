@@ -1,22 +1,12 @@
 namespace shell_desktop
 
 priv fn launch() -> u8
-    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, Installation, BrowserCrypto, transport_native.Network, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.Tasks, ManagedStdin, UpdateFiles }
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, Installation, transport_native.Network, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.Tasks, ManagedStdin, UpdateFiles }
     fails { Startup, std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, transport_native.Failure } {
     let args = std.os.args()
     let platform = host_platform()
     if has_hello_flag(args) {
         return run_hello(platform)?
-    }
-    if args.find_index({ a => a == "--browser-host-op" }) is .Some(flag_idx) && flag_idx + 1 < args.len() {
-        let assets = asset_dir()?
-        let browser_host = boot_desktop_browser_host(assets)
-        let now_ms = std.num.max(0i64, std.sys.Clock.wall().ns / 1000000).to_u64()
-        let op = args[flag_idx + 1]
-        let op_arg = if flag_idx + 2 < args.len() { args[flag_idx + 2] } else { "" }
-        let out_json = dispatch_desktop_browser_command(mut browser_host, op, op_arg, now_ms)
-        let _ = std.sys.Stdio.write_out("$out_json\n")?
-        return 0
     }
     let env_url = std.sys.Env.var("PORACODE_ATTACH_URL")
     if env_url.is_some() && Installation.drop_attach_url()==0 { fail .Admission }
@@ -80,7 +70,6 @@ priv fn launch() -> u8
     let inventory:Option<Vec<state.UsageIdentity>>=try state.usage_descriptors(collectors)
     let .Some(entries)=inventory else {fail .Install}
     model.usage_rail.inventory=move entries
-    let _browser_host=boot_desktop_browser_host(assets)
     let path = local_path(assets, "contract.json")
     let graph = std.sys.Fs.read_regular_bounded_nofollow(path, 4194304)?.to_str()?
     if !model.connection.install_contract(graph) { fail .Install }
@@ -172,7 +161,7 @@ priv fn refused(message: str) -> u8 needs { std.sys.Stdio, std.sys.Env } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Installation, BrowserCrypto, transport_native.Network, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.PoolTasks, ManagedStdin, UpdateFiles } {
+    provide { std.sys.Host, Installation, transport_native.Network, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.PoolTasks, ManagedStdin, UpdateFiles } {
         let status=launch() catch {
             Startup.AlreadyOwned => refused(describe_single_instance_refusal(
                 std.sys.Env.var("PORACODE_BASE_DIR") ?? "", .None, false

@@ -61,6 +61,19 @@ priv fn is_terminal_download_state(state: str) -> bool {
     state == "completed" || state == "cancelled" || state == "interrupted"
 }
 
+priv fn parse_dl_seq(id: str) -> u64 {
+    if !id.starts_with("dl-") { return 0 }
+    let rest = id[3..id.len()].clone()
+    if rest.is_empty() { return 0 }
+    let n = 0u64
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b < 48 || b > 57 { return 0 }
+        n = n * 10 + (b - 48).to_u64()
+    }
+    n
+}
+
 pub struct BrowserDownloadManager {
     priv records: Vec<BrowserDownloadRecord> = []
     priv live_ids: Vec<str> = []
@@ -70,7 +83,7 @@ pub struct BrowserDownloadManager {
     pub events: Vec<BrowserDownloadEvent> = []
 }
 
-fn BrowserDownloadManager.open(raw: str) -> BrowserDownloadManager {
+priv fn dl_mgr_open(raw: str) -> BrowserDownloadManager {
     let mgr = BrowserDownloadManager {}
     if raw.trim().is_empty() { return move mgr }
     let root = std.json.Cursor.new(raw)
@@ -88,34 +101,33 @@ fn BrowserDownloadManager.open(raw: str) -> BrowserDownloadManager {
         mgr.writable = false
         return move mgr
     }
+    let max_seq = 0u64
     for row in env.downloads {
         let fixed = row.clone()
-        // Stale in-flight downloads from a prior app session can never be resumed.
+        let seq = parse_dl_seq(fixed.id)
+        if seq > max_seq { max_seq = seq }
         if fixed.state == "progressing" || fixed.state == "paused" {
             fixed.state = "interrupted"
             fixed.can_resume = false
         }
         mgr.records.push(move fixed)
     }
+    mgr.next_seq = max_seq + 1
     move mgr
 }
 
-fn BrowserDownloadManager.list(m: BrowserDownloadManager) -> Vec<BrowserDownloadInfo> {
+priv fn dl_mgr_list(m: BrowserDownloadManager) -> Vec<BrowserDownloadInfo> {
     let out: Vec<BrowserDownloadInfo> = []
     for row in m.records { out.push(download_to_info(row)) }
-    for i in 1..out.len() {
-        let j = i
-        while j > 0 && out[j].start_time > out[j - 1].start_time {
-            let tmp = out[j].clone()
-            out[j] = out[j - 1].clone()
-            out[j - 1] = move tmp
-            j -= 1
-        }
+    out.sort_by { a, b =>
+        if a.start_time > b.start_time { .Less }
+        else if a.start_time < b.start_time { .Greater }
+        else { .Equal }
     }
     move out
 }
 
-fn BrowserDownloadManager.take_events(mut m: BrowserDownloadManager) -> Vec<BrowserDownloadEvent> {
+priv fn dl_mgr_take_events(mut m: BrowserDownloadManager) -> Vec<BrowserDownloadEvent> {
     std.mem.replace(mut m.events, [])
 }
 
@@ -131,6 +143,13 @@ priv fn BrowserDownloadManager.drop_live(mut m: BrowserDownloadManager, id: str)
     m.live_ids = move next
 }
 
+priv fn BrowserDownloadManager.has_id(m: BrowserDownloadManager, id: str) -> bool {
+    for rec in m.records {
+        if rec.id == id { return true }
+    }
+    false
+}
+
 priv fn BrowserDownloadManager.evict_excess(mut m: BrowserDownloadManager) {
     while m.records.len() > BROWSER_DOWNLOADS_MAX {
         let victim: Option<u64> = .None
@@ -143,17 +162,13 @@ priv fn BrowserDownloadManager.evict_excess(mut m: BrowserDownloadManager) {
             }
         }
         let .Some(idx) = victim else { break }
-        let removed_id = m.records[idx].id.clone()
-        let next: Vec<BrowserDownloadRecord> = []
-        for i in 0..m.records.len() {
-            if i != idx { next.push(m.records[i].clone()) }
+        if m.records.try_remove(idx) is .Some(removed) {
+            m.events.push(.Removed { download_id: move removed.id })
         }
-        m.records = move next
-        m.events.push(.Removed { download_id: move removed_id })
     }
 }
 
-fn BrowserDownloadManager.begin(
+priv fn dl_mgr_begin(
     mut m: BrowserDownloadManager,
     filename: str,
     url: str,
@@ -164,6 +179,10 @@ fn BrowserDownloadManager.begin(
 ) -> BrowserDownloadInfo {
     let id = "dl-${m.next_seq}"
     m.next_seq += 1
+    while m.has_id(id) {
+        id = "dl-${m.next_seq}"
+        m.next_seq += 1
+    }
     let rec = BrowserDownloadRecord {
         id: id.clone(), filename: filename.clone(), url: url.clone(), save_path: save_path.clone()
         state: "progressing", received_bytes: 0, total_bytes, start_time, end_time: 0
@@ -178,7 +197,7 @@ fn BrowserDownloadManager.begin(
     move info
 }
 
-fn BrowserDownloadManager.update_progress(
+priv fn dl_mgr_update_progress(
     mut m: BrowserDownloadManager,
     id: str,
     state: str,
@@ -203,7 +222,7 @@ fn BrowserDownloadManager.update_progress(
     .None
 }
 
-fn BrowserDownloadManager.finish(
+priv fn dl_mgr_finish(
     mut m: BrowserDownloadManager,
     id: str,
     state: str,
@@ -228,7 +247,7 @@ fn BrowserDownloadManager.finish(
     .None
 }
 
-fn BrowserDownloadManager.pause(mut m: BrowserDownloadManager, id: str) -> bool {
+priv fn dl_mgr_pause(mut m: BrowserDownloadManager, id: str) -> bool {
     if !m.is_live(id) { return false }
     for rec in mut m.records {
         if rec.id == id && rec.state == "progressing" {
@@ -242,7 +261,7 @@ fn BrowserDownloadManager.pause(mut m: BrowserDownloadManager, id: str) -> bool 
     false
 }
 
-fn BrowserDownloadManager.resume(mut m: BrowserDownloadManager, id: str) -> bool {
+priv fn dl_mgr_resume(mut m: BrowserDownloadManager, id: str) -> bool {
     if !m.is_live(id) { return false }
     for rec in mut m.records {
         if rec.id == id && rec.can_resume &&
@@ -256,46 +275,36 @@ fn BrowserDownloadManager.resume(mut m: BrowserDownloadManager, id: str) -> bool
     false
 }
 
-fn BrowserDownloadManager.cancel(mut m: BrowserDownloadManager, id: str, now_ms: u64) -> bool {
+priv fn dl_mgr_cancel(mut m: BrowserDownloadManager, id: str, now_ms: u64) -> bool {
     if !m.is_live(id) { return false }
     let found_bytes = 0u64
     let found_path = ""
-    let active = false
-    for rec in m.records {
+    let active = for rec in m.records {
         if rec.id == id && !is_terminal_download_state(rec.state) {
             found_bytes = rec.received_bytes
             found_path = rec.save_path.clone()
-            active = true
-            break
+            break true
         }
-    }
+    } else { false }
     if !active { return false }
-    let _ = m.finish(id, "cancelled", found_bytes, found_path, now_ms)
+    let _ = dl_mgr_finish(mut m, id, "cancelled", found_bytes, found_path, now_ms)
     true
 }
 
-/// Remove a terminal record from download history only (never deletes the file on disk).
-fn BrowserDownloadManager.remove(mut m: BrowserDownloadManager, id: str) -> bool {
-    let next: Vec<BrowserDownloadRecord> = []
-    let removed = false
-    for rec in m.records {
-        if rec.id == id {
-            if !is_terminal_download_state(rec.state) { return false }
-            removed = true
-        } else {
-            next.push(rec.clone())
+priv fn dl_mgr_remove(mut m: BrowserDownloadManager, id: str) -> bool {
+    for i in 0..m.records.len() {
+        if m.records[i].id == id {
+            if !is_terminal_download_state(m.records[i].state) { return false }
+            let _ = m.records.try_remove(i)
+            m.events.push(.Removed { download_id: id.clone() })
+            if m.writable { m.dirty = true }
+            return true
         }
     }
-    if removed {
-        m.records = move next
-        m.events.push(.Removed { download_id: id.clone() })
-        if m.writable { m.dirty = true }
-    }
-    removed
+    false
 }
 
-/// Resolve the internal `savePath` ONLY for a completed download owned by main.
-fn BrowserDownloadManager.completed_save_path(m: BrowserDownloadManager, id: str) -> Option<str> {
+priv fn dl_mgr_completed_save_path(m: BrowserDownloadManager, id: str) -> Option<str> {
     for rec in m.records {
         if rec.id == id && rec.state == "completed" && !rec.save_path.is_empty() {
             return .Some(rec.save_path.clone())
@@ -304,9 +313,7 @@ fn BrowserDownloadManager.completed_save_path(m: BrowserDownloadManager, id: str
     .None
 }
 
-/// Returns encoded JSON only when persistence custody is writable; returns `.None`
-/// for unreadable/future-version stores so unknown bytes are never overwritten.
-fn BrowserDownloadManager.serialize_if_writable(m: BrowserDownloadManager) -> Option<str> {
+priv fn dl_mgr_serialize_if_writable(m: BrowserDownloadManager) -> Option<str> {
     if !m.writable { return .None }
     .Some(std.json.encode(BrowserDownloadsEnvelope {
         version: BROWSER_DOWNLOADS_VERSION

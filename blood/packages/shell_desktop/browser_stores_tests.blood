@@ -1,55 +1,55 @@
 namespace shell_desktop
 
 test "browserBookmarks adds, deduplicates, ignores non-http, removes, persists, and toggles bar" {
-    let store = BrowserBookmarkStore.load("", "0")
+    let store = bookmark_store_load("", "0")
     assert !store.bar_visible
-    let first = store.add("https://example.com/docs", "Docs", "https://example.com/fav.ico", 1000)
+    let first = bookmark_store_add(mut store, "https://example.com/docs", "Docs", "https://example.com/fav.ico", 1000)
     assert first.is_some()
     // Deduplicate by exact URL (first wins).
-    let dup = store.add("https://example.com/docs", "Other Title", "", 2000)
-    assert dup is .Some(d) && d.title == "Docs" && store.list().len() == 1
+    let dup = bookmark_store_add(mut store, "https://example.com/docs", "Other Title", "", 2000)
+    assert dup is .Some(d) && d.title == "Docs" && bookmark_store_list(store).len() == 1
 
     // Ignore non-http(s) URLs.
-    assert store.add("javascript:alert(1)", "XSS", "", 3000).is_none()
-    assert store.add("file:///tmp/a.pdf", "Local", "", 3000).is_none()
-    assert store.add("chrome://settings", "Settings", "", 3000).is_none()
-    assert store.list().len() == 1
+    assert bookmark_store_add(mut store, "javascript:alert(1)", "XSS", "", 3000).is_none()
+    assert bookmark_store_add(mut store, "file:///tmp/a.pdf", "Local", "", 3000).is_none()
+    assert bookmark_store_add(mut store, "chrome://settings", "Settings", "", 3000).is_none()
+    assert bookmark_store_list(store).len() == 1
 
     // Persist and reload across instances.
-    assert store.set_bar_visible(true)
-    let reloaded = BrowserBookmarkStore.load(store.serialize(), store.serialize_bar())
-    assert reloaded.bar_visible && reloaded.list().len() == 1 && reloaded.list()[0].url == "https://example.com/docs"
+    assert bookmark_store_set_bar_visible(mut store, true)
+    let reloaded = bookmark_store_load(bookmark_store_serialize(store), bookmark_store_serialize_bar(store))
+    assert reloaded.bar_visible && bookmark_store_list(reloaded).len() == 1 && bookmark_store_list(reloaded)[0].url == "https://example.com/docs"
 
     // Remove by URL.
-    assert reloaded.remove("https://example.com/docs")
-    assert !reloaded.remove("https://example.com/docs")
-    assert reloaded.list().is_empty()
+    assert bookmark_store_remove(mut reloaded, "https://example.com/docs")
+    assert !bookmark_store_remove(mut reloaded, "https://example.com/docs")
+    assert bookmark_store_list(reloaded).is_empty()
 }
 
 test "browserHistory ranks prefix and frequency, deduplicates, matches title/url, clears, and parses suggestions" {
-    let hist = BrowserHistoryStore.load("")
-    hist.record("https://docs.example.com/guide", "Guide", 1000)
-    hist.record("https://example.com/blog", "Blog", 2000)
-    hist.record("https://example.com/blog", "Engineering Blog", 3000)
-    hist.record("https://other.test/docs-ref", "Docs Reference", 4000)
+    let hist = history_store_load("")
+    history_store_record(mut hist, "https://docs.example.com/guide", "Guide", 1000)
+    history_store_record(mut hist, "https://example.com/blog", "Blog", 2000)
+    history_store_record(mut hist, "https://example.com/blog", "Engineering Blog", 3000)
+    history_store_record(mut hist, "https://other.test/docs-ref", "Docs Reference", 4000)
     // Ignore non-http(s).
-    hist.record("about:blank", "Blank", 5000)
-    hist.record("poracode://downloads", "Downloads", 5000)
+    history_store_record(mut hist, "about:blank", "Blank", 5000)
+    history_store_record(mut hist, "poracode://downloads", "Downloads", 5000)
     assert hist.entries.len() == 3
 
     // Deduplication kept latest title and incremented visit count.
-    let blog_rows = hist.query("engineering", 10)
+    let blog_rows = history_store_query(hist, "engineering", 10)
     assert blog_rows.len() == 1 && blog_rows[0].visit_count == 2 && blog_rows[0].title == "Engineering Blog"
 
     // Prefix match on stripped URL outranks substring-only match.
-    let docs_rows = hist.query("docs", 10)
+    let docs_rows = history_store_query(hist, "docs", 10)
     assert docs_rows.len() == 2 && docs_rows[0].url == "https://docs.example.com/guide"
 
     // Reload preserves entries; clear removes all.
-    let reloaded = BrowserHistoryStore.load(hist.serialize())
-    assert reloaded.recent(5).len() == 3 && reloaded.recent(5)[0].url == "https://other.test/docs-ref"
-    reloaded.clear()
-    assert reloaded.recent(5).is_empty()
+    let reloaded = history_store_load(history_store_serialize(hist))
+    assert history_store_recent(reloaded, 5).len() == 3 && history_store_recent(reloaded, 5)[0].url == "https://other.test/docs-ref"
+    history_store_clear(mut reloaded)
+    assert history_store_recent(reloaded, 5).is_empty()
 
     // DuckDuckGo OpenSearch tuple format.
     let list_res = parse_search_suggestions("[\"rust\",[\"rust lang\",\"rust book\"]]")

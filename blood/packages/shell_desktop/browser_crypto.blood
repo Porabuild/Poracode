@@ -18,12 +18,20 @@ priv fn is_encrypted_secret(value: str) -> bool {
     value.starts_with(SAFE_SECRET_PREFIX)
 }
 
+/// Reject wrong-length or all-zero 32-byte symmetric keys.
+priv fn is_valid_aes256_key(key: [u8]) -> bool {
+    if key.len() != 32 { return false }
+    let acc = 0u8
+    for b in key { acc |= b }
+    acc != 0
+}
+
 /// Seal a plaintext value into the exact `lc-safe:v1:<iv>:<tag>:<ct>` wire
 /// format shared with Electron and `poracode-hostd`.
 priv fn seal_safe_secret(key: [u8], value: str) -> Option<str>
     needs { BrowserCrypto, transport_native.Network } {
+    if !is_valid_aes256_key(key) { return .None }
     if is_encrypted_secret(value) { return .Some(value.clone()) }
-    if key.len() != 32 { return .None }
     let iv = [0u8; 12]
     if (try transport_native.random(mut iv)).is_err() { return .None }
     let pt = std.bytes.of_str(value)
@@ -38,8 +46,8 @@ priv fn seal_safe_secret(key: [u8], value: str) -> Option<str>
 
 /// Unseal an `lc-safe:v1:` payload using the 32-byte host secret key.
 priv fn open_safe_secret(key: [u8], value: str) -> Option<str> needs { BrowserCrypto } {
+    if !is_valid_aes256_key(key) { return .None }
     if !is_encrypted_secret(value) { return .Some(value.clone()) }
-    if key.len() != 32 { return .None }
     let body = value[SAFE_SECRET_PREFIX.len()..value.len()].clone()
     let parts = body.split(":")
     if parts.len() != 3 || parts[0].is_empty() || parts[1].is_empty() { return .None }

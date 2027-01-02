@@ -8,8 +8,7 @@ pub const BROWSER_HISTORY_KEY: str = "browser-history-v1"
 pub const BROWSER_HISTORY_MAX_ENTRIES: u64 = 2000
 
 priv fn is_http_or_https_url(url: str) -> bool {
-    let low = std.text.ascii_lower_str(url)
-    low.starts_with("http://") || low.starts_with("https://")
+    parse_browser_http_origin(url.trim()).is_some()
 }
 
 @derive(std.Json, Eq)
@@ -26,7 +25,7 @@ pub struct BrowserBookmarkStore {
     pub dirty: bool = false
 }
 
-fn BrowserBookmarkStore.load(raw: str, bar_raw: str) -> BrowserBookmarkStore {
+priv fn bookmark_store_load(raw: str, bar_raw: str) -> BrowserBookmarkStore {
     let store = BrowserBookmarkStore { bar_visible: bar_raw == "1" }
     if raw.is_empty() { return move store }
     if (try std.json.decode<Vec<BrowserBookmarkRecord>>(raw)) is .Ok(rows) {
@@ -39,11 +38,11 @@ fn BrowserBookmarkStore.load(raw: str, bar_raw: str) -> BrowserBookmarkStore {
     move store
 }
 
-fn BrowserBookmarkStore.list(s: BrowserBookmarkStore) -> Vec<BrowserBookmarkRecord> {
+priv fn bookmark_store_list(s: BrowserBookmarkStore) -> Vec<BrowserBookmarkRecord> {
     s.entries.clone()
 }
 
-fn BrowserBookmarkStore.add(mut s: BrowserBookmarkStore, url: str, title: str, favicon_url: str, now_ms: u64) -> Option<BrowserBookmarkRecord> {
+priv fn bookmark_store_add(mut s: BrowserBookmarkStore, url: str, title: str, favicon_url: str, now_ms: u64) -> Option<BrowserBookmarkRecord> {
     if !is_http_or_https_url(url) { return .None }
     for existing in s.entries {
         if existing.url == url { return .Some(existing.clone()) }
@@ -55,31 +54,28 @@ fn BrowserBookmarkStore.add(mut s: BrowserBookmarkStore, url: str, title: str, f
     .Some(move entry)
 }
 
-fn BrowserBookmarkStore.remove(mut s: BrowserBookmarkStore, url: str) -> bool {
-    let next: Vec<BrowserBookmarkRecord> = []
-    let removed = false
-    for row in s.entries {
-        if row.url == url { removed = true }
-        else { next.push(row.clone()) }
+priv fn bookmark_store_remove(mut s: BrowserBookmarkStore, url: str) -> bool {
+    for i in 0..s.entries.len() {
+        if s.entries[i].url == url {
+            let _ = s.entries.try_remove(i)
+            s.dirty = true
+            return true
+        }
     }
-    if removed {
-        s.entries = move next
-        s.dirty = true
-    }
-    removed
+    false
 }
 
-fn BrowserBookmarkStore.set_bar_visible(mut s: BrowserBookmarkStore, visible: bool) -> bool {
+priv fn bookmark_store_set_bar_visible(mut s: BrowserBookmarkStore, visible: bool) -> bool {
     s.bar_visible = visible
     s.dirty = true
     s.bar_visible
 }
 
-fn BrowserBookmarkStore.serialize(s: BrowserBookmarkStore) -> str {
+priv fn bookmark_store_serialize(s: BrowserBookmarkStore) -> str {
     std.json.encode(s.entries)
 }
 
-fn BrowserBookmarkStore.serialize_bar(s: BrowserBookmarkStore) -> str {
+priv fn bookmark_store_serialize_bar(s: BrowserBookmarkStore) -> str {
     if s.bar_visible { "1" } else { "0" }
 }
 
@@ -96,7 +92,7 @@ pub struct BrowserHistoryStore {
     pub dirty: bool = false
 }
 
-fn BrowserHistoryStore.load(raw: str) -> BrowserHistoryStore {
+priv fn history_store_load(raw: str) -> BrowserHistoryStore {
     let store = BrowserHistoryStore {}
     if raw.is_empty() { return move store }
     if (try std.json.decode<Vec<BrowserHistoryEntry>>(raw)) is .Ok(rows) {
@@ -109,7 +105,7 @@ fn BrowserHistoryStore.load(raw: str) -> BrowserHistoryStore {
     move store
 }
 
-fn BrowserHistoryStore.record(mut s: BrowserHistoryStore, url: str, title: str, now_ms: u64) {
+priv fn history_store_record(mut s: BrowserHistoryStore, url: str, title: str, now_ms: u64) {
     if !is_http_or_https_url(url) { return }
     for entry in mut s.entries {
         if entry.url == url {
@@ -127,11 +123,7 @@ fn BrowserHistoryStore.record(mut s: BrowserHistoryStore, url: str, title: str, 
         for i in 1..s.entries.len() {
             if s.entries[i].last_visited_at < s.entries[oldest].last_visited_at { oldest = i }
         }
-        let next: Vec<BrowserHistoryEntry> = []
-        for i in 0..s.entries.len() {
-            if i != oldest { next.push(s.entries[i].clone()) }
-        }
-        s.entries = move next
+        let _ = s.entries.try_remove(oldest)
     }
     s.dirty = true
 }
@@ -143,51 +135,43 @@ priv fn strip_http_scheme(url: str) -> str {
     low
 }
 
-priv fn history_score(entry: BrowserHistoryEntry, q_low: str) -> f64 {
-    let url_low = std.text.ascii_lower_str(entry.url)
-    let stripped = strip_http_scheme(entry.url)
-    let prefix_bonus = if url_low.starts_with(q_low) || stripped.starts_with(q_low) { 1000.0 } else { 0.0 }
-    prefix_bonus + entry.visit_count.to_f64() * 10.0 + entry.last_visited_at.to_f64() / 1000000000.0
+priv struct ScoredHistoryRow {
+    score: f64
+    entry: BrowserHistoryEntry
 }
 
-fn BrowserHistoryStore.query(s: BrowserHistoryStore, raw_query: str, limit: u64) -> Vec<BrowserHistoryEntry> {
+priv fn history_store_query(s: BrowserHistoryStore, raw_query: str, limit: u64) -> Vec<BrowserHistoryEntry> {
     let q_low = std.text.ascii_lower_str(raw_query.trim())
-    if q_low.is_empty() { return s.recent(limit) }
-    let matches: Vec<BrowserHistoryEntry> = []
+    if q_low.is_empty() { return history_store_recent(s, limit) }
+    let scored: Vec<ScoredHistoryRow> = []
     for entry in s.entries {
         let url_low = std.text.ascii_lower_str(entry.url)
         let title_low = std.text.ascii_lower_str(entry.title)
         if url_low.contains(q_low) || title_low.contains(q_low) {
-            matches.push(entry.clone())
+            let stripped = strip_http_scheme(entry.url)
+            let prefix_bonus = if url_low.starts_with(q_low) || stripped.starts_with(q_low) { 1000.0 } else { 0.0 }
+            let score = prefix_bonus + entry.visit_count.to_f64() * 10.0 + entry.last_visited_at.to_f64() / 1000000000.0
+            scored.push(ScoredHistoryRow { score, entry: entry.clone() })
         }
     }
-    // Insertion sort descending by ranking score.
-    for i in 1..matches.len() {
-        let j = i
-        while j > 0 && history_score(matches[j], q_low) > history_score(matches[j - 1], q_low) {
-            let tmp = matches[j].clone()
-            matches[j] = matches[j - 1].clone()
-            matches[j - 1] = move tmp
-            j -= 1
-        }
+    scored.sort_by { a, b =>
+        if a.score > b.score { .Less }
+        else if a.score < b.score { .Greater }
+        else { .Equal }
     }
     let out: Vec<BrowserHistoryEntry> = []
-    for i in 0..std.num.min(limit, matches.len()) {
-        out.push(matches[i].clone())
+    for i in 0..std.num.min(limit, scored.len()) {
+        out.push(scored[i].entry.clone())
     }
     move out
 }
 
-fn BrowserHistoryStore.recent(s: BrowserHistoryStore, limit: u64) -> Vec<BrowserHistoryEntry> {
+priv fn history_store_recent(s: BrowserHistoryStore, limit: u64) -> Vec<BrowserHistoryEntry> {
     let sorted = s.entries.clone()
-    for i in 1..sorted.len() {
-        let j = i
-        while j > 0 && sorted[j].last_visited_at > sorted[j - 1].last_visited_at {
-            let tmp = sorted[j].clone()
-            sorted[j] = sorted[j - 1].clone()
-            sorted[j - 1] = move tmp
-            j -= 1
-        }
+    sorted.sort_by { a, b =>
+        if a.last_visited_at > b.last_visited_at { .Less }
+        else if a.last_visited_at < b.last_visited_at { .Greater }
+        else { .Equal }
     }
     let out: Vec<BrowserHistoryEntry> = []
     for i in 0..std.num.min(limit, sorted.len()) {
@@ -196,12 +180,12 @@ fn BrowserHistoryStore.recent(s: BrowserHistoryStore, limit: u64) -> Vec<Browser
     move out
 }
 
-fn BrowserHistoryStore.clear(mut s: BrowserHistoryStore) {
+priv fn history_store_clear(mut s: BrowserHistoryStore) {
     s.entries.clear()
     s.dirty = true
 }
 
-fn BrowserHistoryStore.serialize(s: BrowserHistoryStore) -> str {
+priv fn history_store_serialize(s: BrowserHistoryStore) -> str {
     std.json.encode(s.entries)
 }
 
@@ -210,21 +194,14 @@ fn BrowserHistoryStore.serialize(s: BrowserHistoryStore) -> str {
 priv fn parse_search_suggestions(body: str) -> Vec<str> {
     let out: Vec<str> = []
     let cursor = std.json.Cursor.new(body)
-    let .Ok(.Some(first)) = try cursor.next_elem() else {
-        return move out
-    }
-    // Check OpenSearch tuple form: [queryString, [suggestionStrings...]]
+    let .Ok(.Some(first)) = try cursor.next_elem() else { return move out }
     if (try first.as_str()).is_ok() {
         if (try cursor.next_elem()) is .Ok(.Some(second)) {
             let arr = second
             if (try arr.next_elem()) is .Ok(.Some(item0)) {
-                if (try item0.as_str()) is .Ok(text) && !text.is_empty() {
-                    out.push(move text)
-                }
+                if (try item0.as_str()) is .Ok(text) && !text.is_empty() { out.push(move text) }
                 while (try arr.next_elem()) is .Ok(.Some(item)) {
-                    if (try item.as_str()) is .Ok(text) && !text.is_empty() {
-                        out.push(move text)
-                    }
+                    if (try item.as_str()) is .Ok(text) && !text.is_empty() { out.push(move text) }
                 }
                 return move out
             }
@@ -241,33 +218,11 @@ priv fn parse_search_suggestions(body: str) -> Vec<str> {
     move out
 }
 
-priv fn url_encode_query_component(raw: str) -> str {
-    let out = ""
-    let hex = "0123456789ABCDEF"
-    for i in 0..raw.len() {
-        let b = raw.byte(i)
-        let safe = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) ||
-            b == 45 || b == 95 || b == 46 || b == 126
-        if safe {
-            out.push(raw[i..i + 1])
-        } else {
-            let hi = (b >> 4).to_u64()
-            let lo = (b & 15).to_u64()
-            out.push("%")
-            out.push(hex[hi..hi + 1])
-            out.push(hex[lo..lo + 1])
-        }
-    }
-    move out
-}
-
-/// Fetch autocomplete suggestions via DuckDuckGo. Returns empty on blank queries
-/// without issuing a network request, and returns empty on any network/parse failure.
 priv fn fetch_search_suggestions(raw_query: str) -> Vec<str>
     needs { transport_native.Network, std.sys.Clock } {
     let trimmed = raw_query.trim()
     if trimmed.is_empty() { return [] }
-    let encoded = url_encode_query_component(trimmed)
+    let encoded = protocol.encode_param(trimmed)
     let req = protocol.Request {
         operation: "browser-suggest", method: "GET"
         endpoint: "https://duckduckgo.com", path: "/ac/?q=$encoded&type=list"

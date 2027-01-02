@@ -1,10 +1,11 @@
 namespace shell_desktop
 
 test "pageDriver v2 single-eval builder and picker protocol/script enforce version, isConnected, and Shadow DOM" {
-    // Version-2 driver reinstalls unversioned/stale drivers in 1 round-trip and rejects disconnected refs.
+    // Version-2 driver reinstalls unversioned/stale drivers in 1 round-trip, checks visibility & <select>, and rejects disconnected refs.
     let click_js = build_click_eval("#submit")
     assert click_js.contains("window.__poracodeBrowserDriver.version!==2")
     assert click_js.contains("window.__poracodeBrowserDriver.click(\"#submit\")")
+    assert click_js.contains("isVisible") && click_js.contains("tagName!=='SELECT'")
     let ref_js = build_resolve_ref_eval("@e7")
     assert ref_js.contains("!el.isConnected") && ref_js.contains("resolveRef(\"@e7\")")
     assert build_fill_eval("input[name=q]", "hello").contains("HTMLInputElement.prototype")
@@ -17,7 +18,7 @@ test "pageDriver v2 single-eval builder and picker protocol/script enforce versi
     assert resolve_selector_arg(.None, .Some("@e1"), { r => if r == "@e1" { .Some("#b") } else { .None } }) == .Some("#b")
     assert resolve_selector_arg(.None, .Some("@e99"), { _ => .None }).is_none()
 
-    // Picker protocol payload decoding & closed Shadow DOM script generation.
+    // Picker protocol payload decoding & closed Shadow DOM script generation (scrim, mousemove, cancel hook, 2-rAF commit).
     let picked = parse_picker_payload("{\"kind\":\"picked\",\"selector\":\"#hero\",\"rect\":{\"x\":10,\"y\":20,\"width\":100,\"height\":40},\"dpr\":2,\"url\":\"https://example.com\",\"title\":\"Example\"}")
     assert picked is .Some(.Picked { selector, width, dpr, .. }) && selector == "#hero" && width == 100.0 && dpr == 2.0
     assert parse_picker_payload("{\"kind\":\"cancelled\"}") == .Some(.Cancelled)
@@ -25,7 +26,10 @@ test "pageDriver v2 single-eval builder and picker protocol/script enforce versi
 
     let script = build_picker_script("tab-1", PICKER_COMMIT_ORIGIN)
     assert script.contains("window.__lcPickerActive")
+    assert script.contains("window.__poracode_picker_cancel")
     assert script.contains("attachShadow({mode:'closed'})")
+    assert script.contains("mousemove")
+    assert script.contains("requestAnimationFrame(()=>requestAnimationFrame")
     assert script.contains("Click to pick element - Esc to cancel")
     assert script.contains("poracode-picker://commit")
 }

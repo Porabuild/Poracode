@@ -25,20 +25,27 @@ pub struct ScreencastFrame {
     pub height: f64 = 0.0
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct ScreencastWatcher {
     pub id: u64
     pub max_size: u64
     pub min_interval_ms: u64 = 0
 }
 
+@derive(Copy, Eq)
+pub struct PendingScreencastAck {
+    pub session_id: u64
+    pub due_at_ms: u64
+}
+
 /// Shares at most one `Page.startScreencast` per CDP session across watchers,
 /// tracking the largest `max_size`, minimum `min_interval_ms` ack cadence,
-/// latest-frame replay, and `Inspector.detached` teardown.
+/// queued pending acks, latest-frame replay, and `Inspector.detached` teardown.
 pub struct TabScreencast {
     pub running_size: u64 = 0
     pub latest: Option<ScreencastFrame> = .None
     pub next_ack_at: u64 = 0
+    pub pending_acks: Vec<PendingScreencastAck> = []
     pub next_watcher_id: u64 = 1
     pub watchers: Vec<ScreencastWatcher> = []
     pub ended_notifications: Vec<u64> = []
@@ -52,7 +59,7 @@ priv fn TabScreencast.desired_size(t: TabScreencast) -> u64 {
     best
 }
 
-fn TabScreencast.ack_interval_ms(t: TabScreencast) -> u64 {
+priv fn screencast_ack_interval_ms(t: TabScreencast) -> u64 {
     if t.watchers.is_empty() { return 0 }
     let best = t.watchers[0].min_interval_ms
     for w in t.watchers {
@@ -65,18 +72,22 @@ priv fn start_screencast_params(size: u64) -> str {
     "{\"format\":\"jpeg\",\"quality\":60,\"everyNthFrame\":1,\"maxWidth\":$size,\"maxHeight\":$size}"
 }
 
-/// Subscribe a watcher. Replays `latest` frame synchronously when joining an
-/// active cast at the same size; starts or resizes the cast when needed.
-fn TabScreencast.subscribe(
+priv fn TabScreencast.reset_cast(mut t: TabScreencast) {
+    t.running_size = 0
+    t.latest = .None
+    t.next_ack_at = 0
+    t.pending_acks.clear()
+}
+
+priv fn screencast_subscribe(
     mut t: TabScreencast,
     mut cdp: CdpSessionState,
     max_size: u64,
     min_interval_ms: u64,
     start_succeeds: bool,
 ) -> (Option<u64>, Option<ScreencastFrame>) {
-    if !cdp.is_attached() {
-        t.running_size = 0
-        t.latest = .None
+    if !cdp_sess_is_attached(cdp) {
+        t.reset_cast()
     }
     let id = t.next_watcher_id
     t.next_watcher_id += 1
@@ -86,27 +97,23 @@ fn TabScreencast.subscribe(
         return (.Some(id), t.latest.clone())
     }
     if t.running_size > 0 {
-        let _ = cdp.send_command("Page.stopScreencast", "{}")
+        let _ = cdp_sess_send_command(mut cdp, "Page.stopScreencast", "{}")
+        t.next_ack_at = 0
+        t.pending_acks.clear()
     }
-    if !start_succeeds || cdp.send_command("Page.startScreencast", start_screencast_params(target)).is_none() {
-        // Remove the failed watcher and notify remaining watchers that the cast ended.
-        let remaining: Vec<ScreencastWatcher> = []
+    if !start_succeeds || cdp_sess_send_command(mut cdp, "Page.startScreencast", start_screencast_params(target)).is_none() {
         for w in t.watchers {
-            if w.id != id {
-                t.ended_notifications.push(w.id)
-                remaining.push(w.clone())
-            }
+            if w.id != id { t.ended_notifications.push(w.id) }
         }
         t.watchers.clear()
-        t.running_size = 0
-        t.latest = .None
+        t.reset_cast()
         return (.None, .None)
     }
     t.running_size = target
     (.Some(id), .None)
 }
 
-fn TabScreencast.unsubscribe(
+priv fn screencast_unsubscribe(
     mut t: TabScreencast,
     mut cdp: CdpSessionState,
     watcher_id: u64,
@@ -114,42 +121,42 @@ fn TabScreencast.unsubscribe(
 ) {
     let next: Vec<ScreencastWatcher> = []
     for w in t.watchers {
-        if w.id != watcher_id { next.push(w.clone()) }
+        if w.id != watcher_id { next.push(w) }
     }
     t.watchers = move next
     let target = t.desired_size()
     if target == 0 {
         if t.running_size > 0 {
-            let _ = cdp.send_command("Page.stopScreencast", "{}")
+            let _ = cdp_sess_send_command(mut cdp, "Page.stopScreencast", "{}")
         }
-        t.running_size = 0
-        t.latest = .None
+        t.reset_cast()
         return
     }
     if target != t.running_size {
         if t.running_size > 0 {
-            let _ = cdp.send_command("Page.stopScreencast", "{}")
+            let _ = cdp_sess_send_command(mut cdp, "Page.stopScreencast", "{}")
         }
-        if !restart_succeeds || cdp.send_command("Page.startScreencast", start_screencast_params(target)).is_none() {
+        t.next_ack_at = 0
+        t.pending_acks.clear()
+        if !restart_succeeds || cdp_sess_send_command(mut cdp, "Page.startScreencast", start_screencast_params(target)).is_none() {
             for w in t.watchers { t.ended_notifications.push(w.id) }
             t.watchers.clear()
-            t.running_size = 0
-            t.latest = .None
+            t.reset_cast()
             return
         }
         t.running_size = target
     }
 }
 
-/// Record a pushed `Page.screencastFrame` and compute the scheduled ack time
-/// (`Page.screencastFrameAck`) respecting `min_interval_ms`.
-fn TabScreencast.on_frame(
+/// Record a pushed `Page.screencastFrame`: sends `Page.screencastFrameAck`
+/// immediately when `ack_at == now_ms`, or queues it in `pending_acks` for `flush_acks`.
+priv fn screencast_on_frame(
     mut t: TabScreencast,
     mut cdp: CdpSessionState,
     frame: ScreencastFrame,
     now_ms: u64,
 ) -> u64 {
-    let interval = t.ack_interval_ms()
+    let interval = screencast_ack_interval_ms(t)
     let ack_at = if interval == 0 {
         now_ms
     } else {
@@ -157,22 +164,39 @@ fn TabScreencast.on_frame(
         t.next_ack_at = base + interval
         base
     }
-    if ack_at == now_ms {
-        let _ = cdp.send_command("Page.screencastFrameAck", "{\"sessionId\":${frame.session_id}}")
+    if ack_at <= now_ms {
+        let _ = cdp_sess_send_command(mut cdp, "Page.screencastFrameAck", "{\"sessionId\":${frame.session_id}}")
+    } else {
+        t.pending_acks.push(PendingScreencastAck { session_id: frame.session_id, due_at_ms: ack_at })
     }
     t.latest = .Some(frame.clone())
     ack_at
 }
 
-fn TabScreencast.on_detached(mut t: TabScreencast) {
+/// Send all queued screencast frame acks whose scheduled time `due_at_ms <= now_ms`.
+priv fn screencast_flush_acks(mut t: TabScreencast, mut cdp: CdpSessionState, now_ms: u64) -> u64 {
+    let sent = 0u64
+    let still_pending: Vec<PendingScreencastAck> = []
+    for ack in t.pending_acks {
+        if ack.due_at_ms <= now_ms {
+            let _ = cdp_sess_send_command(mut cdp, "Page.screencastFrameAck", "{\"sessionId\":${ack.session_id}}")
+            sent += 1
+        } else {
+            still_pending.push(ack)
+        }
+    }
+    t.pending_acks = move still_pending
+    sent
+}
+
+priv fn screencast_on_detached(mut t: TabScreencast) {
     for w in t.watchers { t.ended_notifications.push(w.id) }
     t.watchers.clear()
-    t.running_size = 0
-    t.latest = .None
-    t.next_ack_at = 0
+    t.reset_cast()
 }
 
 /// Ref-counted cursor overlay hide state with 100ms post-restore repaint window.
+@derive(Copy, Eq)
 pub struct CursorOverlayState {
     pub hide_depth: u64 = 0
     pub settled_at: u64 = 0
@@ -204,31 +228,30 @@ priv fn cursor_screenshot_hide_expr(hide: bool) -> str {
     }
 }
 
-fn CursorOverlayState.begin_hide(mut c: CursorOverlayState) -> u64 {
+priv fn cursor_ov_begin_hide(mut c: CursorOverlayState) -> u64 {
     c.hide_depth += 1
     c.hide_depth
 }
 
-fn CursorOverlayState.end_hide(mut c: CursorOverlayState, now_ms: u64) -> u64 {
+priv fn cursor_ov_end_hide(mut c: CursorOverlayState, now_ms: u64) -> u64 {
     if c.hide_depth > 0 { c.hide_depth -= 1 }
     if c.hide_depth == 0 { c.settled_at = now_ms }
     c.hide_depth
 }
 
-fn CursorOverlayState.is_hidden(c: CursorOverlayState, now_ms: u64) -> bool {
+priv fn cursor_ov_is_hidden(c: CursorOverlayState, now_ms: u64) -> bool {
     if c.hide_depth > 0 { return true }
     c.settled_at > 0 && now_ms < c.settled_at + OVERLAY_REPAINT_MS
 }
 
-fn CursorOverlayState.set_session_visible(mut c: CursorOverlayState, visible: bool) -> str {
+priv fn cursor_ov_set_session_visible(mut c: CursorOverlayState, visible: bool) -> str {
     c.session_visible = visible
     cursor_session_visibility_expr(visible)
 }
 
-/// Adaptive agent vision feed (`agentVisionFeed.ts`): uses single screenshots
-/// for slow readers (gap >= 500ms), upgrades to shared screencast for rapid
-/// readers (< 500ms), confirms after 250ms settle or 2s interval, skips
-/// cursor-hidden frames, and isolates stale subscriptions on detach/idle.
+/// Adaptive agent vision feed (`agentVisionFeed.ts`): never caches slow
+/// non-streaming captures into `f.image` and requires a live frame (`last_frame_at > 0`)
+/// before serving cached streaming frames.
 pub struct AgentVisionFeed {
     pub subscription_id: Option<u64> = .None
     pub generation: u64 = 0
@@ -239,7 +262,7 @@ pub struct AgentVisionFeed {
     pub image: Option<str> = .None
 }
 
-fn AgentVisionFeed.on_pushed_frame(
+priv fn vision_feed_on_pushed_frame(
     mut f: AgentVisionFeed,
     gen: u64,
     data_b64: str,
@@ -256,27 +279,24 @@ fn AgentVisionFeed.on_pushed_frame(
     f.unconfirmed = true
 }
 
-fn AgentVisionFeed.on_ended(mut f: AgentVisionFeed) {
+priv fn vision_feed_on_ended(mut f: AgentVisionFeed) {
     f.subscription_id = .None
     f.generation += 1
+    f.last_frame_at = 0
     f.unconfirmed = false
+    f.image = .None
 }
 
-fn AgentVisionFeed.check_idle(mut f: AgentVisionFeed, mut cast: TabScreencast, mut cdp: CdpSessionState, now_ms: u64) -> bool {
+priv fn vision_feed_check_idle(mut f: AgentVisionFeed, mut cast: TabScreencast, mut cdp: CdpSessionState, now_ms: u64) -> bool {
     if f.subscription_id is .Some(sub_id) && now_ms >= f.last_read_at + IDLE_RELEASE_MS {
-        cast.unsubscribe(mut cdp, sub_id, true)
-        f.subscription_id = .None
-        f.generation += 1
-        f.image = .None
-        f.unconfirmed = false
+        screencast_unsubscribe(mut cast, mut cdp, sub_id, true)
+        vision_feed_on_ended(mut f)
         return true
     }
     false
 }
 
-/// Read the next agent vision frame. `capture(viewport_only)` provides the
-/// confirming/fallback screenshot when not streaming or when settling.
-fn AgentVisionFeed.read(
+priv fn vision_feed_read(
     mut f: AgentVisionFeed,
     mut cast: TabScreencast,
     mut cdp: CdpSessionState,
@@ -286,17 +306,18 @@ fn AgentVisionFeed.read(
     capture: (bool) -> Option<str>,
 ) -> Option<str> {
     if cursor_hidden { return .None }
-    if !cdp.is_attached() && f.subscription_id.is_some() {
-        f.on_ended()
-        f.image = .None
+    if !cdp_sess_is_attached(cdp) && f.subscription_id.is_some() {
+        vision_feed_on_ended(mut f)
     }
     let rapid = f.last_read_at > 0 && now_ms < f.last_read_at + STREAMING_READ_GAP_MS
     f.last_read_at = now_ms
     if rapid && f.subscription_id.is_none() {
-        let (sub, replay) = cast.subscribe(mut cdp, AGENT_VISION_MAX_SIZE, 67, start_screencast_ok)
+        let (sub, replay) = screencast_subscribe(mut cast, mut cdp, AGENT_VISION_MAX_SIZE, 67, start_screencast_ok)
         if sub is .Some(id) {
             f.subscription_id = .Some(id)
             f.generation += 1
+            f.last_frame_at = 0
+            f.image = .None
             if replay is .Some(frame) {
                 f.image = .Some("data:image/jpeg;base64,${frame.data}")
                 f.last_frame_at = now_ms
@@ -305,7 +326,8 @@ fn AgentVisionFeed.read(
         }
     }
     let streaming = f.subscription_id.is_some()
-    let needs_confirm = !streaming || f.image.is_none() ||
+    let has_live_frame = streaming && f.last_frame_at > 0 && f.image.is_some()
+    let needs_confirm = !streaming || !has_live_frame ||
         (f.unconfirmed && now_ms >= f.last_frame_at + SETTLE_MS) ||
         (streaming && now_ms >= f.last_confirm_at + CONFIRM_MS)
     if !needs_confirm {
@@ -314,15 +336,17 @@ fn AgentVisionFeed.read(
     let captured_gen = f.generation
     let shot = capture(streaming)
     if f.generation != captured_gen {
-        // Subscription detached/replaced during capture; never populate stale image.
         return .None
     }
     if shot is .Some(img) {
-        f.image = .Some(img.clone())
-        f.last_confirm_at = now_ms
-        f.unconfirmed = false
+        if streaming {
+            f.image = .Some(img.clone())
+            f.last_frame_at = now_ms
+            f.last_confirm_at = now_ms
+            f.unconfirmed = false
+        }
         return .Some(move img)
     }
-    if streaming { return f.image.clone() }
+    if has_live_frame { return f.image.clone() }
     .None
 }

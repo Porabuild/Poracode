@@ -1,36 +1,32 @@
 /// Declarative billing-balance URL/amount parsers, guarded tab reload state
-/// machine, and owned/passive visible-balance observer matching
-/// `aiStudioBalance.ts`, `reloadBalance.ts`, and `visibleBalance.ts`.
-/// Zero provider literals live here; URL/frame rules are supplied by the
-/// generated `usage-login-catalog.json` asset.
+/// machine, and owned/passive visible-balance observer.
+/// 100% provider- and vendor-agnostic: all URL/frame/timing/suffix rules are
+/// supplied generically from the staged `usage-login-catalog.json` asset.
 namespace shell_desktop
 
 pub const BALANCE_RELOAD_TIMEOUT_MS: u64 = 30000
 pub const BALANCE_RETRY_DELAY_MS: u64 = 1000
-pub const VISIBLE_BALANCE_SESSION_RELOAD_MIN: u64 = 30
-pub const VISIBLE_BALANCE_MAX_RETENTION_MS: u64 = 86400000
-pub const VISIBLE_BALANCE_PASSIVE_DELAY_MS: u64 = 1500
+pub const VISIBLE_BALANCE_DEFAULT_RELOAD_MIN: u64 = 30
+pub const VISIBLE_BALANCE_DEFAULT_RETENTION_MS: u64 = 86400000
+pub const VISIBLE_BALANCE_DEFAULT_PASSIVE_DELAY_MS: u64 = 1500
 priv const MAX_SAFE_INTEGER_U64: u64 = 9007199254740991
 
 @derive(std.Json, Eq)
 pub struct BalanceUrlRule {
-    pub origin: str
-    @std.Json(rename: "pathSuffix") pub path_suffix: str
-    @std.Json(rename: "userPrefix") pub user_prefix: str = "/u/"
-    @std.Json(rename: "accountParam") pub account_param: str = "billing"
-    @std.Json(rename: "accountFormat") pub account_format: str = "hex-6-6-6"
+    pub origin: str = ""
+    @std.Json(rename: "pathSuffix") pub path_suffix: str = ""
+    @std.Json(rename: "userPrefix") pub user_prefix: str = ""
+    @std.Json(rename: "accountParam") pub account_param: str = ""
+    @std.Json(rename: "accountPattern") pub account_pattern: str = ""
 }
 
 @derive(std.Json, Eq)
 pub struct BalanceFrameRule {
-    @std.Json(rename: "frameName") pub frame_name: str
-    pub origin: str
-    @std.Json(rename: "pathPrefix") pub path_prefix: str
-    @std.Json(rename: "pathSuffix") pub path_suffix: str
-}
-
-priv fn is_ascii_hex(b: u8) -> bool {
-    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+    @std.Json(rename: "frameName") pub frame_name: str = ""
+    pub origin: str = ""
+    @std.Json(rename: "pathPrefix") pub path_prefix: str = ""
+    @std.Json(rename: "userSegment") pub user_segment: str = ""
+    @std.Json(rename: "pathSuffix") pub path_suffix: str = ""
 }
 
 priv fn is_ascii_digits(s: str) -> bool {
@@ -42,24 +38,27 @@ priv fn is_ascii_digits(s: str) -> bool {
     true
 }
 
-/// Match `^[a-fA-F0-9]{6}-[a-fA-F0-9]{6}-[a-fA-F0-9]{6}$`.
-priv fn is_hex_6_6_6_account(raw: str) -> bool {
-    if raw.len() != 20 { return false }
-    if raw.byte(6) != 45 || raw.byte(13) != 45 { return false }
-    for i in 0..20 {
-        if i == 6 || i == 13 { continue }
-        if !is_ascii_hex(raw.byte(i)) { return false }
+/// Match an account identifier against a catalog-supplied case-insensitive PCRE regex.
+priv fn matches_account_pattern(raw: str, pattern: str) -> bool {
+    if raw.is_empty() { return false }
+    if pattern.is_empty() { return true }
+    let opts = regex.PcreOptions { case_insensitive: true }
+    if (try regex.compile_pcre_with(pattern, opts)) is .Ok(re) {
+        return re.is_match(raw)
     }
-    true
+    false
 }
 
 /// Validate an outer billing URL against a declarative `BalanceUrlRule`.
 /// Accepts ONLY exact HTTPS origin, `<path_suffix>` or `<user_prefix><digits><path_suffix>`
-/// (optional trailing `/`), and EXACTLY ONE valid account query parameter.
+/// (optional trailing `/`), and EXACTLY ONE account query parameter matching `account_pattern`.
 priv fn parse_balance_billing_url(raw_url: str, rule: BalanceUrlRule) -> Option<str> {
+    if rule.origin.is_empty() || rule.path_suffix.is_empty() || rule.account_param.is_empty() {
+        return .None
+    }
     let trimmed = raw_url.trim()
     if !trimmed.starts_with("https://") { return .None }
-    let .Some(parsed) = parse_http_origin(trimmed) else { return .None }
+    let .Some(parsed) = parse_browser_http_origin(trimmed) else { return .None }
     if parsed.origin != rule.origin { return .None }
     let path = if parsed.pathname.ends_with("/") && parsed.pathname.len() > 1 {
         parsed.pathname[0..parsed.pathname.len() - 1].clone()
@@ -68,7 +67,7 @@ priv fn parse_balance_billing_url(raw_url: str, rule: BalanceUrlRule) -> Option<
     }
     let path_ok = if path == rule.path_suffix {
         true
-    } else if path.starts_with(rule.user_prefix) && path.ends_with(rule.path_suffix) {
+    } else if !rule.user_prefix.is_empty() && path.starts_with(rule.user_prefix) && path.ends_with(rule.path_suffix) {
         let mid_start = rule.user_prefix.len()
         let mid_end = path.len() - rule.path_suffix.len()
         mid_end > mid_start && is_ascii_digits(path[mid_start..mid_end].clone())
@@ -78,26 +77,36 @@ priv fn parse_balance_billing_url(raw_url: str, rule: BalanceUrlRule) -> Option<
     if !path_ok { return .None }
     if count_query_param(trimmed, rule.account_param) != 1 { return .None }
     let .Some(acct) = query_param_value(trimmed, rule.account_param) else { return .None }
-    if rule.account_format == "hex-6-6-6" && !is_hex_6_6_6_account(acct) { return .None }
+    if !matches_account_pattern(acct, rule.account_pattern) { return .None }
     .Some(move acct)
 }
 
 priv fn matches_balance_payment_frame(frame_name: str, frame_url: str, rule: BalanceFrameRule) -> bool {
+    if rule.frame_name.is_empty() || rule.origin.is_empty() || rule.path_suffix.is_empty() {
+        return false
+    }
     if frame_name != rule.frame_name { return false }
-    let .Some(parsed) = parse_http_origin(frame_url.trim()) else { return false }
+    let .Some(parsed) = parse_browser_http_origin(frame_url.trim()) else { return false }
     if parsed.origin != rule.origin { return false }
     let path = if parsed.pathname.ends_with("/") && parsed.pathname.len() > 1 {
         parsed.pathname[0..parsed.pathname.len() - 1].clone()
     } else {
         parsed.pathname.clone()
     }
-    let direct = "${rule.path_prefix}${rule.path_suffix[1..rule.path_suffix.len()]}"
+    let tail = if rule.path_suffix.starts_with("/") {
+        rule.path_suffix[1..rule.path_suffix.len()].clone()
+    } else {
+        rule.path_suffix.clone()
+    }
+    let direct = "${rule.path_prefix}$tail"
     if path == direct { return true }
-    let user_pre = "${rule.path_prefix}u/"
-    if path.starts_with(user_pre) && path.ends_with(rule.path_suffix) {
-        let start = user_pre.len()
-        let end = path.len() - rule.path_suffix.len()
-        return end > start && is_ascii_digits(path[start..end].clone())
+    if !rule.user_segment.is_empty() {
+        let user_pre = "${rule.path_prefix}${rule.user_segment}"
+        if path.starts_with(user_pre) && path.ends_with(rule.path_suffix) {
+            let start = user_pre.len()
+            let end = path.len() - rule.path_suffix.len()
+            return end > start && is_ascii_digits(path[start..end].clone())
+        }
     }
     false
 }
@@ -145,12 +154,13 @@ priv fn parse_balance_usd_cents(raw: Option<str>) -> Option<str> {
     .Some("$cents")
 }
 
-/// Parse `$<int>(.<1-2 digits>)? <suffix>` (e.g. `"$12.3 eligible GCP credits"` -> `"1230"`).
-priv fn parse_balance_gcp_credits_cents(raw: Option<str>, expected_suffix: str) -> Option<str> {
+/// Parse `$<int>(.<1-2 digits>)? <suffix>` generically against a catalog-supplied label suffix.
+priv fn parse_balance_suffixed_cents(raw: Option<str>, expected_suffix: str) -> Option<str> {
     let .Some(text) = raw else { return .None }
+    let suf_low = std.text.ascii_lower_str(expected_suffix.trim())
+    if suf_low.is_empty() { return .None }
     let trimmed = text.trim()
     let low = std.text.ascii_lower_str(trimmed)
-    let suf_low = std.text.ascii_lower_str(expected_suffix.trim())
     if !low.ends_with(suf_low) { return .None }
     let prefix_end = trimmed.len() - suf_low.len()
     if prefix_end == 0 { return .None }
@@ -198,7 +208,7 @@ priv fn ReloadBalanceState.finish(mut r: ReloadBalanceState, value: Option<str>)
     r.result = value.clone()
 }
 
-fn ReloadBalanceState.start(
+priv fn reload_bal_start(
     mut r: ReloadBalanceState,
     aborted: bool,
     destroyed: bool,
@@ -216,29 +226,29 @@ fn ReloadBalanceState.start(
     true
 }
 
-fn ReloadBalanceState.on_will_redirect(mut r: ReloadBalanceState, is_main_frame: bool) {
+priv fn reload_bal_on_will_redirect(mut r: ReloadBalanceState, is_main_frame: bool) {
     if r.done || !is_main_frame { return }
     r.prevent_default_calls += 1
     r.finish(.None)
 }
 
-fn ReloadBalanceState.on_will_navigate(mut r: ReloadBalanceState) {
+priv fn reload_bal_on_will_navigate(mut r: ReloadBalanceState) {
     if r.done { return }
     r.prevent_default_calls += 1
     r.finish(.None)
 }
 
-fn ReloadBalanceState.on_did_fail_load(mut r: ReloadBalanceState, is_main_frame: bool) {
+priv fn reload_bal_on_did_fail_load(mut r: ReloadBalanceState, is_main_frame: bool) {
     if r.done || !is_main_frame { return }
     r.finish(.None)
 }
 
-fn ReloadBalanceState.on_abort(mut r: ReloadBalanceState) { r.finish(.None) }
-fn ReloadBalanceState.on_destroyed(mut r: ReloadBalanceState) { r.finish(.None) }
-fn ReloadBalanceState.on_timeout(mut r: ReloadBalanceState) { r.finish(.None) }
+priv fn reload_bal_on_abort(mut r: ReloadBalanceState) { r.finish(.None) }
+priv fn reload_bal_on_destroyed(mut r: ReloadBalanceState) { r.finish(.None) }
+priv fn reload_bal_on_timeout(mut r: ReloadBalanceState) { r.finish(.None) }
 
 /// Run a read attempt on `did-finish-load` or on a 1000ms retry tick.
-fn ReloadBalanceState.attempt_read(
+priv fn reload_bal_attempt_read(
     mut r: ReloadBalanceState,
     destroyed: bool,
     url_before: str,
@@ -265,7 +275,7 @@ fn ReloadBalanceState.attempt_read(
 pub struct SavedBalanceSnapshot {
     @std.Json(rename: "accountTag") pub account_tag: str
     pub cents: str
-    @std.Json(rename: "gcpCents") pub gcp_cents: str
+    @std.Json(rename: "secondaryCents") pub secondary_cents: str
     @std.Json(rename: "capturedAt") pub captured_at: u64
 }
 
@@ -275,28 +285,34 @@ pub struct VisibleBalanceWatch {
     pub url: str = ""
     pub owned: bool = false
     pub active: bool = false
+    pub reload_minutes: u64 = VISIBLE_BALANCE_DEFAULT_RELOAD_MIN
+    pub retention_ms: u64 = VISIBLE_BALANCE_DEFAULT_RETENTION_MS
+    pub passive_delay_ms: u64 = VISIBLE_BALANCE_DEFAULT_PASSIVE_DELAY_MS
     pub expires_at: u64 = 0
     pub automation_session_id: str = ""
 }
 
-fn VisibleBalanceWatch.retain_owned(
+priv fn vis_bal_retain_owned(
     mut w: VisibleBalanceWatch,
-    provider_id: str,
+    cfg: UsageLoginProviderConfig,
     tab_id: str,
     url: str,
     now_ms: u64,
 ) -> str {
-    w.provider_id = provider_id.clone()
+    w.provider_id = cfg.id.clone()
     w.tab_id = tab_id.clone()
     w.url = url.clone()
     w.owned = true
     w.active = true
-    w.expires_at = now_ms + VISIBLE_BALANCE_MAX_RETENTION_MS
+    w.reload_minutes = if cfg.reload_minutes > 0 { cfg.reload_minutes } else { VISIBLE_BALANCE_DEFAULT_RELOAD_MIN }
+    w.retention_ms = if cfg.retention_ms > 0 { cfg.retention_ms } else { VISIBLE_BALANCE_DEFAULT_RETENTION_MS }
+    w.passive_delay_ms = if cfg.passive_delay_ms > 0 { cfg.passive_delay_ms } else { VISIBLE_BALANCE_DEFAULT_PASSIVE_DELAY_MS }
+    w.expires_at = now_ms + w.retention_ms
     w.automation_session_id = "usage:$tab_id"
     w.automation_session_id.clone()
 }
 
-fn VisibleBalanceWatch.should_skip_owned_reload(tab_focused: bool, doc_has_focus: Option<bool>) -> bool {
+priv fn vis_bal_should_skip_owned_reload(tab_focused: bool, doc_has_focus: Option<bool>) -> bool {
     tab_focused && doc_has_focus != .Some(false)
 }
 
@@ -311,12 +327,12 @@ priv fn should_commit_visible_balance(
     background: bool,
     reading_account_tag: str,
     reading_cents: str,
-    reading_gcp_cents: str,
+    reading_secondary_cents: str,
 ) -> bool {
     if interval_minutes == 0 || !current_secret_unchanged { return false }
     let .Some(prev) = saved else { return false }
     if prev.account_tag.is_empty() || prev.account_tag != reading_account_tag { return false }
-    if !owned && background && prev.cents == reading_cents && prev.gcp_cents == reading_gcp_cents {
+    if !owned && background && prev.cents == reading_cents && prev.secondary_cents == reading_secondary_cents {
         return false
     }
     true

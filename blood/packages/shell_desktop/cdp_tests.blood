@@ -2,43 +2,47 @@ namespace shell_desktop
 
 test "cdpSession, DialogController, NetworkCapture, and cdpTools match browser-host CDP behavior" {
     let cdp = CdpSessionState {}
-    assert !cdp.is_attached()
-    assert cdp.attach(false) && cdp.is_attached()
+    assert !cdp_sess_is_attached(cdp)
+    assert cdp_sess_attach(mut cdp, false) && cdp_sess_is_attached(cdp)
     // Re-attaching is idempotent.
-    assert cdp.attach(true) && cdp.is_attached()
+    assert cdp_sess_attach(mut cdp, true) && cdp_sess_is_attached(cdp)
 
     // DialogController: enables Page, consumes one-shot disposition, auto-dismisses default, caps history at 10.
     let dialogs = DialogController {}
-    assert dialogs.enable(mut cdp)
-    dialogs.set_next_disposition(.Some(DialogDisposition { accept: true, prompt_text: .Some("yes") }))
-    let d1 = dialogs.on_opening(mut cdp, "prompt", "Name?", "", "https://example.com", 1000)
+    assert dialog_ctl_enable(mut dialogs, mut cdp)
+    dialog_ctl_set_next_disposition(mut dialogs, .Some(DialogDisposition { accept: true, prompt_text: .Some("yes") }))
+    let d1 = dialog_ctl_on_opening(mut dialogs, mut cdp, "prompt", "Name?", "", "https://example.com", 1000)
     assert d1.decision == "answered" && d1.prompt_text == "yes"
     // Second dialog has no armed disposition -> auto-dismissed.
-    let d2 = dialogs.on_opening(mut cdp, "alert", "Hi", "", "https://example.com", 2000)
+    let d2 = dialog_ctl_on_opening(mut dialogs, mut cdp, "alert", "Hi", "", "https://example.com", 2000)
     assert d2.decision == "auto-dismissed"
     for i in 0..12 {
-        let _ = dialogs.on_opening(mut cdp, "confirm", "m-$i", "", "https://example.com", 3000 + i)
+        let _ = dialog_ctl_on_opening(mut dialogs, mut cdp, "confirm", "m-$i", "", "https://example.com", 3000 + i)
     }
-    assert dialogs.recent(20).len() == DIALOG_HISTORY_SIZE
+    assert dialog_ctl_recent(dialogs, 20).len() == DIALOG_HISTORY_SIZE
 
-    // NetworkCapture: wall-time calibration, response/finish/fail, filter, 500-entry ring buffer.
+    // NetworkCapture: wall-time calibration, response/finish/fail, redirect latest-first, regex & plain path filter, ring buffer.
     let net = NetworkCapture {}
-    assert net.enable(mut cdp)
-    net.on_request_will_be_sent("r1", "GET", "https://api.example.com/users", "Fetch", 10.0, .Some(1700000010.0))
-    net.on_response_received("r1", 200, "OK", "application/json", false)
-    net.on_loading_finished("r1", 10.25, 4096)
-    net.on_request_will_be_sent("r2", "POST", "https://cdn.example.com/img.png", "Image", 11.0, .None)
-    net.on_loading_failed("r2", true, "net::ERR_ABORTED")
-    let api_only = net.list("/api\\.example/i", 50)
-    assert api_only.is_empty()
-    let api_sub = net.list("api.example", 50)
-    assert api_sub.len() == 1 && api_sub[0].status == 200 && api_sub[0].duration_ms == 250 && api_sub[0].ended
-    let all_net = net.list("", 50)
-    assert all_net.len() == 2 && all_net[1].error == "canceled"
+    assert net_cap_enable(mut net, mut cdp)
+    net_cap_on_request_will_be_sent(mut net, "r1", "GET", "https://api.example.com/users", "Fetch", 10.0, .Some(1700000010.0))
+    // Redirect reuses requestId "r1": latest entry should receive response/finish.
+    net_cap_on_request_will_be_sent(mut net, "r1", "GET", "https://api.example.com/v2/users", "Fetch", 10.05, .Some(1700000010.05))
+    net_cap_on_response_received(mut net, "r1", 200, "OK", "application/json", false)
+    net_cap_on_loading_finished(mut net, "r1", 10.25, 4096)
+    net_cap_on_request_will_be_sent(mut net, "r2", "POST", "https://cdn.example.com/api/v1/users", "Image", 11.0, .None)
+    net_cap_on_loading_failed(mut net, "r2", 11.15, true, "net::ERR_ABORTED")
+    // Real /pattern/flags regex matching (does NOT require substring match).
+    let api_only = net_cap_list(net, "/api\\.example\\.com\\/v2/i", 50)
+    assert api_only.len() == 1 && api_only[0].status == 200 && api_only[0].duration_ms == 200 && api_only[0].response_size == 4096 && api_only[0].ended
+    // Plain path starting with '/' is matched as literal substring (not truncated as /regex/).
+    let plain_path = net_cap_list(net, "/api/v1/users", 50)
+    assert plain_path.len() == 1 && plain_path[0].error == "canceled" && plain_path[0].duration_ms == 150
+    let all_net = net_cap_list(net, "", 50)
+    assert all_net.len() == 3 && all_net[2].error == "canceled"
 
     // Detach emits Inspector.detached once.
-    assert cdp.detach()
-    assert !cdp.is_attached()
+    assert cdp_sess_detach(mut cdp)
+    assert !cdp_sess_is_attached(cdp)
     assert !cdp.events.is_empty() && cdp.events[cdp.events.len() - 1].method == CDP_DETACHED_EVENT
 
     // CDP tools builders and parsers.
@@ -52,8 +56,14 @@ test "cdpSession, DialogController, NetworkCapture, and cdpTools match browser-h
         content_width: 1200.4, content_height: 2400.2
     })
     assert ss.contains("\"format\":\"jpeg\"") && ss.contains("\"quality\":60") && ss.contains("\"fromSurface\":false") && ss.contains("\"captureBeyondViewport\":true")
-    assert cdp_page_snapshot_expr(CdpSnapshotOptions { mode: "compact", max_nodes: 50 }).contains("__lcRefs")
-    assert cdp_find_by_a11y_expr(CdpFindOptions { role: "button", name: "Submit" }).contains("Submit")
+    let ss_vp = cdp_capture_screenshot_params(CdpScreenshotOptions {
+        format: "png", full_page: false, capture_beyond_viewport: .Some(false)
+    })
+    assert ss_vp.contains("\"captureBeyondViewport\":false")
+    let snap_js = cdp_page_snapshot_expr(CdpSnapshotOptions { mode: "compact", max_nodes: 50, include_urls: true })
+    assert snap_js.contains("__lcRefs") && snap_js.contains("\"compact\"") && snap_js.contains("getAttribute('href')")
+    let find_js = cdp_find_by_a11y_expr(CdpFindOptions { role: "button", name: "Submit", label: "Save", nth: 0, limit: 10 })
+    assert find_js.contains("Submit") && find_js.contains("Save") && find_js.contains("scored.length")
     assert cdp_query_first_rect_expr("#btn", true).contains("scrollX")
     assert cdp_element_state_expr("#chk").contains("activeElement")
     assert cdp_storage_expr("session", "getAll", "", "").contains("sessionStorage")
@@ -61,5 +71,7 @@ test "cdpSession, DialogController, NetworkCapture, and cdpTools match browser-h
     assert cdp_clear_cookies_command("", "").0 == "Network.clearBrowserCookies"
     assert cdp_clear_cookies_command("sid", ".example.com").0 == "Network.deleteCookies"
     assert cdp_url_matches("https://Example.com/Dashboard", "/dashboard/i")
+    assert cdp_url_matches("https://example.com/api/v1/users", "/api/v1/users")
     assert !cdp_url_matches("https://example.com/login", "/dashboard/i")
+    assert cdp_url_matches("https://example.com/items/42", "/items\\/[0-9]+/")
 }

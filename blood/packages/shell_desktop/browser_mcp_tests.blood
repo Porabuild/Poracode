@@ -1,52 +1,66 @@
 namespace shell_desktop
 
-test "browserMcpTools and perform enforce annotations, aliases, batch validation, screenshot ladder, and formatting" {
-    // Tool annotations: snapshot is read-only; click/wait/wait_for_js are potentially destructive.
-    assert browser_tool_annotations("snapshot").read_only && !browser_tool_annotations("snapshot").destructive
+test "browserMcpTools and perform enforce annotations, schemas, aliases, fail-closed policy, observation on failure, and formatting" {
+    // Tool annotations match specs.ts: snapshot read-only + openWorld; enable/disable session; click/wait/wait_for_js destructive; navigate non-destructive.
+    let snap_ann = browser_tool_annotations("snapshot")
+    assert snap_ann.read_only && !snap_ann.destructive && snap_ann.idempotent && snap_ann.open_world
+    let en_ann = browser_tool_annotations("enable")
+    assert !en_ann.read_only && !en_ann.destructive && en_ann.idempotent && !en_ann.open_world
     assert browser_tool_annotations("click").destructive
     assert browser_tool_annotations("wait").destructive
     assert browser_tool_annotations("wait_for_js").destructive
+    assert !browser_tool_annotations("navigate").destructive && !browser_tool_annotations("navigate").read_only
 
-    // Tool alias normalization & advertised list bounds.
+    // Tool alias normalization & advertised list bounds + inputSchema JSON object.
     assert normalize_browser_tool_name("goto") == "navigate"
     assert normalize_browser_tool_name("open") == "navigate"
     assert normalize_browser_tool_name("inspect") == "snapshot"
     assert normalize_browser_tool_name("key") == "press"
     assert normalize_browser_tool_name("keyboard_type") == "type"
     let specs = advertised_browser_tool_specs()
-    assert specs.len() <= 25 && specs[0].name == "api" && std.json.encode(specs).len() < 13000
+    let encoded_specs = std.json.encode(specs)
+    assert specs.len() <= 25 && specs[0].name == "api" && encoded_specs.len() < 13000
+    assert encoded_specs.contains("\"inputSchema\":{\"type\":\"object\"")
 
-    // Perform validation: rejects malformed, >20 steps, tabId/steps/observe inside step, disabled steps & disabled snapshot.
-    assert validate_perform_payload("{\"steps\":[]}", []).is_err()
-    assert validate_perform_payload("{\"observe\":\"bad\",\"steps\":[{\"action\":\"click\"}]}", []).is_err()
-    assert validate_perform_payload("{\"steps\":[{\"action\":\"click\",\"tabId\":\"t1\"}]}", []).is_err()
-    assert validate_perform_payload("{\"steps\":[{\"action\":\"click\",\"steps\":[]}]}", []).is_err()
-    assert validate_perform_payload("{\"steps\":[{\"action\":\"click\"},{\"action\":\"select\"}]}", ["select"]).is_err()
-    assert validate_perform_payload("{\"steps\":[{\"action\":\"click\"}]}", ["snapshot"]).is_err()
-    assert validate_perform_payload("{\"observe\":\"none\",\"steps\":[{\"action\":\"click\"}]}", ["snapshot"]).is_ok()
+    // Perform validation: rejects malformed, >20 steps, tabId/steps/observe inside step, disabled steps, disabled snapshot, and eval/data policy violations.
+    assert validate_perform_payload("{\"steps\":[]}", [], false, false).is_err()
+    assert validate_perform_payload("{\"observe\":\"bad\",\"steps\":[{\"action\":\"click\"}]}", [], false, false).is_err()
+    assert validate_perform_payload("{\"steps\":[{\"action\":\"click\",\"tabId\":\"t1\"}]}", [], false, false).is_err()
+    assert validate_perform_payload("{\"steps\":[{\"action\":\"click\",\"steps\":[]}]}", [], false, false).is_err()
+    assert validate_perform_payload("{\"steps\":[{\"action\":\"click\"},{\"action\":\"select\"}]}", ["select"], false, false).is_err()
+    assert validate_perform_payload("{\"steps\":[{\"action\":\"click\"}]}", ["snapshot"], false, false).is_err()
+    assert validate_perform_payload("{\"observe\":\"none\",\"steps\":[{\"action\":\"click\"}]}", ["snapshot"], false, false).is_ok()
+    // Fail-closed eval & data access inside perform batches; wait with empty/absent js is allowed.
+    assert validate_perform_payload("{\"steps\":[{\"action\":\"eval\",\"js\":\"1\"}]}", [], false, true).is_err()
+    assert validate_perform_payload("{\"steps\":[{\"action\":\"wait_for_js\",\"js\":\"1\"}]}", [], false, true).is_err()
+    assert validate_perform_payload("{\"steps\":[{\"action\":\"wait\",\"js\":\"1\"}]}", [], false, true).is_err()
+    assert validate_perform_payload("{\"steps\":[{\"action\":\"wait\",\"js\":\"\"}]}", [], false, true).is_ok()
+    assert validate_perform_payload("{\"steps\":[{\"action\":\"wait\",\"ms\":100}]}", [], false, true).is_ok()
+    assert validate_perform_payload("{\"steps\":[{\"action\":\"cookies\"}]}", [], true, false).is_err()
+    assert validate_perform_payload("{\"steps\":[{\"action\":\"storage\"}]}", [], true, false).is_err()
 
-    // Perform batch execution: stops on error, preserves steps, handles observation failure without claiming rollback.
-    let .Ok(plan1) = validate_perform_payload("{\"steps\":[{\"action\":\"fill\"},{\"action\":\"click\"}]}", []) else { assert false; return }
+    // Perform batch execution: stops on error AND still takes final observation when observe != "none".
+    let .Ok(plan1) = validate_perform_payload("{\"steps\":[{\"action\":\"fill\"},{\"action\":\"click\"}]}", [], false, false) else { assert false; return }
     let res_ok = run_perform_batch(plan1, { => false }, { act, _ => (true, "{\"ok\":true,\"action\":\"$act\"}") }, { => .Some("{\"nodes\":[]}") })
     assert res_ok.ok && res_ok.steps.len() == 2 && !res_ok.observation.is_empty()
 
-    let .Ok(plan2) = validate_perform_payload("{\"steps\":[{\"action\":\"fill\"},{\"action\":\"click\"}]}", []) else { assert false; return }
+    let .Ok(plan2) = validate_perform_payload("{\"steps\":[{\"action\":\"fill\"},{\"action\":\"click\"}]}", [], false, false) else { assert false; return }
     let res_obs_fail = run_perform_batch(plan2, { => false }, { _, _ => (true, "{\"ok\":true}") }, { => .None })
     assert !res_obs_fail.ok && res_obs_fail.steps.len() == 2 && res_obs_fail.error.contains("do not replay")
 
-    let .Ok(plan3) = validate_perform_payload("{\"steps\":[{\"action\":\"fill\"},{\"action\":\"click\"}]}", []) else { assert false; return }
-    let res_step_fail = run_perform_batch(plan3, { => false }, { act, _ => if act == "click" { (false, "not found") } else { (true, "{}") } }, { => .Some("{}") })
-    assert !res_step_fail.ok && res_step_fail.failed_index == 1 && res_step_fail.steps.len() == 2
+    let .Ok(plan3) = validate_perform_payload("{\"steps\":[{\"action\":\"fill\"},{\"action\":\"click\"},{\"action\":\"press\"}]}", [], false, false) else { assert false; return }
+    let res_step_fail = run_perform_batch(plan3, { => false }, { act, _ => if act == "click" { (false, "not found") } else { (true, "{}") } }, { => .Some("{\"afterFail\":true}") })
+    assert !res_step_fail.ok && res_step_fail.failed_index == 1 && res_step_fail.steps.len() == 2 && res_step_fail.observation == "{\"afterFail\":true}"
 
-    // Formatters: screenshot returns [text, image]; perform error keeps full JSON; other error returns plain error string.
-    let fmt_ss = format_browser_tool_result("screenshot", "{\"width\":800}", .Some("QUJD"), "image/jpeg")
+    // Formatters normalize tool name: chrome_screenshot/screenshot returns [text, image]; perform error keeps full JSON.
+    let fmt_ss = format_browser_tool_result("chrome_screenshot", "{\"width\":800}", .Some("QUJD"), "image/jpeg")
     assert !fmt_ss.is_error && fmt_ss.content.len() == 2 && fmt_ss.content[1].kind == "image" && fmt_ss.content[1].mime_type == "image/jpeg"
-    let fmt_perf_err = format_browser_tool_result("perform", "{\"error\":\"boom\",\"failedIndex\":1}", .None, "")
+    let fmt_perf_err = format_browser_tool_result("chrome_perform", "{\"error\":\"boom\",\"failedIndex\":1}", .None, "")
     assert fmt_perf_err.is_error && fmt_perf_err.content[0].text.contains("failedIndex")
     let fmt_other_err = format_browser_tool_result("click", "{\"error\":\"missing\"}", .None, "")
     assert fmt_other_err.is_error && fmt_other_err.content[0].text == "missing"
 
-    // Screenshot clamping, resize-before-encode, fallback ladder, timeout JSON, eval truncation.
+    // Screenshot clamping, resize-before-encode, fallback ladder, timeout JSON, UTF-8-safe eval truncation.
     let p = plan_screenshot_options("", 120, 100, 9999, 50)
     assert p.quality == 100 && p.max_bytes == 1024 && p.max_dimension == 5000 && p.timeout_ms == 200 && p.allow_jpeg_fallback
     assert scale_dimensions_to_max(4400, 2200, 2200) == (2200, 1100)
@@ -55,54 +69,99 @@ test "browserMcpTools and perform enforce annotations, aliases, batch validation
     assert truncate_eval_result("short") == "short"
 }
 
-test "browserMcpIngress enforces loopback host, session grants, dynamic restrictions, batch RPC, and revoke" {
+test "browserMcpIngress enforces fail-closed policy, HTTP methods, parse errors, grants, and revoke refcount" {
     provide { std.sys.Host, transport_native.Network, BrowserCrypto } {
-        let ingress = StreamableMcpIngress.new("browser", 48100, browser_mcp_instructions(), advertised_browser_tool_specs()) ?? { assert false; return }
+        let ingress = mcp_ingress_new("browser", 48100, browser_mcp_instructions(), advertised_browser_tool_specs()) ?? { assert false; return }
+        // Fail-closed defaults!
+        assert !ingress.allow_eval && !ingress.allow_data_access
 
-        // Initialize & tools/list with master token.
+        // HTTP method validation (OPTIONS -> 204, GET -> 405) and malformed JSON -> 400 / -32700.
+        let opt_req = McpHttpRequest { method: "OPTIONS", path: "/mcp", host: "127.0.0.1:48100" }
+        assert mcp_ingress_handle_http(ingress, opt_req, { _, _, _ => McpToolResult {} }).status == 204
+        let get_req = McpHttpRequest { method: "GET", path: "/mcp", host: "127.0.0.1:48100" }
+        assert mcp_ingress_handle_http(ingress, get_req, { _, _, _ => McpToolResult {} }).status == 405
+        let bad_json = McpHttpRequest {
+            method: "POST", path: "/mcp", host: "127.0.0.1:48100"
+            authorization: "Bearer ${ingress.master_token}", body: "{not valid json"
+        }
+        let bad_json_res = mcp_ingress_handle_http(ingress, bad_json, { _, _, _ => McpToolResult {} })
+        assert bad_json_res.status == 400 && bad_json_res.body.contains("-32700")
+
+        // Initialize & master-token query params (?thread=&title=&disable=) decoded cleanly.
         let init_req = McpHttpRequest {
+            method: "POST", path: "/mcp?thread=th%2D1&title=My+Tab&disable=goto,chrome_click"
+            host: "127.0.0.1:48100", authorization: "Bearer ${ingress.master_token}"
+            body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"get_url\",\"arguments\":{}}}"
+        }
+        let seen_master_thread = ""
+        let seen_master_title = ""
+        let init_res = mcp_ingress_handle_http(ingress, init_req, { _, _, ctx =>
+            seen_master_thread = if ctx.thread_id is .Some(t) { t.clone() } else { "" }
+            seen_master_title = if ctx.title is .Some(t) { t.clone() } else { "" }
+            assert ctx.disabled_tools.contains("navigate") && ctx.disabled_tools.contains("click")
+            McpToolResult { content: [McpContentItem { kind: "text", text: "{}" }] }
+        })
+        assert init_res.status == 200 && seen_master_thread == "th-1" && seen_master_title == "My Tab"
+
+        // Fail-closed eval & cookies rejection in tools/call AND inside perform batches; unknown tool rejected.
+        let blocked_calls = McpHttpRequest {
             method: "POST", path: "/mcp", host: "127.0.0.1:48100"
             authorization: "Bearer ${ingress.master_token}"
-            body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}"
+            body: "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"eval\",\"arguments\":{\"js\":\"1\"}}},{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"cookies\",\"arguments\":{}}},{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"nonexistent_tool\",\"arguments\":{}}},{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"perform\",\"arguments\":{\"steps\":[{\"action\":\"wait\",\"js\":\"1\"}]}}}]"
         }
-        let init_res = ingress.handle_http(init_req, { _, _, _ => McpToolResult {} })
-        assert init_res.status == 200 && init_res.body.contains(MCP_PROTOCOL_VERSION) && init_res.body.contains("perform")
+        let dispatch_count = 0u64
+        let blocked_res = mcp_ingress_handle_http(ingress, blocked_calls, { _, _, _ => dispatch_count += 1; McpToolResult {} })
+        assert blocked_res.status == 200 && dispatch_count == 0
+        assert blocked_res.body.contains("JavaScript eval is disabled")
+        assert blocked_res.body.contains("Browser data access")
+        assert blocked_res.body.contains("Unknown tool: nonexistent_tool")
 
         // Non-loopback host, mixed auth headers, and duplicate Authorization return 403.
         let bad_host = McpHttpRequest { method: "POST", path: "/mcp", host: "evil.test:48100", authorization: "Bearer ${ingress.master_token}", body: "{}" }
-        assert ingress.handle_http(bad_host, { _, _, _ => McpToolResult {} }).status == 403
+        assert mcp_ingress_handle_http(ingress, bad_host, { _, _, _ => McpToolResult {} }).status == 403
         let mixed = McpHttpRequest { method: "POST", path: "/mcp", host: "127.0.0.1:48100", authorization: "Bearer ${ingress.master_token}", x_poracode_token: ingress.master_token.clone(), body: "{}" }
-        assert ingress.handle_http(mixed, { _, _, _ => McpToolResult {} }).status == 403
+        assert mcp_ingress_handle_http(ingress, mixed, { _, _, _ => McpToolResult {} }).status == 403
         let dup = McpHttpRequest { method: "POST", path: "/mcp", host: "127.0.0.1:48100", authorization: "Bearer ${ingress.master_token}", duplicate_auth: true, body: "{}" }
-        assert ingress.handle_http(dup, { _, _, _ => McpToolResult {} }).status == 403
+        assert mcp_ingress_handle_http(ingress, dup, { _, _, _ => McpToolResult {} }).status == 403
 
-        // Session grant binds thread identity + disabled tools, rejects re-grant, handles batch, and revokes cleanly.
-        let grant_tok = ingress.issue_grant("thread-42", "Debug UI", ["select"]) ?? ""
-        assert grant_tok.len() == 64
-        let regrant = McpHttpRequest { method: "POST", path: "/mcp", host: "127.0.0.1:48100", authorization: "Bearer $grant_tok", session_scope: true, body: "{}" }
-        assert ingress.handle_http(regrant, { _, _, _ => McpToolResult {} }).status == 403
+        // Session grants: two grants for same thread don't release thread until last grant is revoked; query params ignored on grants.
+        let g1 = mcp_ingress_issue_grant(mut ingress, "thread-42", "Debug UI", ["select"]) ?? ""
+        let g2 = mcp_ingress_issue_grant(mut ingress, "thread-42", "Debug UI 2", []) ?? ""
+        assert g1.len() == 64 && g2.len() == 64
+        let regrant = McpHttpRequest { method: "POST", path: "/mcp", host: "127.0.0.1:48100", authorization: "Bearer $g1", session_scope: true, body: "{}" }
+        assert mcp_ingress_handle_http(ingress, regrant, { _, _, _ => McpToolResult {} }).status == 403
 
         let batch_req = McpHttpRequest {
             method: "POST", path: "/mcp?thread=spoofed&disable=click", host: "127.0.0.1:48100"
-            authorization: "Bearer $grant_tok"
+            authorization: "Bearer $g1"
             body: "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"select\",\"arguments\":{}}},{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"get_url\",\"arguments\":{}}}]"
         }
         let seen_thread = ""
-        let batch_res = ingress.handle_http(batch_req, { _, _, ctx =>
+        let batch_res = mcp_ingress_handle_http(ingress, batch_req, { _, _, ctx =>
             seen_thread = if ctx.thread_id is .Some(t) { t.clone() } else { "" }
             McpToolResult { content: [McpContentItem { kind: "text", text: "{\"url\":\"https://app.test\"}" }] }
         })
         assert batch_res.status == 200 && seen_thread == "thread-42"
         assert batch_res.body.contains("Tool disabled by Poracode: select") && batch_res.body.contains("https://app.test")
 
-        // Dynamic policy toggle bumps generation; full disable returns 403; grant revoke releases thread.
+        // Server disable blocks unconditionally (including master session_scope requests).
+        mcp_ingress_set_tool_restrictions(mut ingress, true, [])
+        let master_disabled = McpHttpRequest { method: "POST", path: "/mcp", host: "127.0.0.1:48100", authorization: "Bearer ${ingress.master_token}", session_scope: true, body: "{}" }
+        assert mcp_ingress_handle_http(ingress, master_disabled, { _, _, _ => McpToolResult {} }).status == 403
+        assert mcp_ingress_handle_http(ingress, batch_req, { _, _, _ => McpToolResult {} }).status == 403
+        mcp_ingress_set_tool_restrictions(mut ingress, false, [])
+
+        // Dynamic toggle true -> false bumps policy_generation.
+        mcp_ingress_set_allow_eval(mut ingress, true)
         let gen0 = ingress.policy_generation
-        ingress.set_allow_eval(false)
+        mcp_ingress_set_allow_eval(mut ingress, false)
         assert ingress.policy_generation > gen0
-        ingress.set_tool_restrictions(true, [])
-        assert ingress.handle_http(batch_req, { _, _, _ => McpToolResult {} }).status == 403
-        ingress.set_tool_restrictions(false, [])
-        assert ingress.revoke_grant(grant_tok) == .Some("thread-42")
-        assert ingress.handle_http(batch_req, { _, _, _ => McpToolResult {} }).status == 401
+
+        // Revoking first of two grants for thread-42 does NOT release thread-42 yet; revoking second does.
+        assert mcp_ingress_revoke_grant(mut ingress, g1) == .Some("thread-42")
+        assert ingress.released_threads.is_empty()
+        assert mcp_ingress_revoke_grant(mut ingress, g2) == .Some("thread-42")
+        assert ingress.released_threads == ["thread-42"]
+        assert mcp_ingress_handle_http(ingress, batch_req, { _, _, _ => McpToolResult {} }).status == 401
     }
 }
