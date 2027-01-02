@@ -32159,7 +32159,7 @@
         "cases": [1, 2, 3, 4]
       },
       "src/renderer/pwa/fonts/DesktopFontAccessPrompt.test.tsx": {
-        "digest": "25073cef96d535e3c5769947556ad684d491f1d29cefb902e241b74afd4a21cc",
+        "digest": "dd4d4c481b250b70bd7e4e53e279ed9827ff8783ee34ef34d0c94d22aa5bbb0b",
         "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
       }
     }

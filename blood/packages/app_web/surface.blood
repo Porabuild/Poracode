@@ -23,12 +23,14 @@ pub fn canvas_button_focus_ring(win: ui.Scene<ui_app.Msg>, focus: ui.Id) -> bool
         if field.id == focus { return false }
     }
     let .Some(slot) = win.slab.v.decl.find(focus) else { return false }
-    let style_ix = win.slab.v.decl.style[slot.to_u64()].to_u64()
+    let slot_ix = slot.to_u64()
+    if slot_ix >= win.slab.v.decl.style.len() { return false }
+    let style_ix = win.slab.v.decl.style[slot_ix].to_u64()
     if style_ix >= win.slab.v.decl.styles.len() { return false }
     let style = win.slab.v.decl.styles[style_ix]
-    if style.border_w <= 0.0 { return false }
+    if !(style.border_w > 0.0) { return false }
     let .Some(pb) = style.pressed_border else { return false }
-    if pb.a <= 0.0 { return false }
+    if !(pb.a > 0.0) { return false }
     match style.border {
         .Some(b) => pb.r != b.r || pb.g != b.g || pb.b != b.b || pb.a != b.a
         .None => true
