@@ -67,7 +67,12 @@ await test("Wasm keeps browser shortcut migration local and leaves invalid or fu
           document.documentElement.dataset.mobilePlatform === "macos" ? "Meta" : "Control",
         );
         await page.keyboard.press(mod + "+k");
-        await page.getByRole("textbox", { name: "Search", exact: true }).waitFor();
+        await page
+          .getByRole("textbox", {
+            name: "Search threads, commands, settings, and files…",
+            exact: true,
+          })
+          .waitFor();
         await page.close();
       }
     } finally {

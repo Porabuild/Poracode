@@ -54,6 +54,35 @@ body {
   inset: 20%;
   white-space: pre-wrap;
 }
+#poracode-boot[hidden] {
+  display: none;
+}
+#poracode-boot {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: var(--blood-window, var(--content-background));
+  color: var(--blood-ink, var(--foreground));
+}
+#poracode-boot[data-state="loading"] {
+  pointer-events: none;
+  opacity: 0;
+}
+#poracode-boot-retry {
+  min-height: 36px;
+  padding: 0 16px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
 #surface textarea {
   position: absolute;
   top: 0;
@@ -87,6 +116,7 @@ body {
 #surface input[data-search-hint]::placeholder {
   color: var(--search-placeholder);
 }
+
 .semantic-text {
   position: absolute;
   width: 1px;

@@ -2,6 +2,7 @@
 
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useAppStore } from "@/renderer/state/appStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
@@ -41,6 +42,7 @@ describe("DesktopFontAccessPrompt", () => {
     fontMocks.listFonts.mockResolvedValue(["Menlo"]);
     fontMocks.queryPermission.mockReset();
     fontMocks.queryPermission.mockResolvedValue("prompt");
+    useAppStore.setState({ view: { kind: "home" } });
     useSharedSettings.setState({ terminalFontFamily: "" });
     localStorage.clear();
     usePanelStore.setState({
@@ -171,5 +173,28 @@ describe("DesktopFontAccessPrompt", () => {
     expect(warn).toHaveBeenCalled();
     expect(usePanelStore.getState().settingsSection).toBeNull();
     warn.mockRestore();
+  });
+
+  it("anchors at bottom-1rem on draft views and lifts to bottom-10rem on thread and experiment views", async () => {
+    useAppStore.setState({ view: { kind: "draft", projectId: "p-1" } });
+    const draftView = render(<DesktopFontAccessPrompt />);
+    const draftDialog = await screen.findByRole("dialog", { name: "Use desktop fonts?" });
+    expect(draftDialog.className).toContain("bottom-[calc(1rem+env(safe-area-inset-bottom))]");
+    draftView.unmount();
+
+    useAppStore.setState({ view: { kind: "thread", panes: ["t-1"] } });
+    const threadView = render(<DesktopFontAccessPrompt />);
+    const threadDialog = await screen.findByRole("dialog", { name: "Use desktop fonts?" });
+    expect(threadDialog.className).toContain("bottom-[calc(10rem+env(safe-area-inset-bottom))]");
+    threadView.unmount();
+
+    useAppStore.setState({
+      view: { kind: "experiment", experimentId: "e-1", projectId: "p-1" },
+    });
+    render(<DesktopFontAccessPrompt />);
+    const experimentDialog = await screen.findByRole("dialog", { name: "Use desktop fonts?" });
+    expect(experimentDialog.className).toContain(
+      "bottom-[calc(10rem+env(safe-area-inset-bottom))]",
+    );
   });
 });

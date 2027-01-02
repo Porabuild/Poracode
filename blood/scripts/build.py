@@ -51,6 +51,8 @@ def runtime(name):
     src = (package("ui.web") / "js" / name).read_text()
     if name == "render.js":
         src = hero_runtime.render(CACHE, src)
+    if name == "editor.js":
+        src = web_controls.editor(src, replace)
     if name == "window.js":
         src = web_controls.window(hero_runtime.window(CACHE, src), replace)
         src = 'import { bridge } from "./transport.js";\n' + src
