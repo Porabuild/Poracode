@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { chromium } from "playwright";
 import { standalone } from "./host.mjs";
 import { checked, session, visit } from "./settings-session.mjs";
+import { DESKTOP_FONT_ACCESS_PROMPT_DISMISSAL_KEY } from "../packages/app_web/browser/font-access.js";
 import { newsLine } from "../packages/app_web/browser/news.js";
 
 const feed = "https://poracode.com/news.json";
@@ -49,6 +50,11 @@ async function setup(width, run, options = {}) {
           )
             privateReads.push(path);
         });
+        // The floating desktop-fonts prompt covers the foot of a short release
+        // note, and covered controls leave the accessibility tree.
+        await page.addInitScript((name) => {
+          if (location.protocol === "http:") localStorage.setItem(name, "dismissed");
+        }, DESKTOP_FONT_ACCESS_PROMPT_DISMISSAL_KEY);
         // Browser tests never send real traffic or follow promotional URLs.
         await page.route("https://poracode.com/changelog.json", (route) => route.abort());
         await page.route(feed, async (route) => {
