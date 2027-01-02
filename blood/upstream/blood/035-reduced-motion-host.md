@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood) · `UPSTREAM(blood/reduced-motion-host)`
 
-Version `0.0.28` · Platforms macOS, Windows, Linux, Wasm browser and PWA · Status API gap
+Version `0.0.30` · Platforms macOS, Windows, Linux, Wasm browser and PWA · Status API gap
 
 ## Root cause
 

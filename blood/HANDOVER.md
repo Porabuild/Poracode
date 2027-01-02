@@ -16,6 +16,19 @@ python3 blood/scripts/resume.py --pending suite --match Terminal
 
 Read `AGENTS.md` and `blood/AGENTS.md`. The current checkout, its uncommitted changes and both parity ledgers are authoritative for progress. This note records the last review. The live command prints the actual HEAD, modified and untracked paths, local test locks, kit fingerprint status and exact counts by domain. It also supports `--json`. A partial or planned entry still needs proof. Never restore over newer work or stage someone else's changes.
 
+### Blood 0.0.30 and PoraUI 0.5.0 (2027-01-02)
+
+The desktop app, web app and `blood/libs/*` pin Blood 0.0.30 and PoraUI v0.5.0. Every edge that reaches `ui` or `ui.web` needs `allow_ffi: true`.
+
+- Retired `blood/001` (spoken output decodes UTF-8) and `blood/031` (hidden-inset chrome is now `ui.Window.set_traffic_light_inset`). The other 38 reports still apply. `bloodheroui/014`, `blood/034` and `blood/035` were rechecked after #1994.
+- Known gap: AppKit resets the window controls when the window title or document-edited state changes, and Blood does not re-apply the inset then. Poracode changes neither after the window opens.
+- Local tests need `BLOOD_CC="$PWD/blood/scripts/blood-cc"`, or some packages are refused. Browser tests need `blood build live.main -o ../tmp/blood/live` and both `build.py` targets.
+- Passed: `blood check`, `blood lint` (84 advice, no warnings), 8,917 guarded tests, both builds, motion parity (0 of 39 failing) and responsive parity (0 of 216 failing).
+- Not checked: window-control hover glyphs, fullscreen exit, web field drag selection by hand, Linux and Windows.
+- The full Node run on the upgrade tree had failures that also reproduced on the 0.0.28 base, mostly locator timeouts. They remain open.
+- The `news.test.mjs` release-details check failed on both trees when the desktop-fonts prompt covered a short note. The test now starts with the prompt dismissed. The overlap in the app is unchanged.
+- The masked-input check in `runtime-requests.test.mjs` failed twice early with a lost `ArrowLeft`, then passed 24 times on the upgrade tree, including with browser CPU throttling. Its cause is still open.
+
 ### Wave 7U4 audit (2027-01-01)
 
 For the editor follow-up, rebuild with `python3 blood/scripts/build.py web`, then use `python3 blood/scripts/visual_parity.py --scene editor --size 1280x800 --theme dark light`. Check the search and selected row edges against the interior over the same background in both themes. The Metal build now allows system font smoothing. Custom and system families skip bundled preview and heading variants. Keep the kit code sample on Geist Mono when checking editor fonts.
