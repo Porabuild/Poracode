@@ -1,5 +1,6 @@
 """Run against the actual hostd executable, with a disposable profile only."""
 import base64
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -13,11 +14,29 @@ from diff_common import ipc_recv, ipc_send, read_line_with_timeout
 
 
 class DesktopOwner(unittest.TestCase):
-    def start(self, *args):
+    def start(self, *args, stack=None):
         process = subprocess.Popen([self.binary, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    env=self.env)
-        self.addCleanup(self.stop, process)
+        if stack is not None:
+            stack.callback(self.kill_quiet, process)
+        else:
+            self.addCleanup(self.stop, process)
         return process
+
+    def kill_quiet(self, process):
+        if process.stdout.closed:
+            return
+        try:
+            process.stdin.close()
+        except OSError:
+            pass
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        finally:
+            process.stdout.close()
 
     def stop(self, process):
         if process.stdout.closed:
@@ -56,7 +75,7 @@ class DesktopOwner(unittest.TestCase):
         digest = re.search(r'REGISTRY_DIGEST: str = "([0-9a-f]+)"', registry)[1]
         return schema, digest
 
-    def bootstrap_owner(self, base, extra_env=None):
+    def bootstrap_owner(self, base, extra_env=None, stack=None):
         self.binary = os.environ["PORACODE_HOSTD_BIN"]
         self.base = base
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("PORACODE_")}
@@ -66,7 +85,7 @@ class DesktopOwner(unittest.TestCase):
         root = Path(base + ".host-v1")
         schema, digest = self.registry_info()
         owner_args = ["--own-desktop-v2", root, schema, digest]
-        owner = self.start(*owner_args)
+        owner = self.start(*owner_args, stack=stack)
         generation = self.read(owner)["generation"]
         return root, schema, owner_args, owner, generation
 
@@ -172,40 +191,32 @@ class DesktopOwner(unittest.TestCase):
         # must lend their carrier slots so handshake, worker-dispatched RPCs
         # (getManagedLoopbackBootstrap), and stdin-EOF shutdown never starve.
         for width in ("1", "2"):
-            with self.subTest(blood_threads=width), tempfile.TemporaryDirectory() as tmp:
-                owner = None
-                host = None
-                try:
-                    base = str(Path(tmp).resolve() / "desktop")
-                    root, _, _, owner, generation = self.bootstrap_owner(base, {"BLOOD_THREADS": width})
-                    _, command = self.prepare_delegated_root(base, root, generation)
-                    host = self.start(*command)
-                    ready = self.read(host)
-                    ipc = ready["desktopIpc"]
-                    with socket.create_connection(("127.0.0.1", ipc["port"]), timeout=5) as channel:
-                        ipc_send(channel, dict(kind="hello", role="host", protocolVersion=1, token=ipc["token"]))
-                        self.assertEqual(ipc_recv(channel)["role"], "supervisor")
-                        init = self.make_init_payload(base, root, generation)
-                        events = []
-                        ipc_send(channel, dict(version=19, operation="initialize", id="init", payload=init))
-                        self.assertTrue(self.recv_reply(channel, "init", events)["ok"])
-                        for name in ("getManagedLoopbackBootstrap", "settingsTransactionSnapshot"):
-                            ipc_send(channel, dict(version=19, operation="call-service", id=name,
-                                                   payload=dict(name=name, payload={})))
-                            response = self.recv_reply(channel, name, events)
-                            self.assertTrue(response["ok"], response.get("error"))
-                            self.assertIn("settings" if name == "settingsTransactionSnapshot" else "pairingUrl",
-                                          response["data"])
-                    # Verify graceful shutdown via stdin EOF alone (without dispose) also never starves.
-                    self.stop(host)
-                    self.assertEqual(host.returncode, 0)
-                    self.stop(owner)
-                finally:
-                    # Stop children before TemporaryDirectory removes tmp (Windows file locks).
-                    if host is not None:
-                        self.stop(host)
-                    if owner is not None:
-                        self.stop(owner)
+            with self.subTest(blood_threads=width), contextlib.ExitStack() as stack:
+                tmp = stack.enter_context(tempfile.TemporaryDirectory())
+                base = str(Path(tmp).resolve() / "desktop")
+                root, _, _, owner, generation = self.bootstrap_owner(base, {"BLOOD_THREADS": width}, stack=stack)
+                _, command = self.prepare_delegated_root(base, root, generation)
+                host = self.start(*command, stack=stack)
+                ready = self.read(host)
+                ipc = ready["desktopIpc"]
+                with socket.create_connection(("127.0.0.1", ipc["port"]), timeout=5) as channel:
+                    ipc_send(channel, dict(kind="hello", role="host", protocolVersion=1, token=ipc["token"]))
+                    self.assertEqual(ipc_recv(channel)["role"], "supervisor")
+                    init = self.make_init_payload(base, root, generation)
+                    events = []
+                    ipc_send(channel, dict(version=19, operation="initialize", id="init", payload=init))
+                    self.assertTrue(self.recv_reply(channel, "init", events)["ok"])
+                    for name in ("getManagedLoopbackBootstrap", "settingsTransactionSnapshot"):
+                        ipc_send(channel, dict(version=19, operation="call-service", id=name,
+                                               payload=dict(name=name, payload={})))
+                        response = self.recv_reply(channel, name, events)
+                        self.assertTrue(response["ok"], response.get("error"))
+                        self.assertIn("settings" if name == "settingsTransactionSnapshot" else "pairingUrl",
+                                      response["data"])
+                # Verify graceful shutdown via stdin EOF alone (without dispose) also never starves.
+                self.stop(host)
+                self.assertEqual(host.returncode, 0)
+                self.stop(owner)
 
 
 if __name__ == "__main__":
