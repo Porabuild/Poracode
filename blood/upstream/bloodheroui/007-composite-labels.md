@@ -1,8 +1,8 @@
 # Separate accessible labels on single-line inputs and number steppers
 
-[Porabuild/PoraUI](https://github.com/Porabuild/PoraUI/tree/v0.4.0) · `UPSTREAM(bloodheroui/composite-labels)`
+[Porabuild/PoraUI](https://github.com/Porabuild/PoraUI/tree/v0.5.0) · `UPSTREAM(bloodheroui/composite-labels)`
 
-Version `0.4.0` · Platforms Desktop and Wasm · Status API gap
+Version `0.5.0` · Platforms Desktop and Wasm · Status API gap
 
 ## Root cause
 

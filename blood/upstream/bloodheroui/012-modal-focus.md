@@ -1,8 +1,8 @@
 # Let the palette accept text on the first frame
 
-[Porabuild/PoraUI](https://github.com/Porabuild/PoraUI/tree/v0.4.0) · `UPSTREAM(bloodheroui/modal-focus)`
+[Porabuild/PoraUI](https://github.com/Porabuild/PoraUI/tree/v0.5.0) · `UPSTREAM(bloodheroui/modal-focus)`
 
-Version `0.4.0` · Platforms Desktop and Wasm · Status API gap
+Version `0.5.0` · Platforms Desktop and Wasm · Status API gap
 
 ## Root cause
 

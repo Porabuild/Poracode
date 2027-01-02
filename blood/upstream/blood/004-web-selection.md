@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46) · `UPSTREAM(blood/web-selection)`
 
-Version `0.0.28` · Platforms Chromium and WebKit · Status Adapter gap ([#13180](https://github.com/anomalyco/blood/issues/13180), related: [#6728](https://github.com/anomalyco/blood/issues/6728))
+Version `0.0.30` · Platforms Chromium and WebKit · Status Adapter gap ([#13180](https://github.com/anomalyco/blood/issues/13180), related: [#6728](https://github.com/anomalyco/blood/issues/6728))
 
 [`pkg/ui/web/js/host.js`](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/ui/web/js/host.js) · [`pkg/ui/web/js/editor.js`](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/ui/web/js/editor.js)
 

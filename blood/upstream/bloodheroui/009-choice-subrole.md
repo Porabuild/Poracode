@@ -1,12 +1,12 @@
 # Preserve switch, checkbox, radio and tab roles in semantic output
 
-[Porabuild/PoraUI](https://github.com/Porabuild/PoraUI/tree/v0.4.0) · `UPSTREAM(bloodheroui/choice-subrole)`
+[Porabuild/PoraUI](https://github.com/Porabuild/PoraUI/tree/v0.5.0) · `UPSTREAM(bloodheroui/choice-subrole)`
 
-Version `0.4.0` · Platforms Desktop and Wasm · Status API gap ([blood#352](https://github.com/anomalyco/blood/issues/352), [blood#3000](https://github.com/anomalyco/blood/issues/3000))
+Version `0.5.0` · Platforms Desktop and Wasm · Status API gap ([blood#352](https://github.com/anomalyco/blood/issues/352), [blood#3000](https://github.com/anomalyco/blood/issues/3000))
 
 ## Root cause
 
-PoraUI `v0.4.0` `Choice`, `Tabs`, and `Picker` still emit generic native checkbox/button roles because Blood `0.0.28` `ui.Role` does not distinguish switches, checkboxes, radios, tabs, and listboxes ([blood#352](https://github.com/anomalyco/blood/issues/352), [blood#3000](https://github.com/anomalyco/blood/issues/3000)). Control-tree export and browser ARIA projection must infer subroles from child structure and state.
+PoraUI `v0.4.0` `Choice`, `Tabs`, and `Picker` still emit generic native checkbox/button roles because Blood `0.0.30` `ui.Role` does not distinguish switches, checkboxes, radios, tabs, and listboxes ([blood#352](https://github.com/anomalyco/blood/issues/352), [blood#3000](https://github.com/anomalyco/blood/issues/3000)). Control-tree export and browser ARIA projection must infer subroles from child structure and state.
 
 ## Minimal repro
 

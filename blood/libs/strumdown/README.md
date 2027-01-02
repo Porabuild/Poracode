@@ -1,6 +1,6 @@
 # Strumdown
 
-Streaming Markdown for Blood 0.0.28, C and WebAssembly. Apache-2.0. The
+Streaming Markdown for Blood 0.0.30, C and WebAssembly. Apache-2.0. The
 portable core has no capabilities. Blood's pure `md` and `html` packages (pinned by
 `package.lock`) supply CommonMark and GFM tokenization, reference links
 and the URL safety policy. Strumdown adds a flat typed document, chat math,

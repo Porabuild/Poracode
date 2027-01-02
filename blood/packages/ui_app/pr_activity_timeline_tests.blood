@@ -56,8 +56,8 @@ test "timeline phrases every lifecycle event and displays commits, reviews, comm
     for i in 0..expected.len() {
         let path=if i==3 {"$content/commits/#0/entry/body"} else {"$content/activity/#$i/entry/body"}
         let title=if h.find("$path/meta/title/actor").is_some() {
-            "${review_text(h,"$path/meta/title/actor").replace(", text","")} ${review_text(h,"$path/meta/title/verb").replace(", text","")}"
-        } else { review_text(h,"$path/meta/title") }
+            "${h.speak("$path/meta/title/actor").replace(", text","")} ${h.speak("$path/meta/title/verb").replace(", text","")}"
+        } else { h.speak("$path/meta/title") }
         assert title.contains(expected[i])
     }
     assert h.speak("$content/commits/#0/entry/body/open/excerpt/headline").contains("Add the rail")

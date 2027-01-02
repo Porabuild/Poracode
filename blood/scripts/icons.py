@@ -71,7 +71,7 @@ def compile_path(compiler, svg):
 
 
 # Emit only local project-picker icons, explicit RETAIN glyphs, and Lucide 1.94.0
-# geometry revisions that differ from PoraUI v0.4.0's 368 built-in control icons.
+# geometry revisions that differ from PoraUI v0.5.0's 368 built-in control icons.
 def index_table(checkout=None):
     hero, data = inventory(checkout)
     compiler = load_compiler(checkout)

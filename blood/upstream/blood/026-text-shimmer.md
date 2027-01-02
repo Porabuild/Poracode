@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46) · `UPSTREAM(blood/text-shimmer)`
 
-Version `0.0.28` · Platforms Desktop and Wasm · Status API gap ([#13196](https://github.com/anomalyco/blood/issues/13196))
+Version `0.0.30` · Platforms Desktop and Wasm · Status API gap ([#13196](https://github.com/anomalyco/blood/issues/13196))
 
 ## Root cause
 

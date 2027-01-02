@@ -1,18 +1,5 @@
 namespace ui_app
 
-// Access.speak replaces every non-ASCII byte with a question mark.
-// Assert the actual UTF-8 bytes and role the accessibility tree published.
-// UPSTREAM(blood/utf8-speech): review_text reads the committed semantic value for localized checks.
-priv fn review_text(h:poraui.scene.Harness<Model,Msg>,path:str) -> str {
-    let .Some(node)=h.scene.a11y.node(poraui.scene.id(path)) else {return ""}
-    let bytes=h.scene.a11y.curr.name_bytes()
-    let start=node.label_at.to_u64()
-    let end=start+node.label_len.to_u64()
-    if end>bytes.len() {return ""}
-    let text=std.text.from_utf8_slice(bytes[start..end])??""
-    "$text, ${node.role.name()}"
-}
-
 priv fn review_with_checks() -> Model needs { std.sys.Fs }
     fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
     let model=ui_pr_model(.Desktop)?
@@ -54,13 +41,13 @@ test "pullreq rail shows friendly statuses, a live elapsed clock, and all checks
         else {assert h.speak("$path/#$i/check/label")=="$name, text"}
     }
     for (i,label) in [(0u64,"46s · Passed"),(1u64,"2m 05s · Running"),(2u64,"Failed"),(3u64,"Cancelled"),(4u64,"Skipped")] {
-        assert review_text(h,"$path/#$i/check/status")=="$label, text"
+        assert h.speak("$path/#$i/check/status")=="$label, text"
     }
     let now=h.model.connection.clock()
     assert h.model.deadline()==now+1000
     h.model.tick_reads(now+1000)
     h.redraw()
-    assert review_text(h,"$path/#1/check/status")=="2m 06s · Running, text"
+    assert h.speak("$path/#1/check/status")=="2m 06s · Running, text"
     assert h.model.connection.take().is_none()
     assert h.find("$path/#5/check/label").is_none() && h.speak("$path/expand/action").contains("Show 2 more")
     assert h.click("$path/expand/action")

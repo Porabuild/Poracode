@@ -1,7 +1,7 @@
 # Miramath
 
 A portable TeX math-list parser and two-dimensional typesetter for Blood
-0.0.28. It returns positioned glyphs, horizontal rules, line segments and
+0.0.30. It returns positioned glyphs, horizontal rules, line segments and
 cubic Béziers. There is no DOM, file access, font loading or network access
 in the core. The Blood UI adapter is a separate package.
 

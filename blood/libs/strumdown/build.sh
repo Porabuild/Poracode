@@ -9,8 +9,8 @@ export BLOOD_DB=${BLOOD_DB:-"$out/store"}
 export BLOOD_CACHE_DIR=${BLOOD_CACHE_DIR:-"$out/cache"}
 export BLOOD_PKG_CACHE=${BLOOD_PKG_CACHE:-"$out/pkg"}
 case "$(blood --version)" in
-  "blood 0.0.28 "*) ;;
-  *) echo "Use Blood 0.0.28" >&2; exit 1 ;;
+  "blood 0.0.30 "*) ;;
+  *) echo "Use Blood 0.0.30" >&2; exit 1 ;;
 esac
 lib=strumdown
 case "$(uname -s)" in

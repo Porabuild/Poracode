@@ -181,7 +181,7 @@ pub fn compact_action(mut v: ui.View<Msg>, key: str, name: str, icon: poraui.the
     }, move msg)
 }
 
-/// Project localized labels onto children of composite controls where PoraUI v0.4.0
+/// Project localized labels onto children of composite controls where PoraUI v0.5.0
 /// still lacks a dedicated name/hint option (single-line input placeholder, number_field steppers).
 // UPSTREAM(bloodheroui/composite-labels): label_control writes the child name into the declaration text storage.
 fn label_control(mut v:ui.View<Msg>,toggle:ui.Id,name:str) {

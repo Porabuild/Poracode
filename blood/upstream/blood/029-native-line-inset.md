@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood) · `UPSTREAM(blood/native-line-inset)`
 
-Version `0.0.28` · Platforms macOS Metal, Linux Vulkan, Windows D3D12 (native text renderers) · Status Reproduced ([#13331](https://github.com/anomalyco/blood/issues/13331))
+Version `0.0.30` · Platforms macOS Metal, Linux Vulkan, Windows D3D12 (native text renderers) · Status Reproduced ([#13331](https://github.com/anomalyco/blood/issues/13331))
 
 ## Root cause
 

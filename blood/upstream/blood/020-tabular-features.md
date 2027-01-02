@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46) · `UPSTREAM(blood/tabular-features)`
 
-Version `0.0.28` · Platforms macOS Metal (observed), Windows and Linux (audit needed) · Status API gap ([#13193](https://github.com/anomalyco/blood/issues/13193), related: [#2689](https://github.com/anomalyco/blood/issues/2689), [#330](https://github.com/anomalyco/blood/issues/330))
+Version `0.0.30` · Platforms macOS Metal (observed), Windows and Linux (audit needed) · Status API gap ([#13193](https://github.com/anomalyco/blood/issues/13193), related: [#2689](https://github.com/anomalyco/blood/issues/2689), [#330](https://github.com/anomalyco/blood/issues/330))
 
 ## Root cause
 

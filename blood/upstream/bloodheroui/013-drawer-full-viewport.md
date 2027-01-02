@@ -1,8 +1,8 @@
 # Honor full viewport sizing on side drawers
 
-[Porabuild/PoraUI](https://github.com/Porabuild/PoraUI/tree/v0.4.0) · `UPSTREAM(bloodheroui/drawer-full-viewport)`
+[Porabuild/PoraUI](https://github.com/Porabuild/PoraUI/tree/v0.5.0) · `UPSTREAM(bloodheroui/drawer-full-viewport)`
 
-Version `0.4.0` · Platforms Desktop and Wasm · Status API gap
+Version `0.5.0` · Platforms Desktop and Wasm · Status API gap
 
 ## Root cause
 

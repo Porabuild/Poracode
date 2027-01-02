@@ -16,9 +16,7 @@ test "a live notice body follows its own thread and closing it separately never 
         let _=h.settle(360)
         let root="surface/notices/messages"
         assert h.model.notices.foreground.len()==1
-        assert h.speak("$root/alert-1/press/body").contains("Thread")
-        // UPSTREAM(blood/utf8-speech): Check the published notification label including its middle dots.
-        assert twu_label(h,"$root/alert-1/press/body")=="Thread · Finished · Repo"
+        assert h.speak("$root/alert-1/press/body").starts_with("Thread · Finished · Repo, ")
         assert h.find("$root/alert-1/card/message/detail").is_some()
         assert h.model.notices.foreground[0].description=="Finished · Repo"
         assert h.click("$root/alert-1/card/close/action")

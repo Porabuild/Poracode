@@ -24,18 +24,7 @@ test "native and web timelines expand the same declared command, preserve stream
         let second = "surface/workspace/body/timeline/transcript/item/#1/inside/tool"
         assert h.find("$where/header/hug/show").is_none()
         assert h.model.connection.timeline.groups[0].label == "1 view · 1 MCP"
-        // UPSTREAM(blood/utf8-speech): Tool summary checks the middle dot in the packed control tree.
-        // Harness.speak uses an ASCII-only debug transcript. Verify the
-        // actual UTF-8 bytes that the window publishes to accessibility.
-        let nodes: Vec<ui.engine.A11yNode> = []
-        let removed: Vec<u64> = []
-        let bytes: Vec<u8> = []
-        let _ = h.scene.a11y.pack_full(mut nodes,mut removed,mut bytes)
-        let id_bits = poraui.scene.id("surface/workspace/body/timeline/transcript/group/#0/trigger").bits
-        let .Some(idx) = nodes.find_index { node => node.id == id_bits } else { assert false; return }
-        let begin = nodes[idx].label_at.to_u64()
-        let end = begin + nodes[idx].label_len.to_u64()
-        assert std.text.from_utf8_slice(bytes[begin..end])? == "1 view · 1 MCP"
+        assert h.speak("surface/workspace/body/timeline/transcript/group/#0/trigger").starts_with("1 view · 1 MCP, ")
         assert h.find("surface/workspace/body/timeline/transcript/group/#0/content/part/#1/plug").is_some()
         let closed = std.perf.heap_allocs()
         redraw_tool(mut h)

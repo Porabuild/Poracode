@@ -1,8 +1,8 @@
 # Support live-region roles, caller layout boxes, and flat iconless alerts on `poraui.inline_alert`
 
-[Porabuild/PoraUI](https://github.com/Porabuild/PoraUI/tree/v0.4.0) · `UPSTREAM(bloodheroui/content-surfaces)`
+[Porabuild/PoraUI](https://github.com/Porabuild/PoraUI/tree/v0.5.0) · `UPSTREAM(bloodheroui/content-surfaces)`
 
-Version `0.4.0` · Platforms Desktop and Wasm · Status API gap
+Version `0.5.0` · Platforms Desktop and Wasm · Status API gap
 
 ## Root cause
 

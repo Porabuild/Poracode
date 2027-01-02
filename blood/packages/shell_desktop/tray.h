@@ -81,8 +81,4 @@ uint32_t pc_emoji_panel(void) {
     return 0;
 #endif
 }
-uint32_t pc_window_chrome(uint64_t host) {
-    (void)host;
-    return 0;
-}
 #endif
