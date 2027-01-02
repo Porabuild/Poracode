@@ -1,0 +1,226 @@
+/// Consent-gated browser login capture coordinator matching
+/// `src/main/browser/BrowserLoginCaptureCoordinator.ts`.
+namespace shell_desktop
+
+pub const LOGIN_CONFIRMATION_TIMEOUT_MS: u64 = 300000
+pub const LOGIN_POLL_INTERVAL_MS: u64 = 1000
+
+@derive(std.Json, Eq)
+pub struct CookieMatcher {
+    pub mode: str = "exact_ci"
+    pub pattern: str = ""
+    pub tokens: Vec<str> = []
+}
+
+@derive(Eq)
+pub struct CookiePair {
+    pub name: str
+    pub value: str
+}
+
+@derive(Copy, Eq)
+pub enum LoginConfirmAction { Use, Change, UseAndReload, Cancel }
+
+@derive(Eq)
+pub enum CookiePollOutcome {
+    KeepPolling
+    Prompt { cookie_header: str, tab_url: str }
+}
+
+@derive(Eq)
+pub enum CookieConfirmOutcome {
+    Accepted { cookie_header: str, tab_url: str }
+    ChangeAndReload
+    Cancelled
+}
+
+@derive(Eq)
+pub enum ValuesConfirmOutcome {
+    Accepted { retain_tab: bool }
+    RevalidateMismatchKeepPolling
+    Cancelled
+}
+
+priv fn matches_cookie_name(cookie_name: str, matcher: CookieMatcher) -> bool {
+    let trimmed = cookie_name.trim()
+    if trimmed.is_empty() { return false }
+    if (matcher.mode == "regex" || matcher.mode == "regex_ci") && !matcher.pattern.is_empty() {
+        let opts = regex.PcreOptions { case_insensitive: matcher.mode == "regex_ci" }
+        if (try regex.compile_pcre_with(matcher.pattern, opts)) is .Ok(re) {
+            return re.is_match(trimmed)
+        }
+        return false
+    }
+    let low = std.text.ascii_lower_str(trimmed)
+    for tok in matcher.tokens {
+        let t = std.text.ascii_lower_str(tok)
+        if matcher.mode == "contains_ci" {
+            if low.contains(t) { return true }
+        } else if low == t {
+            return true
+        }
+    }
+    false
+}
+
+priv fn serialize_cookie_header(cookies: [CookiePair]) -> str {
+    let parts: Vec<str> = []
+    for ck in cookies {
+        parts.push("${ck.name}=${ck.value}")
+    }
+    std.text.join(parts, "; ")
+}
+
+priv fn query_param_value(raw_url: str, param_name: str) -> Option<str> {
+    let q_idx = raw_url.find("?") ?? return .None
+    let tail = raw_url[q_idx + 1..raw_url.len()].clone()
+    let h_idx = tail.find("#") ?? tail.len()
+    let query = tail[0..h_idx].clone()
+    let prefix = "$param_name="
+    for part in query.split("&") {
+        if part.starts_with(prefix) {
+            let val = part[prefix.len()..part.len()].clone()
+            if !val.is_empty() { return .Some(move val) }
+        }
+    }
+    .None
+}
+
+priv fn count_query_param(raw_url: str, param_name: str) -> u64 {
+    let q_idx = raw_url.find("?") ?? return 0
+    let tail = raw_url[q_idx + 1..raw_url.len()].clone()
+    let h_idx = tail.find("#") ?? tail.len()
+    let query = tail[0..h_idx].clone()
+    let prefix = "$param_name="
+    let count = 0u64
+    for part in query.split("&") {
+        if part == param_name || part.starts_with(prefix) { count += 1 }
+    }
+    count
+}
+
+/// Manages active browser login capture tokens, pre-attach cancellation safety,
+/// `invalidHeaders` vs `ignoredHeaders` caching, and confirmation revalidation.
+pub struct BrowserLoginCaptureCoordinator {
+    pub active_token: u64 = 0
+    pub next_token: u64 = 1
+    pub active_tab_id: Option<str> = .None
+    pub invalid_headers: Vec<str> = []
+    pub ignored_headers: Vec<str> = []
+}
+
+/// Begin a login attempt, superseding any prior active login without allowing
+/// the superseded login's cleanup to clobber the replacement token.
+priv fn login_cap_begin_login(mut c: BrowserLoginCaptureCoordinator) -> u64 {
+    let tok = c.next_token
+    c.next_token += 1
+    c.active_token = tok
+    c.invalid_headers.clear()
+    c.ignored_headers.clear()
+    tok
+}
+
+priv fn login_cap_cancel_active(mut c: BrowserLoginCaptureCoordinator) {
+    c.active_token = 0
+    c.active_tab_id = .None
+}
+
+priv fn login_cap_is_cancelled(c: BrowserLoginCaptureCoordinator, token: u64) -> bool {
+    token == 0 || c.active_token != token
+}
+
+/// Attach a created login tab to `token`. Returns `false` if `token` was
+/// cancelled before attach (caller must immediately close the tab).
+priv fn login_cap_attach_login_tab(
+    mut c: BrowserLoginCaptureCoordinator,
+    token: u64,
+    tab_id: str,
+) -> bool {
+    if login_cap_is_cancelled(c, token) { return false }
+    c.active_tab_id = .Some(tab_id.clone())
+    true
+}
+
+/// Evaluate one cookie poll tick:
+/// - requires non-empty cookie jar even when `use_tab_url_gate` is true
+/// - skips previously `ignored` ("change") or cached `invalid` (`validateSession=false`) headers
+/// - transient `validate_session` errors (`None`) do NOT poison `invalid_headers`
+priv fn login_cap_poll_cookies(
+    mut c: BrowserLoginCaptureCoordinator,
+    cookies: [CookiePair],
+    tab_url: str,
+    matcher: CookieMatcher,
+    use_tab_url_gate: bool,
+    tab_url_valid: bool,
+    use_validator: bool,
+    validate_session: (str) -> Option<bool>,
+) -> CookiePollOutcome {
+    if cookies.is_empty() { return .KeepPolling }
+    let header = serialize_cookie_header(cookies)
+    if header.is_empty() || c.ignored_headers.contains(header) || c.invalid_headers.contains(header) {
+        return .KeepPolling
+    }
+    if use_tab_url_gate {
+        if !tab_url_valid { return .KeepPolling }
+    } else {
+        let has_auth = false
+        for ck in cookies {
+            if matches_cookie_name(ck.name, matcher) { has_auth = true; break }
+        }
+        if !has_auth { return .KeepPolling }
+    }
+    if use_validator {
+        match validate_session(header) {
+            .Some(true) => ()
+            .Some(false) => {
+                c.invalid_headers.push(header.clone())
+                return .KeepPolling
+            }
+            .None => return .KeepPolling // transient error: retry next poll without caching invalid
+        }
+    }
+    .Prompt { cookie_header: move header, tab_url: tab_url.clone() }
+}
+
+priv fn login_cap_resolve_cookie_action(
+    mut c: BrowserLoginCaptureCoordinator,
+    action: LoginConfirmAction,
+    has_host_window: bool,
+    cookie_header: str,
+    tab_url: str,
+) -> CookieConfirmOutcome {
+    if !has_host_window { return .Cancelled }
+    match action {
+        .Use => .Accepted { cookie_header: cookie_header.clone(), tab_url: tab_url.clone() }
+        .Change => {
+            if !c.ignored_headers.contains(cookie_header) {
+                c.ignored_headers.push(cookie_header.clone())
+            }
+            .ChangeAndReload
+        }
+        _ => .Cancelled
+    }
+}
+
+/// Evaluate confirmation for `captureLoginValues` (balance / localStorage):
+/// - if `revalidate` is true and live values drifted while prompt was open, aborts and keeps polling
+/// - retains the tab ONLY when `action == .UseAndReload && has_retain_cb && retain_ok`
+priv fn evaluate_values_confirmation(
+    action: LoginConfirmAction,
+    has_host_window: bool,
+    has_retain_cb: bool,
+    revalidate: bool,
+    signature_before: str,
+    signature_after: Option<str>,
+    retain_ok: bool,
+) -> ValuesConfirmOutcome {
+    if !has_host_window { return .Cancelled }
+    if action == .Cancel || action == .Change { return .Cancelled }
+    if action == .UseAndReload && !has_retain_cb { return .Cancelled }
+    if revalidate {
+        let .Some(after) = signature_after else { return .RevalidateMismatchKeepPolling }
+        if after != signature_before { return .RevalidateMismatchKeepPolling }
+    }
+    let keep = action == .UseAndReload && has_retain_cb && retain_ok
+    .Accepted { retain_tab: keep }
+}
