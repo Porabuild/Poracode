@@ -124,7 +124,7 @@ def check_changes(directory):
     import mutations
 
     evidence = read(directory / "mutations.json")
-    if not evidence["environment"]["compiler"].startswith("blood 0.0.28 "):
+    if not evidence["environment"]["compiler"].startswith("blood 0.0.30 "):
         raise ValueError("unexpected mutation toolchain")
     known = {}
     for key, test, test_file, path, original, mutant in mutations.cases(HELPER):
@@ -287,7 +287,7 @@ def check_receipt(data, system):
         raise ValueError(f"stale {system} qualification")
     check_pairs(data)
     check_reference(data, system)
-    if data["toolchain"] != "0.0.28" or tuple(data["contract"]) != VERSION:
+    if data["toolchain"] != "0.0.30" or tuple(data["contract"]) != VERSION:
         raise ValueError("unexpected compiler or protocol version")
     for action in ("replays_protocol_v1_fixture", "hello_flag_emits_bare_handshake"):
         if data["cases"].get("original." + action) != 1:

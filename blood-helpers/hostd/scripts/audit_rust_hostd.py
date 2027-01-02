@@ -486,7 +486,7 @@ def main() -> int:
 
     ledger = {
         "schemaVersion": 1,
-        "toolchain": "0.0.28",
+        "toolchain": "0.0.30",
         "sourceRef": args.source_ref or prev_ref,
         "remoteIr": ir_meta,
         "summary": {

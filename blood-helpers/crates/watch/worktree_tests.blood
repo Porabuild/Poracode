@@ -16,12 +16,12 @@ priv fn file_record(folder: str, file: str) {
 }
 
 priv fn sees_file(mut owner: TreeWatcher, path: str)
-    needs { std.sys.Fs, std.sys.Clock, Registration, Inotify } fails { std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Registration, Inotify } fails { std.sys.IoError } {
     std.sys.Fs.write(path, b"x")?
     assert follow_until(mut owner, path)?
 }
 
-priv fn live_ignored_root() needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Inotify, Registration }
+priv fn live_ignored_root() needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, Inotify, Registration }
     fails { std.sys.IoError, std.Malformed } {
     let tmp = std.r#test.TempDir.new()?
     defer std.r#test.TempDir.close(move tmp)?
@@ -50,7 +50,7 @@ priv fn live_ignored_root() needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Inot
     assert w.watched() == initial && count_inotify(w)? == initial.len()
 }
 
-priv fn live_linked_checkout() needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Inotify, Registration }
+priv fn live_linked_checkout() needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, Inotify, Registration }
     fails { std.sys.IoError, std.Malformed } {
     let tmp = std.r#test.TempDir.new()?
     defer std.r#test.TempDir.close(move tmp)?

@@ -1,8 +1,8 @@
 # A load refuses symlinks
 
-- **Upstream:** `anomalyco/blood@v0.0.28`
+- **Upstream:** `anomalyco/blood@v0.0.30`
 - **Platforms:** All
-- **State:** Reproduced on 0.0.25 and 0.0.28.
+- **State:** Reproduced on 0.0.25, 0.0.28 and 0.0.30.
 - **Tracking:** [#4052](https://github.com/anomalyco/blood/issues/4052) (open duplicate; reproduced on `0.0.28`)
 - **Tag:** `UPSTREAM(blood/workspace-symlinks)`
 

@@ -1,4 +1,4 @@
-"""Stage a link-free Blood 0.0.28 workspace for Wave 4 poracode-hostd."""
+"""Stage a link-free Blood 0.0.30 workspace for Wave 4 poracode-hostd."""
 from __future__ import annotations
 
 import argparse
@@ -18,7 +18,7 @@ ROOT = HELPERS.parent
 CRATES = HELPERS / "crates"
 SHARED = ("common", "crypto", "tls", "process")
 JOB_INPUTS = ("win.h", "child.h", "argv_windows.c")
-VERSION = "0.0.28"
+VERSION = "0.0.30"
 DEFAULT_BLOOD = Path.home() / ".blood/toolchains" / f"v{VERSION}" / (
     "blood.exe" if os.name == "nt" else "blood"
 )

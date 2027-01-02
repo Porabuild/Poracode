@@ -13,7 +13,7 @@ def shown(*command):
 
 
 def finish(path):
-    """UPSTREAM(blood/macos-deployment-floor): 0.0.28 still writes minos above 13.0."""
+    """UPSTREAM(blood/macos-deployment-floor): 0.0.30 still writes minos above 13.0."""
     newer = sorted(set(NEWER.findall(shown("nm", "-u", "-arch", "all", path))))
     if newer:
         raise SystemExit(f"{path} needs functions that macOS {OLDEST} lacks: {', '.join(newer)}")

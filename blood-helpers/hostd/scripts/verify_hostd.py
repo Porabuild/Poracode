@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static audits, Blood 0.0.28 checks, guarded tests, and ledger checks for hostd."""
+"""Static audits, Blood 0.0.30 checks, guarded tests, and ledger checks for hostd."""
 from __future__ import annotations
 
 import argparse

@@ -83,7 +83,7 @@ pub fn is_regular(path: str) -> bool needs { std.sys.Fs } {
 }
 
 // On Windows, Win32 CreateFileW(CREATE_NEW) returns ERROR_ACCESS_DENIED (5)
-// for an existing directory, whereas Blood 0.0.28 normalizes it to IoKind.Exists.
+// for an existing directory, whereas Blood normalizes it to IoKind.Exists.
 pub fn open_private_fault(e: std.sys.IoError, path: str, windows: bool) -> Option<hostdb.Fault> needs { hostdb.Os, std.sys.Fs } {
     if e.kind is .Exists {
         if windows && hostdb.is_dir_entry(path) {

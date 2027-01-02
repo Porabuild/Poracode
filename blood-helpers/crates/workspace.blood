@@ -1,5 +1,5 @@
 Workspace {
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     members: [
         "common", "crypto", "process", "tls"
         "custody", "forge-http", "forge-http-cli", "framing", "hello", "hook-contract"

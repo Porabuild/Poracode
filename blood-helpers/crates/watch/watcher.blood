@@ -16,7 +16,7 @@ priv fn borrowed<T>(handle: Option<T>) -> Option<view T> from { handle } {
     if handle is .Some(value) { .Some(value) } else { .None }
 }
 
-pub fn TreeWatcher.start() -> TreeWatcher needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn TreeWatcher.start() -> TreeWatcher needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     let filter = NoiseFilter.new(std.os.target() is .Windows)
     match std.os.target() {
         .MacOs => TreeWatcher { filter, darwin: .Some(std.sys.pal_watch_darwin_open()?) },
@@ -26,7 +26,7 @@ pub fn TreeWatcher.start() -> TreeWatcher needs { std.sys.Fs } fails { std.sys.I
     }
 }
 
-pub fn TreeWatcher.close(move owner: TreeWatcher) needs { std.sys.Fs } {
+pub fn TreeWatcher.close(move owner: TreeWatcher) needs { std.sys.Fs, std.os.Libc } {
     let TreeWatcher { darwin, streams, port, windows, linux, .. } = owner
     if (move darwin) is .Some(h) { darwin_close(move h, move streams) }
     if (move port) is .Some(p) { win_close(move p, move windows) }
@@ -89,7 +89,7 @@ pub fn TreeWatcher.watched(owner: TreeWatcher) -> Vec<str> {
 }
 
 pub fn TreeWatcher.poll(mut owner: TreeWatcher, timeout_ms: i32)
-    -> Option<Event> needs { std.sys.Fs, Inotify } fails { std.sys.IoError } {
+    -> Option<Event> needs { std.sys.Fs, std.os.Libc, Inotify } fails { std.sys.IoError } {
     let delay = timeout_ms
     // Filter before enqueueing and cap each turn. The next poll consults
     // unconsumed OS records before waiting, even if a wakeup was drained.

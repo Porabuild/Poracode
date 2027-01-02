@@ -18,7 +18,7 @@ priv fn folder_error(err: paths.ContainmentError, path: str) -> std.sys.IoError 
 
 // UPSTREAM(blood/dirfd-layer-windows): the shared path adapter owns the
 // no-follow traversal for both watcher registration and enumeration.
-pub layer Live: Registration needs { Inotify, std.sys.Fs, paths.Native } {
+pub layer Live: Registration needs { Inotify, std.sys.Fs, std.os.Libc, paths.Native } {
     fn add(fd: i32, path: str) -> i32 fails { std.sys.IoError } {
         if std.os.target() is .Linux && std.sys.allows_native_watch() {
             provide { std.mem.Arena } {
@@ -63,7 +63,7 @@ priv struct Linux {
     paired: Option<Event> = .None
 }
 
-priv fn linux_open() -> Linux needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn linux_open() -> Linux needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     let h = std.sys.pal_watch_linux_open()?
     Linux { folders: Folders { fd: h.ifd }, ep: h.ep }
 }
@@ -130,7 +130,7 @@ priv fn correlate(mut source: Linux, event: Event) {
 }
 
 priv fn linux_next(mut source: Linux, timeout: i32) -> Option<Event>
-    needs { Inotify, std.sys.Fs } fails { std.sys.IoError } {
+    needs { Inotify, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     if source.paired.is_some() { return source.paired.take() }
     if source.index == source.used {
         if !std.sys.pal_watch_linux_wait(source.ep, timeout)? { return .None }

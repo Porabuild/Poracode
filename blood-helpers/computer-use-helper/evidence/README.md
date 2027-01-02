@@ -1,6 +1,6 @@
 # Computer use, Wave 2C
 
-Blood 0.0.25 builds `poracode-computer-use` 0.5.1. The wire is protocol 4 with a minimum client version of 1. The reference sends a bare hello without a `helper` property. The artifact manifest carries the program name. The existing Rust directory and host selection stay in place. Nightly additionally stages `resources/blood-helpers/computer-use-helper`.
+Blood 0.0.30 builds `poracode-computer-use` 0.5.1. The wire is protocol 4 with a minimum client version of 1. The reference sends a bare hello without a `helper` property. The artifact manifest carries the program name. The existing Rust directory and host selection stay in place. Nightly additionally stages `resources/blood-helpers/computer-use-helper`.
 
 ## Boundaries
 
@@ -15,7 +15,7 @@ Blood 0.0.25 builds `poracode-computer-use` 0.5.1. The wire is protocol 4 with a
 
 ## Reproduction on Apple Silicon
 
-Use the pinned Rust toolchain, Blood 0.0.25 on PATH, Xcode and Rosetta. Run from the repository root. The staging command builds both Rust references outside the checkout. The caller chooses where to put the output. The example uses a temporary directory for the release images and evidence.
+Use the pinned Rust toolchain, Blood 0.0.30 on PATH, Xcode and Rosetta. Run from the repository root. The staging command builds both Rust references outside the checkout. The caller chooses where to put the output. The example uses a temporary directory for the release images and evidence.
 
 ```sh
 work=$(mktemp -d)
