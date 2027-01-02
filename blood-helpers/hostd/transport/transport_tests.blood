@@ -291,6 +291,9 @@ test "http parser rejects VT/FF in CL and TE, handles split CRLFCRLF across read
         let plain: Vec<u8> = []
         for i in 0..n { plain.push(((i * 31 + 17) & 255).to_u8()) }
         let wire_frame = ws_encode_frame(WS_OP_BINARY, plain.view_of(), .Some(mask))
+        // Independently verify masked wire bytes against scalar RFC 6455 XOR so a
+        // symmetric bug in xor_mask_in_place cannot cancel out across encode/decode.
+        for i in 0..n { assert wire_frame[6 + i] == (plain[i] ^ mask[i & 3]) }
         match ws_decode_frame(wire_frame.view_of(), true, 1024) {
             .Frame { fin, opcode, payload, consumed } => {
                 assert fin && opcode == WS_OP_BINARY && consumed == wire_frame.len()

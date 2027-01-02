@@ -88,7 +88,7 @@ pub fn advance(s: Model, mut v: ui.View<Msg>, text: str, face: ui.Font) -> f32 {
             if b >= 32u8 && b < 127u8 && next_ascii {
                 cells += 1u64
                 byte += 1
-            } else if b == 9u8 && next_ascii {
+            } else if b == 9u8 {
                 cells += 4u64 - cells % 4
                 byte += 1
             } else {
@@ -185,7 +185,7 @@ priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: 
                         if b >= 32u8 && b < 127u8 && next_ascii {
                             step = pos + 1
                             add = 1u64
-                        } else if b == 9u8 && next_ascii {
+                        } else if b == 9u8 {
                             step = pos + 1
                             add = 4u64 - cells % 4
                         } else {

@@ -183,6 +183,10 @@ impl ui.App<Msg> for AdvanceProbe {
         let expected_crlf_track = if s.model.surface == .Desktop { 1.0f32 } else { 0.0f32 }
         assert std.f32.abs(advance(s.model, mut v, crlf, tracked) - expected_crlf_track) < 0.01
         assert std.f32.abs(advance(s.model, mut v, "\r", mono)) < 0.01
+        // Tab followed by non-ASCII UTF-8 must still expand to the 4-cell tab stop (UAX #29 GB4).
+        assert std.f32.abs(advance(s.model, mut v, "\té", mono) - (4.0 + std.text.grapheme_width("é").to_f32()) * pitch) < 0.01
+        assert std.f32.abs(advance(s.model, mut v, "\t日本語", mono) - (4.0 + 6.0) * pitch) < 0.01
+        assert std.f32.abs(advance(s.model, mut v, "a\t日本語", mono) - (4.0 + 6.0) * pitch) < 0.01
     }
 
     fn on(mut _s: AdvanceProbe, _msg: Msg, mut _cmd: ui.Cmds<Msg>) {}
@@ -223,4 +227,23 @@ test "advance and wrapped monospace markdown preserve NFD, keycap emoji, CRLF an
         rows += 1
     }
     assert rows >= 2 && joined == cluster_line
+    // Also verify monospace render_line expands tabs followed by non-ASCII UTF-8 during wrapping.
+    let tab_line = "a${std.text.repeat("\t日本語", 12)}"
+    let m2 = provide { std.sys.Host } { ready_model(.Browser)? }
+    m2.page = .Conversation
+    m2.connection.timeline = state.Timeline.new("tab-wrap", "")
+    m2.connection.timeline.append(state.Item {
+        id: "t1", kind: "assistant_message", status: "completed",
+        text: "\x60\x60\x60text\n$tab_line\n\x60\x60\x60"
+    })?
+    m2.reconcile()
+    let h2 = poraui.scene.Harness.open<Model, Msg>(move m2, 390.0, 844.0, true)
+    h2.redraw()
+    assert h2.click("$root/actions/wrap/trigger")
+    h2.redraw()
+    let .Some(box2) = h2.find(root) else { assert false; return }
+    let .Some(src2) = h2.find("$root/source/#0") else { assert false; return }
+    let .Some(row0) = h2.find("$root/source/#0/#0/run/#1/value") else { assert false; return }
+    assert row0.x + row0.w <= box2.x + box2.w + 1.0
+    assert src2.h > row0.h * 1.5
 }
