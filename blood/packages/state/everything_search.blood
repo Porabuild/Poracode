@@ -36,6 +36,57 @@ pub fn is_project_action_command(id: str) -> bool {
     id.starts_with("script.") && id.ends_with(".run")
 }
 
+@inline
+priv fn fold_ascii_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn is_all_ascii(bytes: [u8]) -> bool {
+    for i in 0..bytes.len() {
+        if bytes[i] >= 128u8 { return false }
+    }
+    true
+}
+
+priv fn ascii_starts_with_lower(haystack: [u8], needle: [u8]) -> bool {
+    if haystack.len() < needle.len() { return false }
+    for i in 0..needle.len() {
+        if fold_ascii_byte(haystack[i]) != needle[i] { return false }
+    }
+    true
+}
+
+priv fn ascii_contains_lower(haystack: [u8], needle: [u8]) -> bool {
+    let nlen = needle.len()
+    let hlen = haystack.len()
+    if nlen == 0 { return true }
+    if hlen < nlen { return false }
+    let first = needle[0]
+    let limit = hlen - nlen
+    let i = 0u64
+    while i <= limit {
+        if fold_ascii_byte(haystack[i]) == first {
+            let j = 1u64
+            while j < nlen && fold_ascii_byte(haystack[i + j]) == needle[j] { j += 1 }
+            if j == nlen { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn ascii_is_abbreviation_lower(needle: [u8], haystack: [u8]) -> bool {
+    if needle.is_empty() || haystack.is_empty() { return false }
+    let ni = 0u64
+    let i = 0u64
+    while i < haystack.len() && ni < needle.len() {
+        let boundary = i == 0 || haystack[i - 1] == 32u8 || haystack[i - 1] == 45u8 || haystack[i - 1] == 95u8 || haystack[i - 1] == 47u8
+        if boundary && fold_ascii_byte(haystack[i]) == needle[ni] { ni += 1 }
+        i += 1
+    }
+    ni == needle.len()
+}
+
 priv fn search_is_abbreviation(needle: str, haystack: str) -> bool {
     if needle.is_empty() || haystack.is_empty() { return false }
     let nb = std.bytes.of_str(needle)
@@ -50,8 +101,17 @@ priv fn search_is_abbreviation(needle: str, haystack: str) -> bool {
     ni == nb.len()
 }
 
-priv fn score_term_in_text(term: str, text: str, weight: i64, fuzzy: bool) -> i64 {
+priv fn score_term_in_text(term: str, term_ascii: bool, text: str, weight: i64, fuzzy: bool) -> i64 {
     if text.is_empty() { return 0 }
+    let hb = std.bytes.of_str(text)
+    if term_ascii && is_all_ascii(hb) {
+        let nb = std.bytes.of_str(term)
+        if hb.len() == nb.len() && ascii_starts_with_lower(hb, nb) { return 100 * weight }
+        if ascii_starts_with_lower(hb, nb) { return 80 * weight }
+        if ascii_contains_lower(hb, nb) { return 55 * weight }
+        if fuzzy && ascii_is_abbreviation_lower(nb, hb) { return 40 * weight }
+        return 0
+    }
     let low = std.text.lower(text)
     if low == term { return 100 * weight }
     if low.starts_with(term) { return 80 * weight }
@@ -69,18 +129,24 @@ priv fn split_query_terms(query: str) -> Vec<str> {
     out
 }
 
-priv fn score_thread_terms(th: SearchThreadEntry, terms: Vec<str>) -> Option<i64> {
+priv fn score_thread_terms(th: SearchThreadEntry, terms: Vec<str>, terms_ascii: [bool]) -> Option<i64> {
     let total = 0i64
-    for term in terms {
-        let best = score_term_in_text(term, th.title, 10, true)
-        let p = score_term_in_text(term, th.project_name, 4, false)
-        if p > best { best = p }
-        let b = score_term_in_text(term, th.worktree_branch, 4, false)
-        if b > best { best = b }
-        let w = score_term_in_text(term, th.worktree_path, 3, false)
-        if w > best { best = w }
-        let a = score_term_in_text(term, th.agent_kind, 3, false)
-        if a > best { best = a }
+    for i in 0..terms.len() {
+        let term = terms[i]
+        let asc = terms_ascii[i]
+        let best = score_term_in_text(term, asc, th.title, 10, true)
+        if best < 400 {
+            let p = score_term_in_text(term, asc, th.project_name, 4, false)
+            if p > best { best = p }
+            let b = score_term_in_text(term, asc, th.worktree_branch, 4, false)
+            if b > best { best = b }
+        }
+        if best < 300 {
+            let w = score_term_in_text(term, asc, th.worktree_path, 3, false)
+            if w > best { best = w }
+            let a = score_term_in_text(term, asc, th.agent_kind, 3, false)
+            if a > best { best = a }
+        }
         if best == 0 { return .None }
         total += best
     }
@@ -91,45 +157,45 @@ pub fn filter_threads_for_search(
     threads: Vec<SearchThreadEntry>, existing_projects: Vec<str>, query: str,
 ) -> Vec<ScoredSearchHit> {
     let terms = split_query_terms(query)
+    let terms_ascii = Vec.with_capacity<bool>(terms.len())
+    for t in terms { terms_ascii.push(is_all_ascii(std.bytes.of_str(t))) }
+    let project_set = Set.new<str>()
+    for pid in existing_projects { let _ = project_set.insert(pid.clone()) }
     let out: Vec<ScoredSearchHit> = []
     for th in threads {
-        if th.archived || !existing_projects.contains(th.project_id) { continue }
-        let .Some(total) = score_thread_terms(th, terms) else { continue }
+        if th.archived || !project_set.contains(th.project_id) { continue }
+        let .Some(total) = score_thread_terms(th, terms, terms_ascii.view_of()) else { continue }
         out.push(ScoredSearchHit {
             id: th.id.clone(), score: total, starred: th.starred, updated_at_ms: th.updated_at_ms
         })
     }
-    let i = 1u64
-    while i < out.len() {
-        let cur = out[i].clone()
-        let j = i
-        while j > 0 {
-            let prev = out[j - 1]
-            let better = cur.score > prev.score ||
-                (cur.score == prev.score && cur.starred && !prev.starred) ||
-                (cur.score == prev.score && cur.starred == prev.starred && cur.updated_at_ms > prev.updated_at_ms)
-            if !better { break }
-            out[j] = prev.clone()
-            j -= 1
-        }
-        out[j] = cur
-        i += 1
+    out.sort_by { a, b =>
+        if a.score != b.score { if a.score > b.score { .Less } else { .Greater } }
+        else if a.starred != b.starred { if a.starred { .Less } else { .Greater } }
+        else if a.updated_at_ms != b.updated_at_ms { if a.updated_at_ms > b.updated_at_ms { .Less } else { .Greater } }
+        else { .Equal }
     }
     out
 }
 
-priv fn score_command_terms(cmd: SearchCommandEntry, kw_joined: str, terms: Vec<str>) -> Option<i64> {
+priv fn score_command_terms(cmd: SearchCommandEntry, kw_joined: str, terms: Vec<str>, terms_ascii: [bool]) -> Option<i64> {
     let total = 0i64
-    for term in terms {
-        let best = score_term_in_text(term, cmd.title, 10, true)
-        let s = score_term_in_text(term, cmd.subtitle, 4, false)
-        if s > best { best = s }
-        let k = score_term_in_text(term, kw_joined, 4, false)
-        if k > best { best = k }
-        let g = score_term_in_text(term, cmd.group, 3, false)
-        if g > best { best = g }
-        let id_s = score_term_in_text(term, cmd.id, 3, false)
-        if id_s > best { best = id_s }
+    for i in 0..terms.len() {
+        let term = terms[i]
+        let asc = terms_ascii[i]
+        let best = score_term_in_text(term, asc, cmd.title, 10, true)
+        if best < 400 {
+            let s = score_term_in_text(term, asc, cmd.subtitle, 4, false)
+            if s > best { best = s }
+            let k = score_term_in_text(term, asc, kw_joined, 4, false)
+            if k > best { best = k }
+        }
+        if best < 300 {
+            let g = score_term_in_text(term, asc, cmd.group, 3, false)
+            if g > best { best = g }
+            let id_s = score_term_in_text(term, asc, cmd.id, 3, false)
+            if id_s > best { best = id_s }
+        }
         if best == 0 { return .None }
         total += best
     }
@@ -140,28 +206,24 @@ pub fn filter_commands_for_search(
     commands: Vec<SearchCommandEntry>, query: str, actions_only: bool,
 ) -> Vec<ScoredSearchHit> {
     let terms = split_query_terms(query)
+    let terms_ascii = Vec.with_capacity<bool>(terms.len())
+    for t in terms { terms_ascii.push(is_all_ascii(std.bytes.of_str(t))) }
+    let kw_buf = std.bytes.Bytes.with_capacity(64)
     let out: Vec<ScoredSearchHit> = []
     for cmd in commands {
         if !cmd.show_in_palette || !cmd.runnable { continue }
         if is_project_action_command(cmd.id) != actions_only { continue }
-        let kw_joined = ""
+        kw_buf.clear()
         for k in cmd.keywords {
-            if !kw_joined.is_empty() { kw_joined.push(" ") }
-            kw_joined.push(k)
+            if kw_buf.len() > 0 { kw_buf.push_byte(32u8) }
+            kw_buf.push_str(k)
         }
-        let .Some(total) = score_command_terms(cmd, kw_joined, terms) else { continue }
+        let kw_joined = std.text.from_utf8_slice(kw_buf.view_of()) ?? ""
+        let .Some(total) = score_command_terms(cmd, kw_joined, terms, terms_ascii.view_of()) else { continue }
         out.push(ScoredSearchHit { id: cmd.id.clone(), score: total })
     }
-    let i = 1u64
-    while i < out.len() {
-        let cur = out[i].clone()
-        let j = i
-        while j > 0 && cur.score > out[j - 1].score {
-            out[j] = out[j - 1].clone()
-            j -= 1
-        }
-        out[j] = cur
-        i += 1
+    out.sort_by { a, b =>
+        if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { .Equal }
     }
     out
 }

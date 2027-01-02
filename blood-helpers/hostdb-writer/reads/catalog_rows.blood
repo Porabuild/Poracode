@@ -15,16 +15,8 @@ priv const THREAD_TEXTS: [str; 22] = [
     "t.group_id", "t.group_name", "t.parent_thread_id", "t.archived_at", "t.done_at", "t.created_at", "t.updated_at", "t.active_turn_started_at",
     "t.last_turn_started_at", "t.last_turn_ended_at"
 ]
-priv const PROJECT_TEXTS: [str; 11] = [
-    "p.id", "p.name", "p.icon", "p.location_kind", "p.location_path", "p.location_distro", "p.location_linux_path", "p.location_unc_path",
-    "p.worktree_base_branch", "p.workspace_id", "p.created_at"
-]
-// What a project surely writes. A folder is one path, or the three WSL members.
-priv const PROJECT_WRITTEN: [str; 9] = [
-    "p.id", "p.name", "p.icon", "p.created_at", "p.workspace_id", "(CASE WHEN p.location_kind = 'wsl' THEN NULL ELSE p.location_path END)",
-    "(CASE WHEN p.location_kind = 'wsl' THEN p.location_distro END)", "(CASE WHEN p.location_kind = 'wsl' THEN p.location_linux_path END)",
-    "(CASE WHEN p.location_kind = 'wsl' THEN p.location_unc_path END)"
-]
+// Precomputed size-bound SQL expressions for `projects` rows (equivalent to upper_bound + written_bytes + written_scalars).
+priv const PROJECT_SIZES_SQL: str = "((length(CAST(json_quote(coalesce(p.id, '')) AS BLOB)) + length(CAST(json_quote(coalesce(p.name, '')) AS BLOB)) + length(CAST(json_quote(coalesce(p.icon, '')) AS BLOB)) + length(CAST(json_quote(coalesce(p.location_kind, '')) AS BLOB)) + length(CAST(json_quote(coalesce(p.location_path, '')) AS BLOB)) + length(CAST(json_quote(coalesce(p.location_distro, '')) AS BLOB)) + length(CAST(json_quote(coalesce(p.location_linux_path, '')) AS BLOB)) + length(CAST(json_quote(coalesce(p.location_unc_path, '')) AS BLOB)) + length(CAST(json_quote(coalesce(p.worktree_base_branch, '')) AS BLOB)) + length(CAST(json_quote(coalesce(p.workspace_id, '')) AS BLOB)) + length(CAST(json_quote(coalesce(p.created_at, '')) AS BLOB))) + 6 * (length(CAST(coalesce(p.last_draft_config, '') AS BLOB)) + length(CAST(coalesce(p.scripts, '') AS BLOB)) + length(CAST(coalesce(p.search_settings, '') AS BLOB)) + length(CAST(coalesce(p.worktree_location, '') AS BLOB)) + length(CAST(coalesce(p.gh_account, '') AS BLOB)) + length(CAST(coalesce(p.pinned_branches, '') AS BLOB)) + length(CAST(coalesce(p.plugin_overrides, '') AS BLOB)))), (CASE WHEN p.id IS NULL OR p.id = '' THEN 0 ELSE length(CAST(json_quote(p.id) AS BLOB)) END + CASE WHEN p.name IS NULL OR p.name = '' THEN 0 ELSE length(CAST(json_quote(p.name) AS BLOB)) END + CASE WHEN p.icon IS NULL OR p.icon = '' THEN 0 ELSE length(CAST(json_quote(p.icon) AS BLOB)) END + CASE WHEN p.created_at IS NULL OR p.created_at = '' THEN 0 ELSE length(CAST(json_quote(p.created_at) AS BLOB)) END + CASE WHEN p.workspace_id IS NULL OR p.workspace_id = '' THEN 0 ELSE length(CAST(json_quote(p.workspace_id) AS BLOB)) END + CASE WHEN (CASE WHEN p.location_kind = 'wsl' THEN NULL ELSE p.location_path END) IS NULL OR (CASE WHEN p.location_kind = 'wsl' THEN NULL ELSE p.location_path END) = '' THEN 0 ELSE length(CAST(json_quote((CASE WHEN p.location_kind = 'wsl' THEN NULL ELSE p.location_path END)) AS BLOB)) END + CASE WHEN (CASE WHEN p.location_kind = 'wsl' THEN p.location_distro END) IS NULL OR (CASE WHEN p.location_kind = 'wsl' THEN p.location_distro END) = '' THEN 0 ELSE length(CAST(json_quote((CASE WHEN p.location_kind = 'wsl' THEN p.location_distro END)) AS BLOB)) END + CASE WHEN (CASE WHEN p.location_kind = 'wsl' THEN p.location_linux_path END) IS NULL OR (CASE WHEN p.location_kind = 'wsl' THEN p.location_linux_path END) = '' THEN 0 ELSE length(CAST(json_quote((CASE WHEN p.location_kind = 'wsl' THEN p.location_linux_path END)) AS BLOB)) END + CASE WHEN (CASE WHEN p.location_kind = 'wsl' THEN p.location_unc_path END) IS NULL OR (CASE WHEN p.location_kind = 'wsl' THEN p.location_unc_path END) = '' THEN 0 ELSE length(CAST(json_quote((CASE WHEN p.location_kind = 'wsl' THEN p.location_unc_path END)) AS BLOB)) END), (CASE WHEN p.id IS NULL OR p.id = '' THEN 0 ELSE length(json_quote(p.id)) END + CASE WHEN p.name IS NULL OR p.name = '' THEN 0 ELSE length(json_quote(p.name)) END + CASE WHEN p.icon IS NULL OR p.icon = '' THEN 0 ELSE length(json_quote(p.icon)) END + CASE WHEN p.created_at IS NULL OR p.created_at = '' THEN 0 ELSE length(json_quote(p.created_at)) END + CASE WHEN p.workspace_id IS NULL OR p.workspace_id = '' THEN 0 ELSE length(json_quote(p.workspace_id)) END + CASE WHEN (CASE WHEN p.location_kind = 'wsl' THEN NULL ELSE p.location_path END) IS NULL OR (CASE WHEN p.location_kind = 'wsl' THEN NULL ELSE p.location_path END) = '' THEN 0 ELSE length(json_quote((CASE WHEN p.location_kind = 'wsl' THEN NULL ELSE p.location_path END))) END + CASE WHEN (CASE WHEN p.location_kind = 'wsl' THEN p.location_distro END) IS NULL OR (CASE WHEN p.location_kind = 'wsl' THEN p.location_distro END) = '' THEN 0 ELSE length(json_quote((CASE WHEN p.location_kind = 'wsl' THEN p.location_distro END))) END + CASE WHEN (CASE WHEN p.location_kind = 'wsl' THEN p.location_linux_path END) IS NULL OR (CASE WHEN p.location_kind = 'wsl' THEN p.location_linux_path END) = '' THEN 0 ELSE length(json_quote((CASE WHEN p.location_kind = 'wsl' THEN p.location_linux_path END))) END + CASE WHEN (CASE WHEN p.location_kind = 'wsl' THEN p.location_unc_path END) IS NULL OR (CASE WHEN p.location_kind = 'wsl' THEN p.location_unc_path END) = '' THEN 0 ELSE length(json_quote((CASE WHEN p.location_kind = 'wsl' THEN p.location_unc_path END))) END)"
 
 // The sum of one term for each column. The term names the column as @.
 priv fn sum_of(columns: [str], term: str) -> str {
@@ -38,10 +30,11 @@ priv fn written_bytes(columns: [str]) -> str { sum_of(columns, "CASE WHEN @ IS N
 priv fn written_scalars(columns: [str]) -> str { sum_of(columns, "CASE WHEN @ IS NULL OR @ = '' THEN 0 ELSE length(json_quote(@)) END") }
 
 priv fn read_meta(conn: hostdb.Db, sql: str, args: [hostdb.Arg], limit: i64, frontier: Option<str>) -> Found needs { hostdb.Sqlite } fails { hostdb.Fault } {
-    let r = conn.query(sql, args)?
+    let r = conn.cached(sql, args)?
     defer r.end()
     let found = Found { rows: [], more: false, frontier: frontier.clone() }
     while r.next()? {
+        if found.rows.len().to_i64() == limit { found.more = true; break }
         let id = r.text(0)?
         let order = sort_key(r, 1)?
         let updated = r.text(2)?
@@ -49,9 +42,7 @@ priv fn read_meta(conn: hostdb.Db, sql: str, args: [hostdb.Arg], limit: i64, fro
         let bound = std.num.max(r.int_opt(4)? ?? 0, 0)
         let wire = std.num.max(r.int_opt(5)? ?? 0, 0)
         let units = std.num.max(std.num.max(r.int_opt(6)? ?? 0, 0), (wire + 2) / 3)
-        if found.rows.len().to_i64() == limit { found.more = true } else {
-            found.rows.push(Meta { id, order, updated, created, bound: 4096 + bound, wire, decode: units * 2 })
-        }
+        found.rows.push(Meta { id, order, updated, created, bound: 4096 + bound, wire, decode: units * 2 })
     }
     found
 }
@@ -60,8 +51,9 @@ priv fn read_meta(conn: hostdb.Db, sql: str, args: [hostdb.Arg], limit: i64, fro
 // asks for thread rows (reader.rs catalog_thread_phase1): a thread that has the
 // id of a project with an icon counts that icon.
 priv fn add_icon_sizes(conn: hostdb.Db, mut rows: Vec<Meta>) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if rows.is_empty() { return }
     let icons = icon_cache(conn)
-    if rows.is_empty() || !has_images(icons) { return }
+    if !has_images(icons) { return }
     let ids: Vec<str> = []
     for row in rows { if icons.get_view_str(row.id) is .Some(icon) { if icon.url is .Some(_) { ids.push(row.id.clone()) } } }
     if ids.is_empty() { return }
@@ -144,7 +136,7 @@ pub fn find_rows(conn: hostdb.Db, walk: Walk) -> Option<Found> needs { hostdb.Sq
     let sizes = if threads {
         "${upper_bound(THREAD_TEXTS, ["t.config", "t.session_ref", "t.forked_from", "t.additional_directories"])}, ${written_bytes(THREAD_TEXTS)}, ${written_scalars(THREAD_TEXTS)}"
     } else {
-        "${upper_bound(PROJECT_TEXTS, ["p.last_draft_config", "p.scripts", "p.search_settings", "p.worktree_location", "p.gh_account", "p.pinned_branches", "p.plugin_overrides"])}, ${written_bytes(PROJECT_WRITTEN)}, ${written_scalars(PROJECT_WRITTEN)}"
+        PROJECT_SIZES_SQL
     }
     let updated = if threads { "updated_at" } else { "created_at" }
     let found = read_meta(conn, "SELECT $a.id, $a.sort_order, $a.$updated, $a.created_at, $sizes FROM $table $a $filter ORDER BY $order LIMIT ?", args, walk.limit, frontier)?

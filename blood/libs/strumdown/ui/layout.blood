@@ -87,6 +87,47 @@ priv fn finish_line(mut flow: Flow, ctx: Context) {
     flow.height = 0.0
 }
 
+priv fn run_append(mut f: Flow, ctx: Context, id: u64, kind: u32, move text: str, width: f32, height: f32) {
+    if !width.is_finite() || !height.is_finite() || f.layout.runs.len() >= 65536 {
+        f.failed = true
+        return
+    }
+    let right = f.layout.width
+    if f.x + width > right && f.first < f.layout.runs.len() {
+        finish_line(mut f, ctx)
+    }
+    let w = std.f32.max(0.0, std.f32.min(width, right - f.x))
+    let h = std.f32.clamp(height, 1.0, 1_048_576.0)
+    if w <= 0.0 { return }
+    let can_merge = (kind == strumdown.TEXT || kind == strumdown.CODE || kind == strumdown.BREAK) &&
+        f.layout.runs.len() > f.first
+    if can_merge {
+        let last = f.layout.runs.len() - 1
+        let prev = f.layout.runs[last]
+        if prev.slot.node == id && prev.slot.kind == kind &&
+            prev.font.size_pt == ctx.size && prev.font.face == ctx.face &&
+            prev.link == ctx.link && prev.strike == ctx.strike && prev.muted == ctx.quote &&
+            prev.height == h && prev.visible.to_u64() == prev.content.len() &&
+            std.f32.abs((prev.x + prev.slot.width) - f.x) <= 0.001 {
+            f.layout.runs[last].content.push(text)
+            f.layout.runs[last].slot.width += w
+            f.layout.runs[last].visible = f.layout.runs[last].content.len().to_u32()
+            f.height = std.f32.max(f.height, h)
+            f.x += w
+            return
+        }
+    }
+    let visible = text.len().to_u32()
+    f.layout.runs.push(Run {
+        slot: Slot { node: id, kind, width: w },
+        content: move text, visible, x: f.x, height: h,
+        font: ui.Font.sized(ctx.size, ctx.face),
+        link: ctx.link, strike: ctx.strike, muted: ctx.quote
+    })
+    f.height = std.f32.max(f.height, h)
+    f.x += w
+}
+
 priv fn run(mut f: Flow, ctx: Context, id: u64, kind: u32, move text: str, width: f32, height: f32) {
     if !width.is_finite() || !height.is_finite() || f.layout.runs.len() >= 65536 {
         f.failed = true
@@ -119,25 +160,27 @@ priv fn words(mut f: Flow, ctx: Context, i: u64, kind: u32, text: str, theme: Th
     let tail = Checkpoint {}
     let font = ui.Font.sized(ctx.size, ctx.face)
     let pitch = std.f32.max(theme.line, ctx.size * 1.35)
+    let bytes: [u8] = text
     let pos = 0u64
-    while pos < text.len() && !f.failed {
+    while pos < bytes.len() && !f.failed {
         let start = pos
-        let space = text.byte(pos) == ' '
-        let limit = text.floor_char_boundary(std.num.min(text.len(), start + WORD_BYTES))
-        while pos < limit && (text.byte(pos) == ' ') == space { pos += 1 }
-        if pos == text.len() { tail = checkpoint(f, start) }
+        let space = bytes[pos] == 32u8
+        let limit = text.floor_char_boundary(std.num.min(bytes.len(), start + WORD_BYTES))
+        while pos < limit && (bytes[pos] == 32u8) == space { pos += 1 }
+        if pos == bytes.len() { tail = checkpoint(f, start) }
+        if space && f.x == ctx.indent { continue }
         let piece = text[start..pos].clone()
         let w = measure(piece, font)
-        if space && (f.x == ctx.indent || f.x + w > f.layout.width) { continue }
+        if space && f.x + w > f.layout.width { continue }
         if w <= f.layout.width - ctx.indent {
-            run(mut f, ctx, i, kind, move piece, w, pitch)
+            run_append(mut f, ctx, i, kind, move piece, w, pitch)
         } else {
             let at = start
             while at < pos && !f.failed {
                 let next = at + std.text.decode_char(text, at).len
                 let scalar = text[at..next].clone()
                 let size = measure(scalar, font)
-                run(mut f, ctx, i, kind, move scalar, size, pitch)
+                run_append(mut f, ctx, i, kind, move scalar, size, pitch)
                 at = next
             }
         }

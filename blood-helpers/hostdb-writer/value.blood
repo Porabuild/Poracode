@@ -22,12 +22,12 @@ pub fn J.strings(items: [str]) -> J { .Arr([J.Str(s.clone()) for s in items]) }
 
 // An object with these members in this order.
 pub fn record(move members: Vec<(str, J)>) -> J {
-    let v = J.object()
-    for m in move members {
-        let (key, x) = move m
-        v.set(key, x)
+    let m = Members.with_capacity(members.len())
+    for pair in move members {
+        let (key, x) = move pair
+        let _ = m.insert(key, x)
     }
-    v
+    .Obj([m])
 }
 // An object with one text, such as {"status": "noop"}.
 pub fn tagged(key: str, value: str) -> J { record([(key.clone(), .Str(value.clone()))]) }
@@ -246,7 +246,7 @@ pub fn put_json(mut out: std.bytes.Bytes, v: J, style: Style) {
     }
 }
 priv fn written(v: J, style: Style) -> str {
-    let out = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.with_capacity(256)
     put_json(mut out, v, style)
     std.bytes.Bytes.into_str(move out) ?? ""
 }

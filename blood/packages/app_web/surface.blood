@@ -64,21 +64,16 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     // An unchanged header already contains the application labels. Never
     // append them twice, and still forward the revised wakeup deadline.
     if !changed || h.quit {return ui.web.write_header(h, mut header)}
-    if s.model.pair_width(s.surface.win.slab.v.vw) {
-        invalidate_frame(mut s)
-        h=relayout(mut s,now_ns)
-    }
-    if s.model.sync_news(s.surface.win.slab.v.vw,now_ns/1000000) {
-        invalidate_frame(mut s)
-        h=relayout(mut s,now_ns)
-    }
-    if s.model.resume_wide_settings(s.surface.win) {
-        invalidate_frame(mut s)
-        h=relayout(mut s,now_ns)
-    }
+    let need_pre = false
+    if s.model.pair_width(s.surface.win.slab.v.vw) { need_pre = true }
+    if s.model.sync_news(s.surface.win.slab.v.vw,now_ns/1000000) { need_pre = true }
+    if s.model.resume_wide_settings(s.surface.win) { need_pre = true }
     if !s.model.composer.expanded && s.model.page==.Conversation &&
         s.surface.win.focused()==ui_app.compact_editor() && s.model.can_edit() {
         s.model.composer.expanded=true
+        need_pre = true
+    }
+    if need_pre {
         invalidate_frame(mut s)
         h=relayout(mut s,now_ns)
     }
@@ -95,30 +90,24 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
             h = relayout(mut s, now_ns)
         }
     }
-    if s.model.track_scrim(s.surface.win) {
-        invalidate_frame(mut s)
-        h=relayout(mut s,now_ns)
-    }
+    let need_post = false
+    if s.model.track_scrim(s.surface.win) { need_post = true }
     s.model.fit_terminal(s.surface.win)
     if s.model.fit_pictures(s.surface.win) {
         // The slot must match the measured stage on its first visible frame.
-        invalidate_frame(mut s)
-        h=relayout(mut s,now_ns)
+        need_post = true
     }
-    if s.model.track_transcript(s.surface.win) {
+    if s.model.track_transcript(s.surface.win) { need_post = true }
+    if need_post {
         invalidate_frame(mut s)
         h=relayout(mut s,now_ns)
     }
     let old_mic=s.model.composer.microphone_layout
     let news=s.model.news.revision
     s.model.track_controls(s.surface.win)
-    if news!=s.model.news.revision {
-        invalidate_frame(mut s)
-        h=relayout(mut s,now_ns)
-    }
-    if old_mic!=s.model.composer.microphone_layout && (s.model.voice.active() || !s.model.voice.failure.is_empty()) {
-        // Expose the record/discard controls only with their current hit
-        // boxes, even on the first frame with an additional Send button.
+    let need_ctrl = news!=s.model.news.revision ||
+        (old_mic!=s.model.composer.microphone_layout && (s.model.voice.active() || !s.model.voice.failure.is_empty()))
+    if need_ctrl {
         invalidate_frame(mut s)
         h=relayout(mut s,now_ns)
     }

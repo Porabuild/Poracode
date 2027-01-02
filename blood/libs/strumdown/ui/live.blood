@@ -11,17 +11,31 @@ priv struct Checkpoint {
     total: f32 = 0.0
     height: f32 = 0.0
     x: f32 = 0.0
+    tail_has: bool = false
+    tail_len: u64 = 0
+    tail_width: f32 = 0.0
 }
 
 priv fn checkpoint(f: Flow, offset: u64) -> Checkpoint {
+    let has = f.layout.runs.len() > f.first
+    let tail_len = if has { f.layout.runs[f.layout.runs.len() - 1].content.len() } else { 0u64 }
+    let tail_width = if has { f.layout.runs[f.layout.runs.len() - 1].slot.width } else { 0.0f32 }
     Checkpoint {
         offset, runs: f.layout.runs.len(), lines: f.layout.lines.len(),
-        first: f.first, total: f.layout.height, height: f.height, x: f.x
+        first: f.first, total: f.layout.height, height: f.height, x: f.x,
+        tail_has: has, tail_len, tail_width
     }
 }
 
 priv fn rewind(mut f: Flow, saved: Checkpoint) {
     f.layout.runs.truncate(saved.runs)
+    if saved.tail_has && saved.runs > 0 {
+        let last = saved.runs - 1
+        let trimmed = f.layout.runs[last].content[0..saved.tail_len].clone()
+        f.layout.runs[last].content = move trimmed
+        f.layout.runs[last].visible = saved.tail_len.to_u32()
+        f.layout.runs[last].slot.width = saved.tail_width
+    }
     f.layout.lines.truncate(saved.lines)
     f.layout.height = saved.total
     f.first = saved.first

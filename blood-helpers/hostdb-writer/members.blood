@@ -9,6 +9,9 @@ pub struct Members { priv names: Vec<str>, priv items: Vec<J>, priv places: Vec<
 priv const FEW: u64 = 16
 
 pub fn Members.new() -> Members { Members { names: [], items: [], places: [] } }
+pub fn Members.with_capacity(n: u64) -> Members {
+    Members { names: Vec.with_capacity<str>(n), items: Vec.with_capacity<J>(n), places: [] }
+}
 pub fn Members.len(m: Members) -> u64 { m.names.len() }
 pub fn Members.names(m: Members) -> [str] from { m } { m.names.view_of() }
 pub fn Members.values(m: Members) -> [J] from { m } { m.items.view_of() }

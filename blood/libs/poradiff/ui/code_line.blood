@@ -125,15 +125,16 @@ priv fn code_text<Msg>(mut v:ui.View<Msg>,line:poradiff.Line,t:poraui.theme.Them
     let font=ui.Font {size_pt:m.font,line_height:m.height,face:ui.FACE_MONO,explicit_face:true}
     v.row("runs",ui.Box {w:.Fill,h:.Fill,align:.Center,style:v.style(ui.Style {clip_children:true})}) {mut v=>
         v.decorative()
+        let bytes:[u8]=text
         let pos=0u64
         let col=0u64
         let token=0u64
-        let whole_line=whole_highlight(line.highlights.view_of(),text.len())
+        let whole_line=whole_highlight(line.highlights.view_of(),bytes.len())
         let mark=if whole_line {line.highlights.len()} else {0u64}
-        while pos<text.len() && col<first+columns {
+        while pos<bytes.len() && col<first+columns {
             while token<line.tokens.len() && line.tokens[token].end<=pos {token+=1}
             while mark<line.highlights.len() && line.highlights[mark].end<=pos {mark+=1}
-            let boundary=text.len()
+            let boundary=bytes.len()
             let color=t.foreground
             if token<line.tokens.len() {
                 boundary=line.tokens[token].end
@@ -147,13 +148,21 @@ priv fn code_text<Msg>(mut v:ui.View<Msg>,line:poradiff.Line,t:poraui.theme.Them
             }
             let start=pos
             let initial=col
-            let is_tab=text.byte(pos)==9
+            let is_tab=bytes[pos]==9
             if is_tab {pos+=1;col+=tab-col%tab}
             else {
-                while pos<boundary && col<first+columns && text.byte(pos)!=9 {
-                    let end=std.text.next_grapheme(text,pos)
-                    col+=std.text.grapheme_width(text[pos..end])
-                    pos=end
+                let limit_col=first+columns
+                while pos<boundary && col<limit_col {
+                    let b=bytes[pos]
+                    if b==9 {break}
+                    if b<128 {
+                        pos+=1
+                        col+=1
+                    } else {
+                        let end=std.text.next_grapheme(text,pos)
+                        col+=std.text.grapheme_width(text[pos..end])
+                        pos=end
+                    }
                     if initial<first && col>=first {break}
                 }
             }

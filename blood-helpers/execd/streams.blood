@@ -87,7 +87,11 @@ priv fn acknowledge(mut stream: Retained, through: u64) -> u64 {
     stream.start += drain
     let left = stream.end - stream.start
     if left == 0 {
-        stream.bytes = std.bytes.Bytes.new()
+        if stream.bytes.cap() <= 65536 {
+            stream.bytes.clear()
+        } else {
+            stream.bytes = std.bytes.Bytes.new()
+        }
         stream.offset = 0
     } else if stream.offset >= left && stream.offset >= CHUNK {
         let rest = std.bytes.Bytes.with_capacity(left)
