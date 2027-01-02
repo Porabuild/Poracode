@@ -391,7 +391,13 @@ priv fn Model.poll_palette(mut s:Model,mut cmds:ui.Cmds<Msg>) {
     }
 }
 
-fn search_palette(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+priv const PALETTE_ENTER: motion.Token = motion.Token {
+    enter: motion.Spring { duration: 0.25, bounce: 0.0 },
+    // The palette unmounts at once on close, so nothing reads an exit.
+    exit: motion.Spring { duration: 0.0, bounce: 0.0 }
+}
+
+fn search_palette(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,entered:f32) {
     let narrow=v.width()<700.0
     let rows=s.search_ui.rows
     let top=std.f32.min(80.0,v.height()*0.12)
@@ -486,8 +492,9 @@ fn search_palette(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
         }
     }
     // Keep the search bar in place while the result count changes.
+    let dy=-4.0*(1.0-entered)
     if !compact_view && v.decl.find(v.scope_id().child("navigate").child("place")) is .Some(i) {
-        v.decl.pad[i.to_u64()]=ui.Insets {top,bottom:std.f32.max(0.0,v.height()-height-top)}
+        v.decl.pad[i.to_u64()]=ui.Insets {top:top+dy,bottom:std.f32.max(0.0,v.height()-height-top-dy)}
     }
-    immediate_modal_input(mut v,"navigate")
+    immediate_modal_input(mut v,"navigate",entered)
 }

@@ -23,6 +23,8 @@ pub struct ActionStyle {
     /// clickable even when its visible label uses only part of the width.
     pub inline_trailing:bool=false
     pub project_context:bool=false
+    /// Right click opens the New-thread menu.
+    pub new_thread_context:bool=false
     pub rail_hint:Option<RailTrigger> = .None
     pub stroke_width:f32=2.0
     pub inset: f32 = 8.0
@@ -150,6 +152,7 @@ pub fn action_with_leading(mut v:ui.View<Msg>,key:str,name:str,value:str,t:porau
         if spec.tab {v.describe(flags,name)} else if name==value { v.describe(flags,"") } else { v.describe(flags,value) }
         if spec.rail_hint is .Some(target) && !spec.disabled {rail_trigger(mut v,target)}
         if spec.project_context && !spec.disabled {project_context_input(mut v)}
+        if spec.new_thread_context && !spec.disabled {new_thread_context_input(mut v)}
         let inner = ui.Style { clip_children: true, opacity: if spec.disabled { t.disabled_opacity } else { 1.0 } }
         v.row("content", ui.Box {
             h: .Fill, gap: spec.gap, pad: ui.Insets.xy(spec.inset, 0.0), align: .Center

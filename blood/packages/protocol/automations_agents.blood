@@ -76,11 +76,29 @@ pub fn gui_agent(raw: str) -> Option<GuiAgent> fails { std.json.Bad, Rejection }
     })
 }
 
-pub fn effort_canonical(value: str) -> str {
-    let key = std.text.ascii_lower_str(trim_js(value))
-    if key == "extra-high" || key == "extra_high" || key == "very-high" { return "xhigh" }
-    move key
+/// The reasoning levels that have a translated name.
+@derive(Copy,Eq)
+pub enum EffortLevel { Auto, Off, Minimal, Low, Medium, High, ExtraHigh, Max }
+
+/// Match a level however a provider spells it (`xHigh`, `extra-high`) without
+/// allocating.
+@budget(max_heap_allocs:0)
+pub fn effort_level(value: str) -> Option<EffortLevel> {
+    let key=value.trim_view()
+    if effort_named(key,"auto") {return .Some(.Auto)}
+    if effort_named(key,"none") {return .Some(.Off)}
+    if effort_named(key,"minimal") {return .Some(.Minimal)}
+    if effort_named(key,"low") {return .Some(.Low)}
+    if effort_named(key,"medium") {return .Some(.Medium)}
+    if effort_named(key,"high") {return .Some(.High)}
+    if effort_named(key,"xhigh") || effort_named(key,"extra-high") || effort_named(key,"extra_high") ||
+        effort_named(key,"very-high") {return .Some(.ExtraHigh)}
+    if effort_named(key,"max") {return .Some(.Max)}
+    .None
 }
+
+@inline
+priv fn effort_named(key: str, name: str) -> bool { std.text.eq_ignore_ascii_case(key,name) }
 
 pub fn resolve_effort(agent: GuiAgent, model: str, preferred: str) -> str {
     for choice in agent.models {

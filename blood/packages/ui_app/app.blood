@@ -14,6 +14,23 @@ pub fn for_platform(surface: Surface, dark: bool, platform: str) -> Model {
         keys:ShortcutMap.defaults(platform),platform:platform.clone(),appearance_ui}
 }
 
+/// The scene preference for the OS or browser setting. React runs no
+/// transitions at all under reduced motion.
+// UPSTREAM(blood/reduced-motion-fades): snap every channel, since .Reduced still fades and ghosts exits.
+pub fn motion_pref(reduced: bool) -> ui.MotionPref {
+    if reduced { .Instant } else { .Full }
+}
+
+/// Shells call this with the OS or browser preference, together with
+/// `scene.prefer(motion_pref(reduced))`. This covers state that runs its own motion.
+pub fn Model.set_reduced_motion(mut s: Model, reduced: bool) {
+    if s.reduced_motion == reduced { return }
+    s.reduced_motion = reduced
+    s.image_viewer.motion.reduced_motion = reduced
+    s.news.dirty = true
+    if reduced { s.finish_settings_close() }
+}
+
 pub fn compact(surface: Surface, width: f32) -> bool { surface == .Browser && width < 768.0 }
 
 impl ui.App<Msg> for Model {
@@ -24,7 +41,9 @@ impl ui.App<Msg> for Model {
         if s.connection.phase == .Live || s.connection.revision > 0 {
             v.stack("surface", ui.Box { h: .Fill }) { mut v =>
                 workspace(s, mut v)
-                if s.navigation.menu==.Search {search_palette(s,mut v,page_theme(s))}
+                // Asked on every frame so that opening starts from closed.
+                let palette=v.spring("palette-enter",if s.navigation.menu==.Search {1.0} else {0.0},PALETTE_ENTER)
+                if s.navigation.menu==.Search {search_palette(s,mut v,page_theme(s),palette)}
                 if s.server_removal.is_some() {server_removal_dialog(s,mut v)}
                 find_bar_layer(s, mut v)
                 image_viewer_overlay(s, mut v)
@@ -77,12 +96,28 @@ impl ui.App<Msg> for Model {
     }
 
     fn on(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        let closes = s.settings_closes
         s.respond(msg, mut cmds)
+        // Many actions leave Settings without closing it. The quick window
+        // swaps `page` while it draws, so its messages do not count.
+        if !s.quick_drawing && s.page != .Settings && s.settings_held && !s.settings_closing {
+            s.close_section()
+        }
+        if s.settings_closes != closes && s.settings_closing {
+            cmds.after(SETTINGS_RELEASE, .SettingsClosed(s.settings_closes))
+        }
         s.watch_drafts()
     }
 }
 
+/// By now the spring behind the 150ms close fade has settled.
+priv const SETTINGS_RELEASE: std.time.Duration = std.time.Duration {ns: 250000000}
+
 priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if msg is .SettingsClosed(serial) {
+        if serial==s.settings_closes {s.finish_settings_close()}
+        return
+    }
     if msg is .LockedDialog {return}
     if msg is .HoldButton(owner) {s.appearance_ui.held=owner;return}
     s.appearance_ui.held=ui.Id.none()
@@ -147,7 +182,7 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         if s.mobile_pages.page==.Browser {let _=state.mobile_pages_close(mut s.mobile_pages)}
     }
     match msg {
-        .HoldButton {..} | .LockedDialog=>()
+        .HoldButton {..} | .LockedDialog | .SettingsClosed(_)=>()
         .DismissNotice(id)=>s.notices.dismiss(id)
         .OpenNotice(id)=>if s.open_notice(id) {cmds.focus(s.prompt_id())}
         .QueryField {field,edit}=>{

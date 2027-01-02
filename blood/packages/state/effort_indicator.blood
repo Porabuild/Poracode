@@ -13,8 +13,10 @@ pub fn effort_indicator(choices:[str],value:str)->EffortIndicator {
     let index:Option<u64>=.None
     let offset=0u64
     for i in 0..choices.len() {
-        if choices[i]=="none" {offset=1}
-        if index.is_none() && choices[i]==value && value!="none" {index=.Some(i)}
+        if std.text.eq_ignore_ascii_case(choices[i],"none") {offset=1}
+        // The stored level and the declared list can differ in case (`xHigh`).
+        if index.is_none() && std.text.eq_ignore_ascii_case(choices[i],value) &&
+            !std.text.eq_ignore_ascii_case(value,"none") {index=.Some(i)}
     }
     let count=choices.len().saturating_sub(offset)
     let bars=std.num.max(1u64,std.num.min(5u64,count))

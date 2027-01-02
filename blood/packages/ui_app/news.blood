@@ -24,7 +24,7 @@ priv fn news_setting(s:Model,key:str) -> bool {
     std.json.Cursor.new(s.connection.settings).bool_or(key,true)??false
 }
 
-priv fn Model.news_world(s:Model) -> state.DiscoveryNewsWorld {
+fn Model.news_world(s:Model) -> state.DiscoveryNewsWorld {
     let n=s.news
     let c=s.connection
     let enabled=news_setting(s,"newsLineActivity")
@@ -50,7 +50,8 @@ priv fn Model.news_world(s:Model) -> state.DiscoveryNewsWorld {
         releases:s.releases.releases.clone(),feed:n.device.cache.feed.clone(),
         feed_fetched_at:n.device.cache.fetched_at,feed_failed_at:n.device.cache.failed_at,feed_in_flight:n.device.cache.in_flight,
         context:inputs.context(c,n.device,s.prefs.local,desktop),tokens:inputs.tokens.clone(),
-        usage_snapshots:state.news_usage(c.usage),usage_labels:move identities,start_page_hidden:n.hidden
+        usage_snapshots:state.news_usage(c.usage),usage_labels:move identities,start_page_hidden:n.hidden,
+        reduced_motion:s.reduced_motion
     }
 }
 

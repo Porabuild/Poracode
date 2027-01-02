@@ -269,10 +269,12 @@ priv fn overlay_title(s:Model,mut v:ui.View<Msg>,title:str,t:poraui.theme.Theme,
 }
 
 /// Draw in the surface stack, outside the scrolling content and hit targets.
-priv fn sidebar_divider(s:Model,mut v:ui.View<Msg>,width:f32) {
+priv fn sidebar_divider(s:Model,mut v:ui.View<Msg>,width:f32,exit:Option<f32> = .None) {
     if glass_enabled(s) || s.appearance.translucent {return}
-    let top=if has_inset_chrome(s) && width==RAIL_WIDTH {HEADER_HEIGHT} else {0.0f32}
-    v.row("sidebar-divider",ui.Box {w:.Fixed(width),h:.Fill,justify:.End,pad:ui.Insets {top}}) {mut v=>
+    let top=if has_inset_chrome(s) && width<=RAIL_WIDTH+0.5 {HEADER_HEIGHT} else {0.0f32}
+    let box=ui.Box {w:.Fixed(width),h:.Fill,justify:.End,pad:ui.Insets {top}}
+    if exit is .Some(opacity) {box.style=v.style(ui.Style {overlay:true,blocks_input:false,opacity})}
+    v.row(if exit is .Some(_) {"settings-divider"} else {"sidebar-divider"},box) {mut v=>
         v.decorative()
         v.rect("line",ui.Box {w:.Fixed(SIDE_EDGE),h:.Fill,style:v.style(ui.Style {bg:.Some(poraui.ink(s.theme.border))})})
     }

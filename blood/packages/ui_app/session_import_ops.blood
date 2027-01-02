@@ -270,7 +270,7 @@ priv fn Model.session_import_navigate_thread(mut s: Model, thread_id: str) {
     if target.thread_id.is_empty() { return }
     let .Some(index) = s.connection.workspace.threads.find_index { row => row.id == target.thread_id } else { return }
     if target.close_settings && s.page == .Settings {
-        s.session_import_leave()
+        s.close_section()
         s.page = s.return_page
         s.form.pick = .None
     }

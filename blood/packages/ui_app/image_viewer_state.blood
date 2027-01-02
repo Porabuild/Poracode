@@ -345,6 +345,7 @@ priv fn Model.image_viewer_open_slides(mut s: Model, move slides: Vec<ImageViewe
     s.image_viewer.last_click_ms = 0.0
     let page_key = "$clamped:$slide_key"
     s.image_viewer.motion = state.image_motion_new(page_key, clamped, count, slide_key)
+    s.image_viewer.motion.reduced_motion = s.reduced_motion
     s.image_viewer_sync_motion_metrics(true)
     cmds.focus(image_viewer_close_id())
 }

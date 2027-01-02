@@ -229,6 +229,8 @@ test "terminal font picker filters suggestions, commits typed families, rejects 
     assert h.model.terminal_prefs.picker.open && h.model.terminal_prefs.picker.filter=="Cour"
     h.model.track_controls(h.scene)
     h.redraw()
+    let _=h.settle(60)
+    h.redraw()
     assert h.find("$menu/options/#0/option/action").is_some()
     assert h.find("$menu/options/#1/option/action").is_none()
     assert h.speak("$menu/options/#0/option/action").contains("Courier New")
@@ -378,7 +380,10 @@ test "terminal font picker cancels partial queries, owns Escape and preserves IM
     h.redraw()
     h.key(.Escape)
     h.redraw()
-    assert h.model.page!=.Settings && !h.model.terminal_prefs.active
+    assert h.model.page!=.Settings
+    // The section releases once the closing page has faded.
+    for _ in 0..20 {let _=h.frame(16000000)}
+    assert !h.model.terminal_prefs.active
     // IME Enter/Escape do not commit or cancel the composition until it ends.
     let ime=provide {std.sys.Host} {tp_font_harness(.Desktop,1280.0,800.0,"","browser","granted",["Menlo"])?}
     let ime=ime

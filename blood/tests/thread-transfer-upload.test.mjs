@@ -1,24 +1,7 @@
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
 import test from "node:test";
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      specifier === "./voice-audio.js" &&
-      context.parentURL?.endsWith("/blood/packages/app_web/browser/dictation.js")
-    ) {
-      return {
-        url: "data:text/javascript,export function prepareVoiceAudio() { throw new Error('unused'); }",
-        shortCircuit: true,
-      };
-    }
-    return nextResolve(specifier, context);
-  },
-});
-
+import { installBrowserEnv, makePort, target, transport } from "./browser-transport-fixture.mjs";
 import { selectedFiles } from "../packages/app_web/browser/files.js";
-const { transport } = await import("../packages/app_web/browser/transport.js");
 
 const TRANSFER_ID = "transfer-01";
 const SHA256 = "a".repeat(64);
@@ -51,203 +34,6 @@ function makeTransferReq(overrides = {}) {
       total,
       ...(overrides.upload ?? {}),
     },
-  };
-}
-
-function makeEventTarget(extra = {}) {
-  const target = new EventTarget();
-  return Object.assign(target, extra);
-}
-
-function installBrowserEnv(t, { fetchImpl } = {}) {
-  const surface = makeEventTarget({
-    append() {},
-    remove() {},
-    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 800 }),
-    querySelectorAll: () => [],
-  });
-  const docEl = {
-    lang: "en",
-    dataset: { mobilePlatform: "macos" },
-    style: { setProperty() {}, removeProperty() {} },
-    hasAttribute: () => false,
-  };
-  const doc = makeEventTarget({
-    documentElement: docEl,
-    body: makeEventTarget({ append() {} }),
-    activeElement: null,
-    visibilityState: "visible",
-    fonts: makeEventTarget({ load: async () => [] }),
-    hasFocus: () => true,
-    getElementById: (id) => (id === "surface" ? surface : null),
-    querySelector: () => null,
-    createElement: (tag) =>
-      makeEventTarget({
-        tagName: tag.toUpperCase(),
-        style: {},
-        append() {},
-        remove() {},
-        click() {},
-        getContext: () => null,
-      }),
-  });
-  const storageMap = new Map();
-  const localStorage = {
-    get length() {
-      return storageMap.size;
-    },
-    key: (i) => [...storageMap.keys()][i] ?? null,
-    getItem: (k) => storageMap.get(k) ?? null,
-    setItem: (k, v) => {
-      storageMap.set(k, String(v));
-    },
-    removeItem: (k) => {
-      storageMap.delete(k);
-    },
-  };
-  const win = makeEventTarget({
-    devicePixelRatio: 1,
-    open: () => null,
-    focus: () => {},
-    history: { state: null, back() {}, go() {} },
-    crypto: globalThis.crypto,
-  });
-  const media = () =>
-    makeEventTarget({
-      matches: false,
-    });
-  const saved = new Map();
-  const globals = {
-    document: doc,
-    window: win,
-    localStorage,
-    addEventListener: win.addEventListener.bind(win),
-    removeEventListener: win.removeEventListener.bind(win),
-    matchMedia: media,
-    location: { href: "http://127.0.0.1:49152/" },
-    history: win.history,
-    navigator: { languages: ["en-US"] },
-    URL,
-    Blob,
-    HTMLInputElement: class HTMLInputElement {},
-    HTMLTextAreaElement: class HTMLTextAreaElement {},
-    ...(fetchImpl ? { fetch: fetchImpl } : {}),
-  };
-  for (const [key, value] of Object.entries(globals)) {
-    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
-  }
-  t.after(() => {
-    for (const [key, desc] of saved) {
-      if (desc) Object.defineProperty(globalThis, key, desc);
-      else Reflect.deleteProperty(globalThis, key);
-    }
-  });
-  return { surface, storageMap };
-}
-
-function makePort(overrides = {}) {
-  const noop = () => {};
-  return {
-    configure: () => true,
-    deviceZone: noop,
-    theme: () => null,
-    themeJob: () => 0,
-    themeLimit: () => 0,
-    themeImport: () => false,
-    themeExport: () => "",
-    serverDocument: () => 0,
-    serverLimit: () => 0,
-    serverImport: () => false,
-    serverExport: () => "",
-    appearance: () => false,
-    displayScale: () => false,
-    preferred: () => "en",
-    artwork: () => true,
-    providerCommands: () => true,
-    fileMarks: () => true,
-    contract: () => true,
-    catalog: () => true,
-    releaseDocument: () => true,
-    reloadReleases: () => false,
-    releaseMarker: () => null,
-    newsKey: () => false,
-    newsInput: () => false,
-    newsOutput: () => 0,
-    restoreSplit: () => false,
-    shortcuts: () => 0,
-    pictureStamp: () => 0n,
-    pictureData: () => "",
-    draftsInput: () => false,
-    draftsWanted: () => false,
-    draftChanges: () => [],
-    metadataCacheAvailable: () => false,
-    metadataCacheEffects: () => [],
-    metadataCacheReply: () => false,
-    metadataCachePump: () => false,
-    feedbackPending: () => 0,
-    feedbackEffects: () => [],
-    feedbackFilePick: () => false,
-    speechSetupPending: () => 0,
-    fileAction: () => 0,
-    fileGrant: () => 0,
-    stageFile: () => true,
-    pairControls: () => 0,
-    pairDevice: () => 0,
-    pairLabel: () => "",
-    pairPhoto: () => 0,
-    pairAction: () => 0,
-    pairResult: noop,
-    pairVideo: () => 0,
-    voiceAudio: () => 0,
-    voiceResult: noop,
-    voiceSettings: () => 0,
-    complete: () => true,
-    effects: () => [],
-    key: () => false,
-    meta: () => "",
-    open: () => false,
-    pair: () => false,
-    copied: noop,
-    grantRejected: noop,
-    retireExchange: noop,
-    portResult: noop,
-    shortcut: () => false,
-    pushPermission: () => 0,
-    pushEvent: () => null,
-    notificationPermission: () => false,
-    restoreWorkspace: () => false,
-    workspaceSnapshot: () => "",
-    restoreSidebar: () => false,
-    sidebarSnapshot: () => "",
-    splitChange: () => 0,
-    shortcutFile: () => '{"version":1,"keybindings":[]}',
-    keybindingsSave: () => null,
-    keybindingsSaveResult: () => false,
-    deviceReply: () => false,
-    devicePatch: () => null,
-    terminalFontsRequest: () => 0,
-    terminalFontsMode: () => false,
-    terminalFontsReply: () => false,
-    terminalMetric: () => false,
-    externalUrl: () => "",
-    voiceCommand: () => 0,
-    portAction: () => null,
-    copy: () => null,
-    deadline: () => 0,
-    tick: noop,
-    visible: () => false,
-    preferences: noop,
-    holdsStream: () => false,
-    noticePolicy: noop,
-    noticeEffect: () => null,
-    noticeAction: () => false,
-    notificationTarget: () => false,
-    notificationOpened: () => false,
-    historyNext: () => null,
-    next: () => null,
-    receive: () => true,
-    ...overrides,
   };
 }
 
@@ -379,6 +165,7 @@ await test("selectedFiles isolates transfer leases from attachment handles and e
 await test("transport streams canonical transfer chunks, rejects invalid leases, and emits bounded project-command header", async (t) => {
   const fetchCalls = [];
   installBrowserEnv(t, {
+    dataset: { mobilePlatform: "macos" },
     async fetchImpl(url, init = {}) {
       const text = String(url);
       if (text.startsWith("https://poracode.com/")) {
@@ -424,7 +211,7 @@ await test("transport streams canonical transfer chunks, rejects invalid leases,
     version: 17,
     dark: false,
     appearance: () => ({ dark: false, wrap: false, fontSize: 13 }),
-    system: makeEventTarget(),
+    system: target(),
   });
 
   assert.equal(handle.registerTransfer(7, full), true);

@@ -41,6 +41,8 @@ test "desktop chrome centers the thread header after reserving the native window
         assert edge.x+edge.w==column.w && edge.w==1.0 && edge.y==0.0
         h.model.sidebar=false
         h.redraw()
+        let _=h.settle(60)
+        h.redraw()
         let .Some(centered)=h.find("$top/project/action") else {assert false;return}
         let .Some(collapsed)=h.find(side) else {assert false;return}
         let clearance=if mac {28.0f32} else {0.0f32}

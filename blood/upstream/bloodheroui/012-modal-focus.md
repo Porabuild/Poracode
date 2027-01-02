@@ -26,4 +26,4 @@ Expose a panel option that admits initial focus immediately and preserves the ba
 
 ## Cleanup and verification
 
-Remove the layer style change when the panel supports immediate focus. Run the command palette tests for opening, typing and Escape on desktop and compact surfaces.
+Remove the layer style change and the palette's own entrance timing when the panel supports immediate focus. Run the command palette tests for opening, typing and Escape on desktop and compact surfaces.
