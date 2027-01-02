@@ -1,0 +1,352 @@
+/// Shared tab screencast multiplexer, ref-counted cursor overlay controller,
+/// and adaptive agent vision feed matching `tabScreencast.ts`,
+/// `cursorOverlay.ts`, and `agentVisionFeed.ts`.
+namespace shell_desktop
+
+pub const GLIDE_MS: u64 = 180
+pub const GLIDE_WAIT_CAP_MS: u64 = 600
+pub const SCREENSHOT_OVERLAY_EVAL_CAP_MS: u64 = 250
+pub const OVERLAY_REPAINT_MS: u64 = 100
+pub const CURSOR_ELEMENT_ID: str = "__poracode_cursor__"
+pub const SCREENSHOT_OVERLAY_STYLE_ID: str = "__poracode_screenshot_overlay_hide__"
+pub const SESSION_OVERLAY_STYLE_ID: str = "__poracode_session_overlay_hide__"
+
+pub const AGENT_VISION_MAX_SIZE: u64 = 960
+pub const STREAMING_READ_GAP_MS: u64 = 500
+pub const IDLE_RELEASE_MS: u64 = 3000
+pub const SETTLE_MS: u64 = 250
+pub const CONFIRM_MS: u64 = 2000
+
+@derive(Eq)
+pub struct ScreencastFrame {
+    pub data: str
+    pub session_id: u64
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+}
+
+@derive(Copy, Eq)
+pub struct ScreencastWatcher {
+    pub id: u64
+    pub max_size: u64
+    pub min_interval_ms: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub struct PendingScreencastAck {
+    pub session_id: u64
+    pub due_at_ms: u64
+}
+
+/// Shares at most one `Page.startScreencast` per CDP session across watchers,
+/// tracking the largest `max_size`, minimum `min_interval_ms` ack cadence,
+/// queued pending acks, latest-frame replay, and `Inspector.detached` teardown.
+pub struct TabScreencast {
+    pub running_size: u64 = 0
+    pub latest: Option<ScreencastFrame> = .None
+    pub next_ack_at: u64 = 0
+    pub pending_acks: Vec<PendingScreencastAck> = []
+    pub next_watcher_id: u64 = 1
+    pub watchers: Vec<ScreencastWatcher> = []
+    pub ended_notifications: Vec<u64> = []
+}
+
+priv fn TabScreencast.desired_size(t: TabScreencast) -> u64 {
+    let best = 0u64
+    for w in t.watchers {
+        if w.max_size > best { best = w.max_size }
+    }
+    best
+}
+
+priv fn screencast_ack_interval_ms(t: TabScreencast) -> u64 {
+    if t.watchers.is_empty() { return 0 }
+    let best = t.watchers[0].min_interval_ms
+    for w in t.watchers {
+        if w.min_interval_ms < best { best = w.min_interval_ms }
+    }
+    best
+}
+
+priv fn start_screencast_params(size: u64) -> str {
+    "{\"format\":\"jpeg\",\"quality\":60,\"everyNthFrame\":1,\"maxWidth\":$size,\"maxHeight\":$size}"
+}
+
+priv fn TabScreencast.reset_cast(mut t: TabScreencast) {
+    t.running_size = 0
+    t.latest = .None
+    t.next_ack_at = 0
+    t.pending_acks.clear()
+}
+
+priv fn screencast_subscribe(
+    mut t: TabScreencast,
+    mut cdp: CdpSessionState,
+    max_size: u64,
+    min_interval_ms: u64,
+    start_succeeds: bool,
+) -> (Option<u64>, Option<ScreencastFrame>) {
+    if !cdp_sess_is_attached(cdp) {
+        t.reset_cast()
+    }
+    let id = t.next_watcher_id
+    t.next_watcher_id += 1
+    t.watchers.push(ScreencastWatcher { id, max_size, min_interval_ms })
+    let target = t.desired_size()
+    if target == t.running_size && t.running_size > 0 {
+        return (.Some(id), t.latest.clone())
+    }
+    if t.running_size > 0 {
+        let _ = cdp_sess_send_command(mut cdp, "Page.stopScreencast", "{}")
+        t.next_ack_at = 0
+        t.pending_acks.clear()
+    }
+    if !start_succeeds || cdp_sess_send_command(mut cdp, "Page.startScreencast", start_screencast_params(target)).is_none() {
+        for w in t.watchers {
+            if w.id != id { t.ended_notifications.push(w.id) }
+        }
+        t.watchers.clear()
+        t.reset_cast()
+        return (.None, .None)
+    }
+    t.running_size = target
+    (.Some(id), .None)
+}
+
+priv fn screencast_unsubscribe(
+    mut t: TabScreencast,
+    mut cdp: CdpSessionState,
+    watcher_id: u64,
+    restart_succeeds: bool,
+) {
+    let next: Vec<ScreencastWatcher> = []
+    for w in t.watchers {
+        if w.id != watcher_id { next.push(w) }
+    }
+    t.watchers = move next
+    let target = t.desired_size()
+    if target == 0 {
+        if t.running_size > 0 {
+            let _ = cdp_sess_send_command(mut cdp, "Page.stopScreencast", "{}")
+        }
+        t.reset_cast()
+        return
+    }
+    if target != t.running_size {
+        if t.running_size > 0 {
+            let _ = cdp_sess_send_command(mut cdp, "Page.stopScreencast", "{}")
+        }
+        t.next_ack_at = 0
+        t.pending_acks.clear()
+        if !restart_succeeds || cdp_sess_send_command(mut cdp, "Page.startScreencast", start_screencast_params(target)).is_none() {
+            for w in t.watchers { t.ended_notifications.push(w.id) }
+            t.watchers.clear()
+            t.reset_cast()
+            return
+        }
+        t.running_size = target
+    }
+}
+
+/// Record a pushed `Page.screencastFrame`: sends `Page.screencastFrameAck`
+/// immediately when `ack_at == now_ms`, or queues it in `pending_acks` for `flush_acks`.
+priv fn screencast_on_frame(
+    mut t: TabScreencast,
+    mut cdp: CdpSessionState,
+    frame: ScreencastFrame,
+    now_ms: u64,
+) -> u64 {
+    let interval = screencast_ack_interval_ms(t)
+    let ack_at = if interval == 0 {
+        now_ms
+    } else {
+        let base = if t.next_ack_at > now_ms { t.next_ack_at } else { now_ms }
+        t.next_ack_at = base + interval
+        base
+    }
+    if ack_at <= now_ms {
+        let _ = cdp_sess_send_command(mut cdp, "Page.screencastFrameAck", "{\"sessionId\":${frame.session_id}}")
+    } else {
+        t.pending_acks.push(PendingScreencastAck { session_id: frame.session_id, due_at_ms: ack_at })
+    }
+    t.latest = .Some(frame.clone())
+    ack_at
+}
+
+/// Send all queued screencast frame acks whose scheduled time `due_at_ms <= now_ms`.
+priv fn screencast_flush_acks(mut t: TabScreencast, mut cdp: CdpSessionState, now_ms: u64) -> u64 {
+    let sent = 0u64
+    let still_pending: Vec<PendingScreencastAck> = []
+    for ack in t.pending_acks {
+        if ack.due_at_ms <= now_ms {
+            let _ = cdp_sess_send_command(mut cdp, "Page.screencastFrameAck", "{\"sessionId\":${ack.session_id}}")
+            sent += 1
+        } else {
+            still_pending.push(ack)
+        }
+    }
+    t.pending_acks = move still_pending
+    sent
+}
+
+priv fn screencast_on_detached(mut t: TabScreencast) {
+    for w in t.watchers { t.ended_notifications.push(w.id) }
+    t.watchers.clear()
+    t.reset_cast()
+}
+
+/// Ref-counted cursor overlay hide state with 100ms post-restore repaint window.
+@derive(Copy, Eq)
+pub struct CursorOverlayState {
+    pub hide_depth: u64 = 0
+    pub settled_at: u64 = 0
+    pub session_visible: bool = true
+}
+
+priv fn cursor_overlay_hide_css() -> str {
+    "#$CURSOR_ELEMENT_ID,[data-poracode-cursor-ripple]{visibility:hidden!important}"
+}
+
+priv fn cursor_glide_expr(selector: str, glide_ms: u64) -> str {
+    let sel = std.json.encode(selector)
+    "(()=>{if(document.hidden)return{ok:false,hidden:true};const el=document.querySelector($sel);if(!el)return{ok:false};const r=el.getBoundingClientRect();let cur=document.getElementById('$CURSOR_ELEMENT_ID');if(!cur){cur=document.createElement('div');cur.id='$CURSOR_ELEMENT_ID';cur.style.cssText='position:fixed;left:0;top:0;width:16px;height:16px;pointer-events:none;z-index:2147483647';document.documentElement.appendChild(cur);}cur.style.transition=${if glide_ms == 0 { "'none'" } else { "'transform ${glide_ms}ms ease'" }};cur.style.transform='translate('+(r.left+r.width/2)+'px,'+(r.top+r.height/2)+'px)';return{ok:true};})()"
+}
+
+priv fn cursor_session_visibility_expr(visible: bool) -> str {
+    if visible {
+        "(()=>{const s=document.getElementById('$SESSION_OVERLAY_STYLE_ID');if(s)s.remove();return true;})()"
+    } else {
+        "(()=>{let s=document.getElementById('$SESSION_OVERLAY_STYLE_ID');if(!s){s=document.createElement('style');s.id='$SESSION_OVERLAY_STYLE_ID';s.textContent=${std.json.encode(cursor_overlay_hide_css())};(document.head||document.documentElement).appendChild(s);}return true;})()"
+    }
+}
+
+priv fn cursor_screenshot_hide_expr(hide: bool) -> str {
+    if hide {
+        "(()=>{let s=document.getElementById('$SCREENSHOT_OVERLAY_STYLE_ID');if(!s){s=document.createElement('style');s.id='$SCREENSHOT_OVERLAY_STYLE_ID';s.dataset.depth='0';s.textContent=${std.json.encode(cursor_overlay_hide_css())};(document.head||document.documentElement).appendChild(s);}s.dataset.depth=String(Number(s.dataset.depth||'0')+1);return true;})()"
+    } else {
+        "(()=>{const s=document.getElementById('$SCREENSHOT_OVERLAY_STYLE_ID');if(!s)return true;const n=Math.max(0,Number(s.dataset.depth||'1')-1);if(n===0)s.remove();else s.dataset.depth=String(n);return true;})()"
+    }
+}
+
+priv fn cursor_ov_begin_hide(mut c: CursorOverlayState) -> u64 {
+    c.hide_depth += 1
+    c.hide_depth
+}
+
+priv fn cursor_ov_end_hide(mut c: CursorOverlayState, now_ms: u64) -> u64 {
+    if c.hide_depth > 0 { c.hide_depth -= 1 }
+    if c.hide_depth == 0 { c.settled_at = now_ms }
+    c.hide_depth
+}
+
+priv fn cursor_ov_is_hidden(c: CursorOverlayState, now_ms: u64) -> bool {
+    if c.hide_depth > 0 { return true }
+    c.settled_at > 0 && now_ms < c.settled_at + OVERLAY_REPAINT_MS
+}
+
+priv fn cursor_ov_set_session_visible(mut c: CursorOverlayState, visible: bool) -> str {
+    c.session_visible = visible
+    cursor_session_visibility_expr(visible)
+}
+
+/// Adaptive agent vision feed (`agentVisionFeed.ts`): never caches slow
+/// non-streaming captures into `f.image` and requires a live frame (`last_frame_at > 0`)
+/// before serving cached streaming frames.
+pub struct AgentVisionFeed {
+    pub subscription_id: Option<u64> = .None
+    pub generation: u64 = 0
+    pub last_read_at: u64 = 0
+    pub last_frame_at: u64 = 0
+    pub last_confirm_at: u64 = 0
+    pub unconfirmed: bool = false
+    pub image: Option<str> = .None
+}
+
+priv fn vision_feed_on_pushed_frame(
+    mut f: AgentVisionFeed,
+    gen: u64,
+    data_b64: str,
+    cursor_hidden: bool,
+    now_ms: u64,
+) {
+    if f.subscription_id.is_none() || f.generation != gen { return }
+    if cursor_hidden {
+        f.unconfirmed = true
+        return
+    }
+    f.image = .Some("data:image/jpeg;base64,$data_b64")
+    f.last_frame_at = now_ms
+    f.unconfirmed = true
+}
+
+priv fn vision_feed_on_ended(mut f: AgentVisionFeed) {
+    f.subscription_id = .None
+    f.generation += 1
+    f.last_frame_at = 0
+    f.unconfirmed = false
+    f.image = .None
+}
+
+priv fn vision_feed_check_idle(mut f: AgentVisionFeed, mut cast: TabScreencast, mut cdp: CdpSessionState, now_ms: u64) -> bool {
+    if f.subscription_id is .Some(sub_id) && now_ms >= f.last_read_at + IDLE_RELEASE_MS {
+        screencast_unsubscribe(mut cast, mut cdp, sub_id, true)
+        vision_feed_on_ended(mut f)
+        return true
+    }
+    false
+}
+
+priv fn vision_feed_read(
+    mut f: AgentVisionFeed,
+    mut cast: TabScreencast,
+    mut cdp: CdpSessionState,
+    cursor_hidden: bool,
+    now_ms: u64,
+    start_screencast_ok: bool,
+    capture: (bool) -> Option<str>,
+) -> Option<str> {
+    if cursor_hidden { return .None }
+    if !cdp_sess_is_attached(cdp) && f.subscription_id.is_some() {
+        vision_feed_on_ended(mut f)
+    }
+    let rapid = f.last_read_at > 0 && now_ms < f.last_read_at + STREAMING_READ_GAP_MS
+    f.last_read_at = now_ms
+    if rapid && f.subscription_id.is_none() {
+        let (sub, replay) = screencast_subscribe(mut cast, mut cdp, AGENT_VISION_MAX_SIZE, 67, start_screencast_ok)
+        if sub is .Some(id) {
+            f.subscription_id = .Some(id)
+            f.generation += 1
+            f.last_frame_at = 0
+            f.image = .None
+            if replay is .Some(frame) {
+                f.image = .Some("data:image/jpeg;base64,${frame.data}")
+                f.last_frame_at = now_ms
+                f.unconfirmed = true
+            }
+        }
+    }
+    let streaming = f.subscription_id.is_some()
+    let has_live_frame = streaming && f.last_frame_at > 0 && f.image.is_some()
+    let needs_confirm = !streaming || !has_live_frame ||
+        (f.unconfirmed && now_ms >= f.last_frame_at + SETTLE_MS) ||
+        (streaming && now_ms >= f.last_confirm_at + CONFIRM_MS)
+    if !needs_confirm {
+        return f.image.clone()
+    }
+    let captured_gen = f.generation
+    let shot = capture(streaming)
+    if f.generation != captured_gen {
+        return .None
+    }
+    if shot is .Some(img) {
+        if streaming {
+            f.image = .Some(img.clone())
+            f.last_frame_at = now_ms
+            f.last_confirm_at = now_ms
+            f.unconfirmed = false
+        }
+        return .Some(move img)
+    }
+    if has_live_frame { return f.image.clone() }
+    .None
+}

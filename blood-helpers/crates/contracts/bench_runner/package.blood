@@ -1,0 +1,9 @@
+Package {
+    name: "bench_runner"
+    entry: "bench_runner.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "bench", caps: [.Env, .Stdio], allow_ffi: true }
+    ]
+    caps: [.Env, .Stdio]
+}

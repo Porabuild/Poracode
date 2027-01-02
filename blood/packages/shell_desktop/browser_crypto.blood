@@ -1,0 +1,79 @@
+/// Audited OS/OpenSSL 3 cryptography and atomic private-file helpers shared by
+/// browser credentials, Chromium import, Chrome bridge proofs, and usage login.
+namespace shell_desktop
+
+pub const SAFE_SECRET_PREFIX: str = "lc-safe:v1:"
+
+pub extern service BrowserCrypto {
+    fn aes256gcm_seal(key: [u8], iv: [u8], pt: [u8], mut ct: [u8], mut tag: [u8]) -> u32 = "pc_browser_aes256gcm_seal"
+    fn aes256gcm_open(key: [u8], iv: [u8], ct: [u8], tag: [u8], mut pt: [u8]) -> u32 = "pc_browser_aes256gcm_open"
+    fn pbkdf2_sha1(pw: [u8], salt: [u8], iters: u32, mut out: [u8]) -> u32 = "pc_browser_pbkdf2_sha1"
+    fn aes128cbc_open(key: [u8], iv: [u8], ct: [u8], mut pt: [u8]) -> u32 = "pc_browser_aes128cbc_open"
+    fn hmac_sha256(key: [u8], message: [u8], mut digest: [u8]) -> u32 = "pc_browser_hmac_sha256"
+    fn ct_equal(left: [u8], right: [u8]) -> u32 = "pc_browser_ct_equal"
+    fn write_private_file(path: [u8], data: [u8]) -> u32 = "pc_browser_write_private_file"
+}
+
+priv fn is_encrypted_secret(value: str) -> bool {
+    value.starts_with(SAFE_SECRET_PREFIX)
+}
+
+/// Reject wrong-length or all-zero 32-byte symmetric keys.
+priv fn is_valid_aes256_key(key: [u8]) -> bool {
+    if key.len() != 32 { return false }
+    let acc = 0u8
+    for b in key { acc |= b }
+    acc != 0
+}
+
+/// Seal a plaintext value into the exact `lc-safe:v1:<iv>:<tag>:<ct>` wire
+/// format shared with Electron and `poracode-hostd`.
+priv fn seal_safe_secret(key: [u8], value: str) -> Option<str>
+    needs { BrowserCrypto, transport_native.Network } {
+    if !is_valid_aes256_key(key) { return .None }
+    if is_encrypted_secret(value) { return .Some(value.clone()) }
+    let iv = [0u8; 12]
+    if (try transport_native.random(mut iv)).is_err() { return .None }
+    let pt = std.bytes.of_str(value)
+    let ct = Vec.filled<u8>(pt.len(), 0)
+    let tag = [0u8; 16]
+    if BrowserCrypto.aes256gcm_seal(key, iv, pt, mut ct, mut tag) != 1 { return .None }
+    let iv_b64 = std.enc.base64_str(iv, .Standard)
+    let tag_b64 = std.enc.base64_str(tag, .Standard)
+    let ct_b64 = std.enc.base64_str(ct, .Standard)
+    .Some("$SAFE_SECRET_PREFIX$iv_b64:$tag_b64:$ct_b64")
+}
+
+/// Unseal an `lc-safe:v1:` payload using the 32-byte host secret key.
+priv fn open_safe_secret(key: [u8], value: str) -> Option<str> needs { BrowserCrypto } {
+    if !is_valid_aes256_key(key) { return .None }
+    if !is_encrypted_secret(value) { return .Some(value.clone()) }
+    let body = value[SAFE_SECRET_PREFIX.len()..value.len()].clone()
+    let parts = body.split(":")
+    if parts.len() != 3 || parts[0].is_empty() || parts[1].is_empty() { return .None }
+    let .Ok(iv) = try std.enc.base64_decode_vec(parts[0], .Standard) else { return .None }
+    let .Ok(tag) = try std.enc.base64_decode_vec(parts[1], .Standard) else { return .None }
+    let .Ok(ct) = try std.enc.base64_decode_vec(parts[2], .Standard) else { return .None }
+    if iv.len() != 12 || tag.len() != 16 { return .None }
+    let pt = Vec.filled<u8>(ct.len(), 0)
+    if BrowserCrypto.aes256gcm_open(key, iv, ct, tag, mut pt) != 1 { return .None }
+    let .Ok(text) = try std.text.from_utf8(pt) else { return .None }
+    .Some(move text)
+}
+
+priv fn hmac_sha256_hex(key: str, message: str) -> Option<str> needs { BrowserCrypto } {
+    let digest = [0u8; 32]
+    if BrowserCrypto.hmac_sha256(key, message, mut digest) != 1 {
+        return .None
+    }
+    .Some(std.enc.hex_str(digest))
+}
+
+priv fn constant_time_str_equal(left: str, right: str) -> bool needs { BrowserCrypto } {
+    if left.is_empty() || left.len() != right.len() { return false }
+    BrowserCrypto.ct_equal(left, right) == 1
+}
+
+priv fn write_private_text(path: str, content: str) -> bool needs { BrowserCrypto } {
+    BrowserCrypto.write_private_file(path, content) == 1
+}

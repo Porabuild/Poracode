@@ -15,6 +15,7 @@ pub enum OptionsAction {
     Expand
     Plugin {action:PluginAction}
     Runtime {frontend:bool,revision:u64,epoch:u64}
+    RestartRuntime {revision:u64,epoch:u64}
     FollowPanel {selected:bool}
     Privacy {field:str,revision:u64}
     Host, PrivacyPolicy, TelemetryDoc, ReloadPrivacy, Support
@@ -45,6 +46,11 @@ fn Model.leave_section(mut s:Model) {
     if s.directory.active=="shortcuts" {s.shortcut_settings_leave()}
     if s.directory.active=="audio" {s.speech_setup_leave_audio()}
     if s.directory.active=="import" {s.session_import_leave()}
+    if s.directory.active=="experimental" {
+        s.form.runtime_restarting=false
+        s.form.runtime_restart_failed=false
+        s.form.runtime_restart_requested=false
+    }
 }
 
 /// The closing page is drawn from live section data, so release it after the
@@ -129,7 +135,7 @@ pub fn Model.resume_wide_settings(mut s:Model,scene:ui.Scene<Msg>) -> bool {
 pub fn Model.refresh_settings_directory(mut s:Model) {
     let windows=s.settings_windows_host()
     s.directory.material=s.native_material
-    s.directory.refresh(s.connection,s.catalog,s.local_runtime(),.Some(windows))
+    s.directory.refresh(s.connection,s.catalog,s.local_runtime(),.Some(windows),s.form.bootstrap_runtime.clone())
 }
 
 pub fn Model.open_options(mut s:Model,section:str,direct:bool) {
@@ -185,6 +191,7 @@ pub fn Model.options_action(mut s:Model, action:OptionsAction) {
         }
         .Plugin(event)=>s.plugin_action(event)
         .Runtime {frontend,revision,epoch}=>s.toggle_runtime(frontend,revision,epoch)
+        .RestartRuntime {revision,epoch}=>s.restart_runtime(revision,epoch)
         .FollowPanel(selected)=>if s.directory.active=="general" {
             if state.pane_focus_set_right_panel_follows_thread(mut s.terminal_hub.panel,selected) {
                 s.side_changed()

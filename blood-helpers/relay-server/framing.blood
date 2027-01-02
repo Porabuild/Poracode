@@ -98,12 +98,27 @@ priv fn decode(mut fragments: Fragments, src: [u8], mut consumed: u64) -> Messag
         return .Close { code: 1002, text: "" }
     }
     let payload = if part { std.mem.replace(mut fragments.data, std.bytes.Bytes.new()) }
-        else { std.bytes.Bytes.new() }
+        else { std.bytes.Bytes.with_capacity(frame.size) }
     let start = payload.len()
-    payload.resize(start + frame.size, 0)
+    payload.push_bytes(src[at..at + frame.size])
     {
         let target = payload.slice_mut(start, start + frame.size)
-        for i in 0..frame.size { target[i] = src[at + i] ^ src[at - 4 + (i & 3)] }
+        let m0 = src[at - 4]
+        let m1 = src[at - 3]
+        let m2 = src[at - 2]
+        let m3 = src[at - 1]
+        let m32 = m0.to_u64() | (m1.to_u64() << 8) | (m2.to_u64() << 16) | (m3.to_u64() << 24)
+        let m64 = m32 | (m32 << 32)
+        let i: u64 = 0
+        while i + 8 <= frame.size {
+            let v = std.bytes.load_u64_le(target, i) ^ m64
+            std.bytes.store_u64_le_slice(mut target, i, v)
+            i += 8
+        }
+        while i < frame.size {
+            target[i] = target[i] ^ src[at - 4 + (i & 3)]
+            i += 1
+        }
     }
     consumed = at + frame.size
     if code == 8 {

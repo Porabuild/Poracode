@@ -2,23 +2,31 @@ namespace ui_app
 
 priv fn po_plugins(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, compact_mode: bool) {
     let p = s.project_options
-    let data = if p.data is .Some(data) { data.clone() } else { return }
+    if p.data is .None { return }
     if !compact_mode { po_heading(s, mut v, t, "Plugins", 12.0) }
     poraui.text(mut v, "description", s.catalog.text("Turn installed plugins on or off for threads in this project. A thread's own plugin choices still win; running threads apply changes on their next launch."), t,
         poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
     v.spacer("gap", .Hug, .Fixed(16.0))
+    if p.project_is_paired {
+        poraui.text(mut v, "paired-notice", s.catalog.text("Manage this project's plugins from a Poracode client on its host."), t,
+            poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+        return
+    }
     po_scope_heading(s, mut v, t, "shared")
     poraui.text(mut v, "scope", s.catalog.text("Plugins"), t, poraui.Text { size: 11.0, line_height: 16.0, face: ui.FACE_MEDIUM, muted: true, width: .Fill })
-    if data.plugins.is_empty() {
+    if p.plugin_choices.is_empty() {
         poraui.text(mut v, "empty", s.catalog.text("No installed plugins can be switched per project. Install plugins from Settings, then choose them here."), t,
             poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
     }
-    for pi in 0..data.plugins.len() {
-        let entry = data.plugins[pi]
+    for pi in 0..p.plugin_choices.len() {
+        let entry = p.plugin_choices[pi]
         v.row_at("plugin", pi, ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 6.0), style: v.style(ui.Style { bg: .Some(poraui.ink(po_row_surface(t))), radius: 8.0 }) }) { mut v =>
             poraui.text(mut v, "name", entry.id, t, poraui.Text { size: 14.0, face: ui.FACE_MEDIUM, width: .Fill })
             let label = "${entry.id} in this project"
-            let current = if entry.value { s.catalog.text("On") } else { s.catalog.text("Off") }
+            let current = if entry.override_state == "on" { s.catalog.text("On") }
+                else if entry.override_state == "off" { s.catalog.text("Off") }
+                else if entry.global_enabled { s.catalog.text("Use global (on)") }
+                else { s.catalog.text("Use global (off)") }
             po_pill_button(mut v, "value", label, t, 180.0, 36.0, .ProjectOptions(.OpenPicker { target: "plugin", index: 0, name: entry.id.clone() })) { mut v =>
                 poraui.text(mut v, "text", current, t, poraui.Text { size: 13.0, width: .Fill })
                 draw_icon(mut v, "chevron", .ChevronsUpDown, 14.0, t.muted, "")

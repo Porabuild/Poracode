@@ -19,7 +19,17 @@ pub struct HttpRequest {
     pub keep_alive: bool
 }
 
+priv fn has_ascii_upper(s: str) -> bool {
+    let bytes: [u8] = s
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b >= 65u8 && b <= 90u8 { return true }
+    }
+    false
+}
+
 pub fn HttpRequest.header(req: HttpRequest, name: str) -> Option<str> {
+    if !has_ascii_upper(name) { return req.headers.lookup(name) }
     req.headers.lookup(std.text.ascii_lower_str(name))
 }
 
@@ -146,66 +156,109 @@ priv fn split_target(target: str) -> (str, str) {
     (target[0..q].clone(), target[q + 1..target.len()].clone())
 }
 
+priv fn trim_ow_slice(raw: [u8], s0: u64, e0: u64) -> (u64, u64) {
+    let s = s0
+    let e = e0
+    while s < e && (raw[s] == 32u8 || raw[s] == 9u8) { s += 1 }
+    while e > s && (raw[e - 1] == 32u8 || raw[e - 1] == 9u8) { e -= 1 }
+    (s, e)
+}
+
+priv fn bytes_have_ascii_upper(raw: [u8]) -> bool {
+    for i in 0..raw.len() {
+        let b = raw[i]
+        if b >= 65u8 && b <= 90u8 { return true }
+    }
+    false
+}
+
 pub fn parse_request_head(raw: [u8]) -> Option<(HttpRequest, u64, bool)> {
-    let text = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => return .None }
-    let lines = text.split("\r\n")
-    if lines.is_empty() { return .None }
-    for line in lines {
-        if line.contains("\r") || line.contains("\n") || line.contains("\0") { return .None }
+    let n = raw.len()
+    if n == 0 { return .None }
+    let crlf0 = std.bytes.find(raw, 0, n, "\r\n")
+    let line0_end = if crlf0 < n { crlf0 } else { n }
+    // Validate no bare CR/LF/NUL in request line.
+    for i in 0..line0_end {
+        let b = raw[i]
+        if b == 13u8 || b == 10u8 || b == 0u8 { return .None }
     }
-    let parts = lines[0].split(" ")
-    if parts.len() != 3 || !wire.header_token(parts[0]) || !parts[1].starts_with("/") {
-        return .None
-    }
-    let version = parts[2].clone()
+    let sp1 = std.bytes.find_byte(raw, 0, line0_end, 32u8)
+    if sp1 >= line0_end { return .None }
+    let sp2 = std.bytes.find_byte(raw, sp1 + 1, line0_end, 32u8)
+    if sp2 >= line0_end { return .None }
+    if std.bytes.find_byte(raw, sp2 + 1, line0_end, 32u8) < line0_end { return .None }
+    let method = std.text.from_utf8_slice(raw[0..sp1]) catch { std.Malformed { .. } => return .None }
+    let target = std.text.from_utf8_slice(raw[sp1 + 1..sp2]) catch { std.Malformed { .. } => return .None }
+    let version = std.text.from_utf8_slice(raw[sp2 + 1..line0_end]) catch { std.Malformed { .. } => return .None }
+    if !wire.header_token(method) || !target.starts_with("/") { return .None }
     if version != "HTTP/1.1" && version != "HTTP/1.0" { return .None }
     let headers: Map<str, str> = Map.new()
     let content_len: Option<u64> = .None
     let has_te = false
     let chunked = false
-    for i in 1..lines.len() {
-        let line = lines[i]
-        if line.is_empty() { continue }
-        if line.starts_with(" ") || line.starts_with("\t") { return .None }
-        let colon = line.find(":") catch { NotFound { .. } => return .None }
-        let raw_name = line[0..colon].clone()
-        // Reject whitespace before ':' (RFC 9112 §5.1).
-        if !wire.header_token(raw_name) { return .None }
-        let name = std.text.ascii_lower_str(raw_name)
-        let value = line[colon + 1..line.len()].trim()
-        if !is_valid_header_value(value) { return .None }
-        if name == "content-length" {
-            let n = std.num.parse_u64(value) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
-            if content_len is .Some(prev) && prev != n { return .None }
-            content_len = .Some(n)
-        } else if name == "transfer-encoding" {
-            if has_te { return .None }
-            has_te = true
-            let low_te = std.text.ascii_lower_str(value)
-            if low_te != "chunked" { return .None }
-            chunked = true
+    let pos = if crlf0 < n { crlf0 + 2 } else { n }
+    while pos < n {
+        let next_crlf = std.bytes.find(raw, pos, n, "\r\n")
+        let line_end = if next_crlf < n { next_crlf } else { n }
+        if line_end > pos {
+            if raw[pos] == 32u8 || raw[pos] == 9u8 { return .None }
+            let colon = line_end
+            for i in pos..line_end {
+                let b = raw[i]
+                if b == 13u8 || b == 10u8 || b == 0u8 { return .None }
+                if colon == line_end && b == 58u8 { colon = i }
+            }
+            if colon >= line_end { return .None }
+            let name_bytes = raw[pos..colon]
+            let name = if bytes_have_ascii_upper(name_bytes) {
+                let out = std.bytes.Bytes.with_capacity(name_bytes.len())
+                for i in 0..name_bytes.len() {
+                    let b = name_bytes[i]
+                    out.push_byte(if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b })
+                }
+                std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => return .None }
+            } else {
+                std.text.from_utf8_slice(name_bytes) catch { std.Malformed { .. } => return .None }
+            }
+            if !wire.header_token(name) { return .None }
+            let (vs, ve) = trim_ow_slice(raw, colon + 1, line_end)
+            let value = std.text.from_utf8_slice(raw[vs..ve]) catch { std.Malformed { .. } => return .None }
+            if !is_valid_header_value(value) { return .None }
+            if name == "content-length" {
+                let parsed = std.num.parse_u64(value) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+                if content_len is .Some(prev) && prev != parsed { return .None }
+                content_len = .Some(parsed)
+            } else if name == "transfer-encoding" {
+                if has_te { return .None }
+                has_te = true
+                let low_te = if has_ascii_upper(value) { std.text.ascii_lower_str(value) } else { value.clone() }
+                if low_te != "chunked" { return .None }
+                chunked = true
+            }
+            if headers.lookup(name) is .Some(old) {
+                let sep = if name == "cookie" { "; " } else { ", " }
+                headers.insert(name, "$old$sep$value")
+            } else {
+                headers.insert(name, value)
+            }
         }
-        if headers.lookup(name) is .Some(old) {
-            let sep = if name == "cookie" { "; " } else { ", " }
-            headers.insert(name, "$old$sep$value")
-        } else {
-            headers.insert(name, value)
-        }
+        pos = if next_crlf < n { next_crlf + 2 } else { n }
     }
     if content_len.is_some() && has_te { return .None }
-    let conn_hdr = std.text.ascii_lower_str(headers.lookup("connection") ?? "")
+    let conn_raw = headers.lookup("connection") ?? ""
+    let conn_hdr = if conn_raw.is_empty() || !has_ascii_upper(conn_raw) { conn_raw } else { std.text.ascii_lower_str(conn_raw) }
     let keep_alive = if version == "HTTP/1.1" {
         !header_has_token(conn_hdr, "close")
     } else {
         header_has_token(conn_hdr, "keep-alive")
     }
-    let (path, query) = split_target(parts[1])
+    let (path, query) = split_target(target)
     let req = HttpRequest {
-        method: parts[0].clone(),
-        target: parts[1].clone(),
+        method: move method,
+        target: move target,
         path,
         query,
-        version,
+        version: move version,
         headers,
         body: [],
         keep_alive,
@@ -231,12 +284,15 @@ pub fn read_http_request_with_buf(conn: Conn, mut leftover: std.bytes.Bytes, mut
     let cap = scratch.len()
     if cap == 0 { return .None }
     let head_end: u64 = 0
+    let scan_from: u64 = 0
     loop {
-        if find_header_end(leftover) is .Some(pos) {
+        let pos = std.bytes.find(leftover, scan_from, leftover.len(), "\r\n\r\n")
+        if pos < leftover.len() {
             head_end = pos
             break
         }
         if leftover.len() > MAX_HEAD_BYTES { return .None }
+        scan_from = leftover.len().saturating_sub(3)
         let n = conn.read(mut scratch.items.slice_mut(0, cap))
         if n <= 0 { return .None }
         leftover.push_bytes(scratch.view_of()[0..n.to_u64()])
@@ -251,7 +307,7 @@ pub fn read_http_request_with_buf(conn: Conn, mut leftover: std.bytes.Bytes, mut
         return .Some(req)
     }
     if content_len > max_body { return .None }
-    let body_buf = std.bytes.Bytes.with_capacity(std.num.min(content_len, 65536u64))
+    let body_buf = std.bytes.Bytes.with_capacity(std.num.min(content_len, 1048576u64))
     let available = leftover.len() - body_start
     let take_initial = std.num.min(available, content_len)
     if take_initial > 0 {

@@ -182,7 +182,9 @@ pub fn DetectionProfile.capabilities(p: DetectionProfile, entry: supervisor_host
         ("presentationMode", .string(p.mode)), ("presentationModes", .strings(modes)),
         ("mcpScope", scope), ("settingDefs", hostdb.J.array()),
     ])
-    if entry.kind == "claude" { caps.set("supportsReadOnlyOneShotWorkspace", .Bool(true)) }
+    if base_provider(entry.kind) == "claude" {
+        apply_claude_builtin_capabilities(mut caps)
+    }
     if !p.effort.is_empty() { caps.set_text("defaultEffort", p.effort) }
     caps
 }

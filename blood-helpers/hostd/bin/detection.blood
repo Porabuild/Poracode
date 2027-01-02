@@ -79,6 +79,26 @@ priv fn seed_status(mut status: hostdb.J, previous: hostdb.J) {
     }
 }
 
+priv fn seed_instance_status(mut status: hostdb.J, previous: hostdb.J) {
+    if !previous.is_true("installed") || previous.is_text("envKind", "wsl") ||
+        status.str_at("kind") != previous.str_at("kind") || !status.has("executablePath") ||
+        status.str_at("executablePath") != previous.str_at("executablePath") { return }
+    if previous.str_at("version") is .Some(v) && v.len() <= 128 { status.set_text("version", v) }
+    if previous.object_at("runtimeVariants") is .Some(rv) { status.set("runtimeVariants", rv.to_owned()) }
+    // Configured profiles shape their own model/effort/context catalogs; never
+    // overwrite those keys from stale disk cache so widening or removing profile
+    // overrides takes effect immediately.
+    if previous.object_at("capabilities") is .Some(old) {
+        let caps = status.copy_at("capabilities")
+        for key in ["slashCommands", "disabledSkillNames"] {
+            if old.array_at(key) is .Some(items) && !items.is_empty() {
+                caps.set(key, old.copy_at(key))
+            }
+        }
+        status.set("capabilities", move caps)
+    }
+}
+
 priv fn inventory(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>)
     -> hostdb.J needs { hostd_transport.NetNative, std.sys.Fs, std.sys.Clock, std.sys.Process, provider_child.Native, hostd_core.SignalNative, hostd_core.FsNative, paths.Native, oscrypto.Native } {
     let now = hostd_core.now_unix_ms()
@@ -138,7 +158,8 @@ priv fn inventory(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
         if supervisor_host_core.resolve_binary_in_dirs(entry.binary, dirs, owner.search.is_windows) is .Some(exe) {
             row.set("installed", .Bool(true))
             row.set_text("executablePath", exe)
-            for prev in previous { seed_status(mut row, prev) }
+            for prev in previous { seed_instance_status(mut row, prev) }
+            supervisor_host_providers.apply_detected_instance_overrides(mut row, entry)
         }
         rows.push(move row)
     }

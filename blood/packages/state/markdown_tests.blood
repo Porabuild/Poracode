@@ -94,3 +94,25 @@ test "horizontal movement uses the frame's code block, clamps at either edge and
     t.wrap_code(0,t.revision,0)
     assert t.items[0].rich is .Some(d) && d.blocks[0].wrap && d.blocks[0].left == 0 && d.blocks[0].source == raw
 }
+
+test "streaming new code blocks with wrap=true inherits default wrap while preserving user overrides" {
+    let first = "\x60\x60\x60text\nfirst block\n\x60\x60\x60"
+    let t = Timeline.new("stream-wrap","")
+    let item = Item { id:"s1", kind:"assistant_message", status:"started", text:first.clone() }
+    item.typeset(true)
+    t.append(move item)?
+    assert t.items[0].rich is .Some(doc0) && doc0.blocks.len() == 1 && doc0.blocks[0].wrap
+    // User explicitly disables wrap on block 0.
+    t.wrap_code(0,t.revision,0)
+    assert t.items[0].rich is .Some(doc1) && !doc1.blocks[0].wrap
+    // Second code block streams in after item.rich is already populated.
+    t.items[0].text = "$first\n\n\x60\x60\x60text\nsecond block\n\x60\x60\x60"
+    t.items[0].revision += 1
+    t.items[0].typeset(true)
+    assert t.items[0].rich is .Some(doc2) && doc2.blocks.len() == 2 && !doc2.blocks[0].wrap && doc2.blocks[1].wrap
+    // Replacing with a non-prefix-matching code block also inherits wrap=true.
+    t.items[0].text = "\x60\x60\x60text\ncompletely replaced\n\x60\x60\x60"
+    t.items[0].revision += 1
+    t.items[0].typeset(true)
+    assert t.items[0].rich is .Some(doc3) && doc3.blocks.len() == 1 && doc3.blocks[0].wrap
+}

@@ -26,6 +26,7 @@ pub extern service Installation {
     fn mac(key:[u8],message:[u8],mut digest:[u8]) -> u32 = "pc_control_mac"
     fn equal(left:[u8],right:[u8]) -> u32 = "pc_control_equal"
     fn launch(program:[u8],path:[u8],terminal:u32) -> u32 = "pc_launch_local"
+    fn relaunch_self() -> u32 = "pc_relaunch_self"
     fn open_mail(link:[u8]) -> u32 = "pc_open_mail"
     fn open_https(link:[u8]) -> u32 = "pc_open_https"
     fn open_mic_settings() -> u32 = "pc_open_mic_settings"

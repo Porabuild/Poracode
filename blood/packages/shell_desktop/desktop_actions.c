@@ -1,5 +1,8 @@
 // One shot local launches. No command interpreter, shell expansion, PATH
 // lookup, or executable supplied by a host. Empty program means reveal only.
+#ifndef _WIN32
+#define _GNU_SOURCE
+#endif
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -46,10 +49,13 @@ static int launch(const wchar_t *exe, const wchar_t *path, int terminal) {
 #else
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
-#include <sys/stat.h>
 #else
 #include <libgen.h>
 #endif
+#include <errno.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <spawn.h>
 #include <fcntl.h>
@@ -145,5 +151,93 @@ uint32_t pc_open_path(const uint8_t *input, size_t n) {
 #else
     return launch("/usr/bin/xdg-open",path,0);
 #endif
+#endif
+}
+
+extern uint32_t pc_executable_path(uint8_t *, size_t);
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+static int appimage_header(int fd) {
+    unsigned char magic[11];
+    return pread(fd, magic, sizeof magic, 0) == sizeof magic &&
+           !memcmp(magic, "\177ELF", 4) && !memcmp(magic + 8, "AI\002", 3);
+}
+
+static int relaunch_appimage_target(const char *exe, char *out) {
+    const char *image = getenv("APPIMAGE"), *mount = getenv("APPDIR");
+    if (!image || image[0] != '/' || !mount || mount[0] != '/' || !mount[1] ||
+        strncmp(exe, mount, strlen(mount)) || exe[strlen(mount)] != '/') return 0;
+    if (!realpath(image, out) || strcmp(image, out)) return 0;
+    struct stat st;
+    if (lstat(out, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 || access(out, X_OK)) return 0;
+    int fd = open(out, O_NOFOLLOW | O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    int ok = appimage_header(fd);
+    close(fd);
+    return ok;
+}
+#endif
+
+// Standalone runtime relaunch, invoked only after launch() has joined all
+// workers and released the host owner lease. Never touches armed update state.
+uint32_t pc_relaunch_self(void) {
+    uint8_t utf8[32768];
+    uint32_t n = pc_executable_path(utf8, sizeof(utf8) - 1);
+    if (!n || n >= sizeof(utf8)) return 0;
+    utf8[n] = 0;
+#ifdef _WIN32
+    wchar_t *exe = calloc(32768, sizeof(wchar_t));
+    wchar_t *cmd = calloc(32768, sizeof(wchar_t));
+    int ok = 0;
+    if (exe && cmd && native_path(exe, utf8, n)) {
+        int len = swprintf(cmd, 32768, L"\"%ls\"", exe);
+        STARTUPINFOW startup = {0};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process = {0};
+        ok = len > 0 && len < 32767 &&
+             CreateProcessW(exe, cmd, NULL, NULL, FALSE, CREATE_NEW_PROCESS_GROUP, NULL, NULL, &startup, &process);
+        if (ok) { CloseHandle(process.hThread); CloseHandle(process.hProcess); }
+    }
+    free(exe);
+    free(cmd);
+    return ok;
+#else
+    char exe[32768];
+    if (!native_path(exe, utf8, n)) return 0;
+    posix_spawnattr_t attr;
+    if (posix_spawnattr_init(&attr)) return 0;
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&attr, 0);
+    pid_t pid;
+    int ok = 0;
+#ifdef __APPLE__
+    const char *marker = strstr(exe, ".app/Contents/MacOS/");
+    if (marker) {
+        size_t app_len = (size_t)(marker - exe) + 4;
+        char app_path[32768];
+        if (app_len < sizeof(app_path)) {
+            memcpy(app_path, exe, app_len);
+            app_path[app_len] = 0;
+            char *args[] = {"/usr/bin/open", "-n", app_path, NULL};
+            ok = posix_spawn(&pid, args[0], NULL, &attr, args, environ) == 0;
+            if (ok) {
+                int status;
+                pid_t waited;
+                do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
+                ok = waited == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+            }
+        }
+    } else {
+        char *args[] = {exe, NULL};
+        ok = posix_spawn(&pid, args[0], NULL, &attr, args, environ) == 0;
+    }
+#else
+    char image_path[PATH_MAX];
+    char *target = relaunch_appimage_target(exe, image_path) ? image_path : exe;
+    char *args[] = {target, NULL};
+    ok = posix_spawn(&pid, args[0], NULL, &attr, args, environ) == 0;
+#endif
+    posix_spawnattr_destroy(&attr);
+    return ok;
 #endif
 }

@@ -288,3 +288,96 @@ test "the current time is the time of day" {
         assert shown >= now.to_f64() && shown < now.to_f64() + 60000.0
     }
 }
+
+test "statement cache handles eviction past 256 slots, concurrent busy overflow, DDL flush and trailing whitespace" {
+    provide { Sqlite } {
+        let db = Db.open(":memory:", READ_WRITE)?
+        defer db.close()
+
+        // 1. Trailing ASCII whitespace and comments compile cleanly; second statements still fail.
+        assert db.int("SELECT 42   \t\r\n  ", [])? == 42
+        assert db.int("SELECT 7 -- trailing comment\n", [])? == 7
+        let multi = try db.int("SELECT 1; SELECT 2", [])
+        match multi {
+            .Err(Fault { message, .. }) => assert message == "Multiple statements provided",
+            .Ok(_) => assert false,
+        }
+
+        // 2. >256 distinct cached statements exercise pick_victim + ht_rebuild.
+        for i in 0..300i64 {
+            assert db.int("SELECT $i", [])? == i
+        }
+        // Re-query both evicted early statements and retained recent ones.
+        for i in 0..12i64 {
+            assert db.int("SELECT $i", [])? == i
+        }
+        for i in 288..300i64 {
+            assert db.int("SELECT $i", [])? == i
+        }
+
+        // 3. Concurrent handles on the same SQL and >256 simultaneous busy handles (overflow to heap Query).
+        let same_a = db.cached("SELECT ?1 + 10", [.Int(5)])?
+        let same_b = db.cached("SELECT ?1 + 10", [.Int(20)])?
+        same_a.expect()?
+        same_b.expect()?
+        assert same_a.int(0)? == 15 && same_b.int(0)? == 30
+        same_a.end()
+        same_b.end()
+
+        let open: Vec<Rows> = []
+        for i in 0..260i64 {
+            open.push(db.cached("SELECT ?1", [.Int(i)])?)
+        }
+        for i in 0..260u64 {
+            open[i].expect()?
+            assert open[i].int(0)? == i.to_i64()
+        }
+        for r in open { r.end() }
+        assert db.int("SELECT ?1", [.Int(999)])? == 999
+
+        // 4. DDL batch triggers flush_idle_cache while another cached slot is busy.
+        assert db.int("SELECT 111", [])? == 111
+        let held = db.cached("SELECT 222", [])?
+        db.batch("CREATE TABLE ddl_flush_check(x INTEGER); INSERT INTO ddl_flush_check VALUES (9); DROP TABLE ddl_flush_check;")?
+        held.expect()?
+        assert held.int(0)? == 222
+        held.end()
+        assert db.int("SELECT 111", [])? == 111
+        assert db.int("SELECT 222", [])? == 222
+    }
+}
+
+test "cached statement evicts stale slot after external ALTER TABLE so subsequent calls report input fault" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, Sqlite } {
+        let tmp = std.r#test.TempDir.with_prefix("hostdb-cache-ddl-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(tmp.path(), "state.sqlite")
+        let a = Db.open(path, READ_WRITE)?
+        defer a.close()
+        let b = Db.open(path, READ_WRITE)?
+        defer b.close()
+        a.batch("CREATE TABLE threads(id TEXT);")?
+        // Populate the statement cache on connection `a`.
+        assert !a.exists("SELECT 1 FROM threads WHERE id = ?", [.Text("t1")])?
+        // External connection mutates schema without touching `a`'s batch DDL hook.
+        b.batch("ALTER TABLE threads RENAME COLUMN id TO gone;")?
+        // First step detects schema cookie drift inside sqlite3_step (SQLITE_ERROR) and evicts the slot.
+        let first = try {
+            let _ = a.exists("SELECT 1 FROM threads WHERE id = ?", [.Text("t1")])?
+            ""
+        } catch { Fault { code, message } => "$code|$message" }
+        assert first == "SQLITE_ERROR|no such column: id"
+        // Subsequent calls recompile against the refreshed schema and surface the prepare-time offset.
+        let expected = "error|no such column: id in SELECT 1 FROM threads WHERE id = ? at offset 28"
+        for _ in 0..2 {
+            let got = try {
+                let _ = a.exists("SELECT 1 FROM threads WHERE id = ?", [.Text("t1")])?
+                ""
+            } catch { Fault { code, message } => "$code|$message" }
+            assert got == expected
+        }
+        // Restoring the schema works cleanly because the stale cached slot was evicted.
+        b.batch("ALTER TABLE threads RENAME COLUMN gone TO id; INSERT INTO threads VALUES('t1');")?
+        assert a.exists("SELECT 1 FROM threads WHERE id = ?", [.Text("t1")])?
+    }
+}

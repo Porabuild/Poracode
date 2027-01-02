@@ -812,3 +812,64 @@ test "terminalTabKeyNav: vertical arrows wrap and horizontal ignores the other a
     assert terminal_tabs_tab_key_nav("ArrowRight", .Horizontal, ["a"], "a").is_none()
     assert terminal_tabs_tab_key_nav("ArrowRight", .Horizontal, ids, "missing").is_none()
 }
+
+test "GlobalTerminalPanel: home splits survive single PTY exit, wire split/close actions, and clean up pending launches" {
+    for main_first in [true, false] {
+        let dev = terminal_tabs_dev_new()
+        terminal_tabs_dev_open_global_panel(mut dev)
+        let g = terminal_tabs_global_new()
+        let launches = terminal_tabs_launches_new()
+        let actions = terminal_tabs_actions_new()
+        let panel = PaneFocusPanelState {}
+        let env = PaneFocusActionEnv {}
+        let effects: Vec<TerminalTabsEffect> = []
+        let tab = terminal_tabs_global_add_tab(mut g)
+        let .Some(split) = terminal_tabs_global_split_tab(mut g, tab.id) else { assert false; return }
+        assert split.starts_with("shell:") && terminal_tabs_global_split_tab(mut g, tab.id) == .Some(split.clone())
+        assert terminal_tabs_global_update_tab_title(mut g, split, "second")
+        assert g.tabs[0].split_title == .Some("second")
+
+        let first_exit = terminal_tabs_close_exited_shell(mut dev, mut g, mut launches, mut actions, mut panel, env,
+            if main_first { tab.id.clone() } else { split.clone() }, mut effects)
+        assert first_exit.global && g.tabs.len() == 1 && dev.is_open
+        assert g.tabs[0].main_exited == main_first
+        assert (g.tabs[0].split_id == .Some(split.clone())) == main_first
+
+        let second_exit = terminal_tabs_close_exited_shell(mut dev, mut g, mut launches, mut actions, mut panel, env,
+            if main_first { split } else { tab.id }, mut effects)
+        assert second_exit.global && g.tabs.is_empty() && !dev.is_open
+    }
+
+    let g2 = terminal_tabs_global_new()
+    g2.location = .Some("{\"kind\":\"posix\",\"path\":\"/Users/test\"}")
+    let launches2 = terminal_tabs_launches_new()
+    let effects2: Vec<TerminalTabsEffect> = []
+    let first = terminal_tabs_global_add_tab(mut g2)
+    let other = terminal_tabs_global_add_tab(mut g2)
+    let .Some(s2) = terminal_tabs_global_split_tab(mut g2, first.id) else { assert false; return }
+    assert terminal_tabs_global_set_active_tab(mut g2, s2) && g2.active_tab_id == .Some(first.id.clone())
+    let .Some(req) = terminal_tabs_global_ensure_started(mut g2, mut launches2, s2, TerminalTabsSize { cols: 80, rows: 24 }, mut effects2) else { assert false; return }
+    assert terminal_tabs_global_close_split(mut g2, mut launches2, first.id, mut effects2)
+    assert g2.tabs[0].split_id.is_none()
+    let settled = terminal_tabs_global_start_result(mut g2, mut launches2, req, TerminalTabsStartOutcome { success: false, error: "boom" }, mut effects2)
+    assert settled.settled && settled.removed
+    assert terminal_tabs_global_remove_tab(mut g2, mut launches2, first.id, mut effects2)
+    assert g2.tabs.len() == 1 && g2.tabs[0].id == other.id
+
+    // Closing a split by split_id when main_exited == true delegates to remove_tab
+    // (no dangling active_tab_id, owner flight cleaned up) and split starts restore focus.
+    let dev3 = terminal_tabs_dev_new()
+    terminal_tabs_dev_open_global_panel(mut dev3)
+    let .Some(s3) = terminal_tabs_global_split_tab(mut g2, other.id) else { assert false; return }
+    let third = terminal_tabs_global_add_tab(mut g2)
+    assert terminal_tabs_global_set_active_tab(mut g2, other.id)
+    assert terminal_tabs_global_should_focus_after_start(dev3, g2, TerminalTabsGlobalFocusCheck {
+        visible: true, terminal_id: s3.clone(), focus_before: "body", focus_now: "body"
+    })
+    let .Some(owner_req) = terminal_tabs_global_ensure_started(mut g2, mut launches2, other.id, TerminalTabsSize { cols: 80, rows: 24 }, mut effects2) else { assert false; return }
+    assert terminal_tabs_global_mark_main_exited(mut g2, other.id)
+    assert terminal_tabs_global_close_split(mut g2, mut launches2, s3, mut effects2)
+    assert g2.tabs.len() == 1 && g2.tabs[0].id == third.id && g2.active_tab_id == .Some(third.id.clone())
+    let owner_settled = terminal_tabs_global_start_result(mut g2, mut launches2, owner_req, TerminalTabsStartOutcome { success: true, error: "" }, mut effects2)
+    assert owner_settled.settled && owner_settled.removed
+}

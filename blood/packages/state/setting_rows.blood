@@ -25,9 +25,15 @@ pub struct SettingRow {
 
 pub struct SettingsForm {
     pub section:str = ""
+    pub host:str = ""
+    pub epoch:u64 = 0
     pub desktop:bool=false
     pub windows:bool=false
     pub runtime:RuntimeChoices=RuntimeChoices {}
+    pub bootstrap_runtime:Option<BootstrapFrontendRuntime>=.None
+    pub runtime_restarting:bool=false
+    pub runtime_restart_failed:bool=false
+    pub runtime_restart_requested:bool=false
     pub rows:Vec<SettingRow> = []
     pub revision:u64 = 0
     pub model:u64 = 0
@@ -62,14 +68,30 @@ priv fn SettingsForm.options(mut form:SettingsForm,field:str,label:str,source:st
 /// Each displayed field has a single owner and a typed mutation. Never
 /// offer a host write when the active pair lacks that field or its scope.
 pub fn SettingsForm.populate(mut form:SettingsForm,c:Connection,settings:Preferences,section:str,desktop:bool=false,windows:bool=false) {
-    if form.desktop==desktop && form.windows==windows && form.section==section && form.model==c.model_revision && form.preferences==settings.revision {return}
+    if form.desktop==desktop && form.windows==windows && form.section==section && form.host==c.host_id && form.epoch==c.epoch && form.model==c.model_revision && form.preferences==settings.revision {return}
+    let keep_bootstrap=form.bootstrap_runtime.clone()
+    let same_context=form.section==section && form.host==c.host_id && form.epoch==c.epoch && form.desktop==desktop && desktop && c.phase==.Live
+    let keep_restarting=same_context && form.runtime_restarting
+    let keep_failed=same_context && form.runtime_restart_failed
+    let keep_requested=same_context && form.runtime_restart_requested
     form=SettingsForm {
-        desktop,windows,section:section.clone(),revision:form.revision+1,model:c.model_revision,preferences:settings.revision
+        desktop,windows,section:section.clone(),host:c.host_id.clone(),epoch:c.epoch,revision:form.revision+1,model:c.model_revision,preferences:settings.revision,
+        bootstrap_runtime:move keep_bootstrap,
+        runtime_restarting:keep_restarting,
+        runtime_restart_failed:keep_failed,
+        runtime_restart_requested:keep_requested
     }
     let local=std.json.Cursor.new(settings.local)
     let remote=std.json.Cursor.new(if c.settings.is_empty() {"{}"} else {c.settings})
     match section {
-        "experimental"=>form.runtime=runtime_choices(c.settings)
+        "experimental"=>{
+            form.runtime=runtime_choices_with_bootstrap(c.settings,if desktop {form.bootstrap_runtime.clone()} else {.None})
+            if !form.runtime.backend.pending && !form.runtime.frontend.pending {
+                form.runtime_restarting=false
+                form.runtime_restart_failed=false
+                form.runtime_restart_requested=false
+            }
+        }
         "general"=>{
             let languages:Vec<(str,str)>=[("system","System"),("en","English"),("es","Español"),("ru","Русский"),("uk","Українська"),("zh-CN","简体中文"),("ja","日本語"),("pt-BR","Português (Brasil)"),("de","Deutsch"),("fr","Français"),("ko","한국어"),("pl","Polski"),("vi","Tiếng Việt"),("tr","Türkçe")]
             form.options("locale","Language",local,languages,"Interface display language.")

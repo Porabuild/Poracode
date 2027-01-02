@@ -153,13 +153,15 @@ pub fn serve_ws_with_terminals(
         }
     }
 
-    let recv_buf = std.bytes.Bytes.new()
+    let recv_buf = std.bytes.Bytes.with_capacity(4096)
     if !initial.is_empty() { recv_buf.push_bytes(initial) }
     let scratch = Vec.filled<u8>(4096, 0)
     let frag_opcode: Option<u8> = .None
     let frag_buf = std.bytes.Bytes.new()
     let closed = false
     let need_read = recv_buf.is_empty()
+    let bus_dirty = true
+    let out_batch = std.bytes.Bytes.with_capacity(4096)
     let wake_fd = hostd_core.SignalNative.fd()
     let (cached_rev_epoch, cached_exp_ms): (u64, u64) = auth.with_mutex { mut a => {
         (a.revocation_epoch, a.session_expiry_ms(session_id) ?? 0)
@@ -184,22 +186,25 @@ pub fn serve_ws_with_terminals(
             return
         }
         let pending: Vec<str> = []
-        let updates = bus.with_mutex { mut b => {
-            let cur_seq = if paired { b.remote_current_seq() } else { b.current_seq() }
-            if cur_seq > last_seq { b.replay_plan(paired, .Some(last_seq), .Some(epoch.clone())) }
-            else { hostd_transport.ReplayPlan.Replay([]) }
-        } }
-        match updates {
-            .Replay(events) => {
-                for ev in events {
-                    pending.push(ev.to_ws_frame_json())
-                    last_seq = ev.seq
+        if bus_dirty {
+            bus_dirty = false
+            let updates = bus.with_mutex { mut b => {
+                let cur_seq = if paired { b.remote_current_seq() } else { b.current_seq() }
+                if cur_seq > last_seq { b.replay_plan(paired, .Some(last_seq), .Some(epoch.clone())) }
+                else { hostd_transport.ReplayPlan.Replay([]) }
+            } }
+            match updates {
+                .Replay(events) => {
+                    for ev in events {
+                        pending.push(ev.to_ws_frame_json())
+                        last_seq = ev.seq
+                    }
+                },
+                .ResyncRequired { current_seq, epoch: cur_epoch, reason } => {
+                    pending.push(resync_frame_json(current_seq, cur_epoch, reason))
+                    last_seq = current_seq
+                    epoch = cur_epoch
                 }
-            },
-            .ResyncRequired { current_seq, epoch: cur_epoch, reason } => {
-                pending.push(resync_frame_json(current_seq, cur_epoch, reason))
-                last_seq = current_seq
-                epoch = cur_epoch
             }
         }
         if can_watch && !terminal(.None) { return }
@@ -207,8 +212,15 @@ pub fn serve_ws_with_terminals(
             let relay_out = relay.with_mutex { mut r => r.take_outbound_frames(conn_id) }
             for rf in relay_out { pending.push(rf.clone()) }
         }
-        for frame in pending {
-            if !conn.write_all(encode_text(frame)) { return }
+        if pending.len() == 1 {
+            if !conn.write_all(encode_text(pending[0])) { return }
+        } else if pending.len() > 1 {
+            out_batch.clear()
+            for frame in pending {
+                out_batch.push_bytes(encode_text(frame).view_of())
+            }
+            if !conn.write_all(out_batch.view_of()) { return }
+            if out_batch.cap() > 65536 { out_batch = std.bytes.Bytes.with_capacity(4096) }
         }
         if need_read || recv_buf.is_empty() {
             // The timeout covers revocation and relay housekeeping. Events
@@ -221,7 +233,12 @@ pub fn serve_ws_with_terminals(
                 let _ = conn.write_all(encode_close(CLOSE_GOING_AWAY, "shutdown"))
                 return
             }
-            if (wr & 2) != 0 { bus.with_mutex { mut b => b.rearm(pair[0], pair[1]) } }
+            if (wr & 2) != 0 {
+                bus.with_mutex { mut b => b.rearm(pair[0], pair[1]) }
+                bus_dirty = true
+            } else if wr == 0 {
+                bus_dirty = true
+            }
             if (wr & 5) == 4 { return }
             if (wr & 1) != 0 {
                 let n = conn.read(mut scratch.items.slice_mut(0, 4096))
@@ -235,15 +252,16 @@ pub fn serve_ws_with_terminals(
                 continue
             }
         }
+        let recv_pos: u64 = 0
         loop {
-            match decode_frame(recv_buf) {
+            match decode_frame(recv_buf.view_range(recv_pos, recv_buf.len())) {
                 .More => { need_read = true; break },
                 .Error(code) => {
                     let _ = conn.write_all(encode_close(code, "protocol error"))
                     return
                 },
                 .Frame { frame, consumed } => {
-                    recv_buf.consume(consumed)
+                    recv_pos += consumed
                     let fop = frame.opcode
                     if fop == OP_CLOSE {
                         let _ = conn.write_all(encode_close(CLOSE_NORMAL, ""))
@@ -299,6 +317,7 @@ pub fn serve_ws_with_terminals(
                 }
             }
         }
+        if recv_pos > 0 { recv_buf.consume(recv_pos) }
     }
 }
 
@@ -330,7 +349,7 @@ priv fn handle_client_text(
             out.push_str(",\"sentAt\":$sent_at")
         }
         out.push_byte(125)
-        return conn.write_all(encode_text(std.bytes.Bytes.into_str_lossy(move out)))
+        return conn.write_all(encode_frame(OP_TEXT, out.view_of()))
     }
     if kind == "cross-host-read-result" && hostd_transport.has_scope(scopes, "session:operate") {
         relay.with_mutex { mut r => r.respond(conn_id, doc) }

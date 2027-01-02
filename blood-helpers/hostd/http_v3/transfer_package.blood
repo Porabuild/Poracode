@@ -11,11 +11,16 @@ priv fn invalid_package(msg: str) -> hostd_repositories.DomainError {
 priv fn validate_attachments(package: hostdb.imports.Package) -> Result<(), hostd_repositories.DomainError> {
     let list = package.header.array_at("attachments") ?? []
     if list.len() > MAX_ATTACHMENTS { return .Err(invalid_package("Too many attachments in transfer package.")) }
-    let seen: Set<str> = Set.new()
+    let seen_parts: Set<str> = Set.new()
+    let seen_sources: Set<str> = Set.new()
     let remaining = hostd_repositories.TRANSFER_PACKAGE_MAX_BYTES
     for item in list {
+        let source = item.text_at("sourcePath")
+        if source.is_empty() || !seen_sources.insert(source) {
+            return .Err(invalid_package("Invalid attachment."))
+        }
         let .Ok(part) = try package.part(item.text_at("part")) else { return .Err(invalid_package("Missing attachment.")) }
-        if !part.name.starts_with("attachment-") || part.len > MAX_ATTACHMENT_BYTES || part.len > remaining || !seen.insert(part.name.clone()) {
+        if !part.name.starts_with("attachment-") || part.len > MAX_ATTACHMENT_BYTES || part.len > remaining || !seen_parts.insert(part.name.clone()) {
             return .Err(invalid_package("Invalid attachment."))
         }
         remaining -= part.len

@@ -1,10 +1,10 @@
 {
   "formatVersion": 1,
   "inventory": {
-    "renderer": 1364,
-    "main": 137,
+    "renderer": 1369,
+    "main": 139,
     "protocol": 17,
-    "declarations": 14850
+    "declarations": 14913
   },
   "suites": [
     {
@@ -541,6 +541,25 @@
       "status": "verified"
     },
     {
+      "source": "src/main/backend/bloodControl.test.ts",
+      "domain": "src/main/backend",
+      "digest": "2134a2c392bc15314ea4817079952dee16979af75ec61734f4a16b58f87665d0",
+      "cases": [
+        "projects only borrowed settings and never consent",
+        "refuses consent writes, lifecycle operations and unlisted services",
+        "forwards a borrowed settings write and returns only its status",
+        "serves one authenticated desktop and rejects a wrong capability",
+        "answers a later call while an earlier one is still running",
+        "names a failed call without leaking its cause",
+        "keeps an authenticated idle desktop and drops peers that never finish a hello",
+        "refuses a large frame before the token is checked",
+        "keeps the desktop capability additive to the v1 bootstrap"
+      ],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
+    },
+    {
       "source": "src/main/backend/bloodFrontendVerification.test.ts",
       "domain": "src/main/backend",
       "digest": "b02ffa0196fbbbbd652d2cbcc29fd119c016c011ad906c0e8ff626f1bad90053",
@@ -548,6 +567,24 @@
         "accepts staged bundles with regular files under assets/ as well as binary-only bundles",
         "rejects symlinked assets root and symlinks nested inside assets/",
         "accepts darwin-universal and matching native arch replies from --hello"
+      ],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
+    },
+    {
+      "source": "src/main/backend/bloodPrivacy.test.ts",
+      "domain": "src/main/backend",
+      "digest": "e5f96f25e5b96d7b0b2cd920b52dee60100ca3d93d297d3ef72aa47d70c94f2d",
+      "cases": [
+        "projects just desktop consent and reads back the authoritative revision after commit",
+        "rejects hard-off, unrelated writes, mixed transactions and raw dumps without crash consent",
+        "keeps the picker projection separate from private consent and fences stale edits",
+        "normalizes pre-consent or partial desktop settings %j",
+        "commits typed picker edits without dropping forward-compatible fields",
+        "pushes the initial picker state and rejects only concurrent work of the same kind",
+        "keeps oversized replies bounded and rejects malformed requests only for positive safe ids",
+        "suppresses late replies and new work after retirement"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -604,7 +641,7 @@
     {
       "source": "src/main/backend/desktopBloodFrontend.test.ts",
       "domain": "src/main/backend",
-      "digest": "fe76eb8429bf250f00b8a83c48c6c9700df5b1717c98b00e482dd8adeae46547",
+      "digest": "ffd3a8396e3d1f5c95c6f44b089754b1c45db844f98c1e88bbca8237a64aa37e",
       "cases": [
         "reports unavailable without fallback when resources/blood-frontend is absent and saved is false",
         "latches missing fallback when resources/blood-frontend is absent and saved is true",
@@ -623,6 +660,10 @@
         "scrubs inherited attach and host secrets from --hello and --managed-desktop",
         "runs real --hello child execution and enforces timeout cleanly",
         "launches with delegated-client lease args/env, assigns job PID, focuses via stdin, and disposes cleanly",
+        "does not record a fallback when quitting while desktop control opens",
+        "sees a host exit while desktop control opens without a saved preference",
+        "refuses to spawn when the lease is lost while desktop control opens",
+        "closes the control endpoint when the frontend is disposed",
         "passes --start-hidden and env flag for start-minimized / login launches",
         "invokes launch-phase fallback (afterReady: false) when a start-hidden launch fails",
         "refuses to launch when the parent host owner lease is inactive",
@@ -636,7 +677,8 @@
         "closes stdin first during dispose so active children exit cleanly without SIGTERM",
         "queues pre-launch focus() to suppress --start-hidden and prevents duplicate windows",
         "flushes focus() queued during launching immediately upon ready and tracks hidden crash visibility",
-        "delivers bootstrap pairingUrl privately over stdin before ready and never in argv or env",
+        "multiplexes same-chunk ready, update actions and bounded settings until host loss",
+        "delivers private bootstrap and ignores invalid optional status (invalid=%s)",
         "rejects invalid or oversized bootstrap before spawn (case %#)",
         "refuses a ready acknowledgement from a different PID",
         "keeps bootstrap credentials out of crash details",
@@ -825,9 +867,17 @@
         "does not let a stalled restore evaluation delay the captured result",
         "adds and removes the persistent session visibility style"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-cdp-and-vision-pure"],
+        "2": ["desktop-browser-cdp-and-vision-pure"],
+        "3": ["desktop-browser-cdp-and-vision-pure"],
+        "4": ["desktop-browser-cdp-and-vision-pure"],
+        "5": ["desktop-browser-cdp-and-vision-pure"],
+        "6": ["desktop-browser-cdp-and-vision-pure"],
+        "7": ["desktop-browser-cdp-and-vision-pure"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser-host/external/ChromeBridgeServer.shutdown.test.ts",
@@ -863,9 +913,24 @@
         "returns null bootstrap when getChatBootstrap declines (e.g. non-plain-http listener)",
         "keeps the pairing file and native-host entry private and removes the entry on shutdown"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-chrome-external-bridge-partial"],
+        "2": ["desktop-chrome-external-bridge-partial"],
+        "3": ["desktop-chrome-external-bridge-partial"],
+        "4": ["desktop-chrome-external-bridge-partial"],
+        "5": ["desktop-chrome-external-bridge-partial"],
+        "6": ["desktop-chrome-external-bridge-partial"],
+        "7": ["desktop-chrome-external-bridge-partial"],
+        "8": ["desktop-chrome-external-bridge-partial"],
+        "9": ["desktop-chrome-external-bridge-partial"],
+        "10": ["desktop-chrome-external-bridge-partial"],
+        "11": ["desktop-chrome-external-bridge-partial"],
+        "12": ["desktop-chrome-external-bridge-partial"],
+        "13": ["desktop-chrome-external-bridge-partial"],
+        "14": ["desktop-chrome-external-bridge-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser-host/external/ChromeMcpIngress.test.ts",
@@ -883,9 +948,20 @@
         "binds Chrome calls to the granted identity and revokes the token on close",
         "does not activate or show a tab after the grant closes during attachment"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-chrome-external-bridge-partial"],
+        "2": ["desktop-chrome-external-bridge-partial"],
+        "3": ["desktop-chrome-external-bridge-partial"],
+        "4": ["desktop-chrome-external-bridge-partial"],
+        "5": ["desktop-chrome-external-bridge-partial"],
+        "6": ["desktop-chrome-external-bridge-partial"],
+        "7": ["desktop-chrome-external-bridge-partial"],
+        "8": ["desktop-chrome-external-bridge-partial"],
+        "9": ["desktop-chrome-external-bridge-partial"],
+        "10": ["desktop-chrome-external-bridge-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser-host/external/ExternalChromeConnection.test.ts",
@@ -914,9 +990,31 @@
         "exposes a CdpSession that routes send() through the connection",
         "parses each frame once and forwards only frames the CDP relay does not consume"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-chrome-external-bridge-partial"],
+        "2": ["desktop-chrome-external-bridge-partial"],
+        "3": ["desktop-chrome-external-bridge-partial"],
+        "4": ["desktop-chrome-external-bridge-partial"],
+        "5": ["desktop-chrome-external-bridge-partial"],
+        "6": ["desktop-chrome-external-bridge-partial"],
+        "7": ["desktop-chrome-external-bridge-partial"],
+        "8": ["desktop-chrome-external-bridge-partial"],
+        "9": ["desktop-chrome-external-bridge-partial"],
+        "10": ["desktop-chrome-external-bridge-partial"],
+        "11": ["desktop-chrome-external-bridge-partial"],
+        "12": ["desktop-chrome-external-bridge-partial"],
+        "13": ["desktop-chrome-external-bridge-partial"],
+        "14": ["desktop-chrome-external-bridge-partial"],
+        "15": ["desktop-chrome-external-bridge-partial"],
+        "16": ["desktop-chrome-external-bridge-partial"],
+        "17": ["desktop-chrome-external-bridge-partial"],
+        "18": ["desktop-chrome-external-bridge-partial"],
+        "19": ["desktop-chrome-external-bridge-partial"],
+        "20": ["desktop-chrome-external-bridge-partial"],
+        "21": ["desktop-chrome-external-bridge-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser-host/external/chromeBridgeHandshake.test.ts",
@@ -927,9 +1025,13 @@
         "gives an impostor that holds the real bridge's port entry nothing to act on",
         "leaves an older app on the preferred port for the bridge the native host knows"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-chrome-external-bridge-partial"],
+        "2": ["desktop-chrome-external-bridge-partial"],
+        "3": ["desktop-chrome-external-bridge-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser-host/external/chromeTools.test.ts",
@@ -945,9 +1047,18 @@
         "hides prior thread cursor across threads, does not leak active session on failed enable(tabId), and skips cursor eval when already detached",
         "does not detach if another session activates or attachment switches while disable hides the cursor"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-chrome-external-bridge-partial"],
+        "2": ["desktop-chrome-external-bridge-partial"],
+        "3": ["desktop-chrome-external-bridge-partial"],
+        "4": ["desktop-chrome-external-bridge-partial"],
+        "5": ["desktop-chrome-external-bridge-partial"],
+        "6": ["desktop-chrome-external-bridge-partial"],
+        "7": ["desktop-chrome-external-bridge-partial"],
+        "8": ["desktop-chrome-external-bridge-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser-host/pageDriver.test.ts",
@@ -957,9 +1068,12 @@
         "replaces the previous unversioned driver and executes in one browser round trip",
         "rejects a detached target even when its id can be reused by a replacement"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-cdp-and-vision-pure"],
+        "2": ["desktop-browser-cdp-and-vision-pure"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser-host/tabScreencast.test.ts",
@@ -973,9 +1087,16 @@
         "restarts for every watcher when the debugger reattached unnoticed",
         "tells the other watchers when a restart fails"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-cdp-and-vision-pure"],
+        "2": ["desktop-browser-cdp-and-vision-pure"],
+        "3": ["desktop-browser-cdp-and-vision-pure"],
+        "4": ["desktop-browser-cdp-and-vision-pure"],
+        "5": ["desktop-browser-cdp-and-vision-pure"],
+        "6": ["desktop-browser-cdp-and-vision-pure"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/BrowserCredentialStore.test.ts",
@@ -999,9 +1120,26 @@
         "serializes concurrent saves without exposing uncommitted metadata or losing entries",
         "refuses invalid persisted credentials without replacing their bytes"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-credentials-downloads-partial"],
+        "2": ["desktop-browser-credentials-downloads-partial"],
+        "3": ["desktop-browser-credentials-downloads-partial"],
+        "4": ["desktop-browser-credentials-downloads-partial"],
+        "5": ["desktop-browser-credentials-downloads-partial"],
+        "6": ["desktop-browser-credentials-downloads-partial"],
+        "7": ["desktop-browser-credentials-downloads-partial"],
+        "8": ["desktop-browser-credentials-downloads-partial"],
+        "9": ["desktop-browser-credentials-downloads-partial"],
+        "10": ["desktop-browser-credentials-downloads-partial"],
+        "11": ["desktop-browser-credentials-downloads-partial"],
+        "12": ["desktop-browser-credentials-downloads-partial"],
+        "13": ["desktop-browser-credentials-downloads-partial"],
+        "14": ["desktop-browser-credentials-downloads-partial"],
+        "15": ["desktop-browser-credentials-downloads-partial"],
+        "16": ["desktop-browser-credentials-downloads-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/BrowserDownloadManager.test.ts",
@@ -1017,9 +1155,18 @@
         "never rewrites malformed persisted history",
         "removes terminal history without deleting the file"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-credentials-downloads-partial"],
+        "2": ["desktop-browser-credentials-downloads-partial"],
+        "3": ["desktop-browser-credentials-downloads-partial"],
+        "4": ["desktop-browser-credentials-downloads-partial"],
+        "5": ["desktop-browser-credentials-downloads-partial"],
+        "6": ["desktop-browser-credentials-downloads-partial"],
+        "7": ["desktop-browser-credentials-downloads-partial"],
+        "8": ["desktop-browser-credentials-downloads-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/BrowserLoginCaptureCoordinator.test.ts",
@@ -1039,9 +1186,22 @@
         "keeps a confirmed tab only on accepted handoff (%s)",
         "requires the same account and amounts after confirmation"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-usage-login-partial"],
+        "2": ["desktop-usage-login-partial"],
+        "3": ["desktop-usage-login-partial"],
+        "4": ["desktop-usage-login-partial"],
+        "5": ["desktop-usage-login-partial"],
+        "6": ["desktop-usage-login-partial"],
+        "7": ["desktop-usage-login-partial"],
+        "8": ["desktop-usage-login-partial"],
+        "9": ["desktop-usage-login-partial"],
+        "10": ["desktop-usage-login-partial"],
+        "11": ["desktop-usage-login-partial"],
+        "12": ["desktop-usage-login-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/BrowserMcpIngress.test.ts",
@@ -1055,9 +1215,16 @@
         "cancels admitted work and rejects partial requests when a grant closes or the ingress stops",
         "does not navigate after %s while a tab is becoming ready"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-mcp-ingress-partial"],
+        "2": ["desktop-browser-mcp-ingress-partial"],
+        "3": ["desktop-browser-mcp-ingress-partial"],
+        "4": ["desktop-browser-mcp-ingress-partial"],
+        "5": ["desktop-browser-mcp-ingress-partial"],
+        "6": ["desktop-browser-mcp-ingress-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/BrowserPanelManager.test.ts",
@@ -1089,9 +1256,34 @@
         "moves ungrouped tabs into the target tab's group",
         "removes a tab from its group when moved beside an ungrouped tab"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-tabs-panel-partial"],
+        "2": ["desktop-browser-tabs-panel-partial"],
+        "3": ["desktop-browser-tabs-panel-partial"],
+        "4": ["desktop-browser-tabs-panel-partial"],
+        "5": ["desktop-browser-tabs-panel-partial"],
+        "6": ["desktop-browser-tabs-panel-partial"],
+        "7": ["desktop-browser-tabs-panel-partial"],
+        "8": ["desktop-browser-tabs-panel-partial"],
+        "9": ["desktop-browser-tabs-panel-partial"],
+        "10": ["desktop-browser-tabs-panel-partial"],
+        "11": ["desktop-browser-tabs-panel-partial"],
+        "12": ["desktop-browser-tabs-panel-partial"],
+        "13": ["desktop-browser-tabs-panel-partial"],
+        "14": ["desktop-browser-tabs-panel-partial"],
+        "15": ["desktop-browser-tabs-panel-partial"],
+        "16": ["desktop-browser-tabs-panel-partial"],
+        "17": ["desktop-browser-tabs-panel-partial"],
+        "18": ["desktop-browser-tabs-panel-partial"],
+        "19": ["desktop-browser-tabs-panel-partial"],
+        "20": ["desktop-browser-tabs-panel-partial"],
+        "21": ["desktop-browser-tabs-panel-partial"],
+        "22": ["desktop-browser-tabs-panel-partial"],
+        "23": ["desktop-browser-tabs-panel-partial"],
+        "24": ["desktop-browser-tabs-panel-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/BrowserTab.test.ts",
@@ -1114,9 +1306,25 @@
         "does not navigate when the bracket key is pressed without a modifier",
         "does not navigate on shifted bracket chords"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-tabs-panel-partial"],
+        "2": ["desktop-browser-tabs-panel-partial"],
+        "3": ["desktop-browser-tabs-panel-partial"],
+        "4": ["desktop-browser-tabs-panel-partial"],
+        "5": ["desktop-browser-tabs-panel-partial"],
+        "6": ["desktop-browser-tabs-panel-partial"],
+        "7": ["desktop-browser-tabs-panel-partial"],
+        "8": ["desktop-browser-tabs-panel-partial"],
+        "9": ["desktop-browser-tabs-panel-partial"],
+        "10": ["desktop-browser-tabs-panel-partial"],
+        "11": ["desktop-browser-tabs-panel-partial"],
+        "12": ["desktop-browser-tabs-panel-partial"],
+        "13": ["desktop-browser-tabs-panel-partial"],
+        "14": ["desktop-browser-tabs-panel-partial"],
+        "15": ["desktop-browser-tabs-panel-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/ChromiumImportService.native.test.ts",
@@ -1150,9 +1358,21 @@
         "rejects path-like source IDs instead of resolving caller-controlled paths",
         "reports database errors cleanly when the native hostdb-writer binary fails"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-chromium-import-service-partial"],
+        "2": ["desktop-browser-chromium-import-service-partial"],
+        "3": ["desktop-browser-chromium-import-service-partial"],
+        "4": ["desktop-browser-chromium-import-service-partial"],
+        "5": ["desktop-browser-chromium-import-service-partial"],
+        "6": ["desktop-browser-chromium-import-service-partial"],
+        "7": ["desktop-browser-chromium-import-service-partial"],
+        "8": ["desktop-browser-chromium-import-service-partial"],
+        "9": ["desktop-browser-chromium-import-service-partial"],
+        "10": ["desktop-browser-chromium-import-service-partial"],
+        "11": ["desktop-browser-chromium-import-service-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/agentVisionFeed.test.ts",
@@ -1166,9 +1386,16 @@
         "resumes the screencast after the debugger detached between reads",
         "never answers a failed capture with a picture from an earlier activity"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-cdp-and-vision-pure"],
+        "2": ["desktop-browser-cdp-and-vision-pure"],
+        "3": ["desktop-browser-cdp-and-vision-pure"],
+        "4": ["desktop-browser-cdp-and-vision-pure"],
+        "5": ["desktop-browser-cdp-and-vision-pure"],
+        "6": ["desktop-browser-cdp-and-vision-pure"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/browserBookmarks.test.ts",
@@ -1181,9 +1408,15 @@
         "persists across instances",
         "toggles and persists bar visibility"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-bookmarks"],
+        "2": ["desktop-browser-bookmarks"],
+        "3": ["desktop-browser-bookmarks"],
+        "4": ["desktop-browser-bookmarks"],
+        "5": ["desktop-browser-bookmarks"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/browserCaptureGeometry.test.ts",
@@ -1194,9 +1427,13 @@
         "composes page zoom with a panned and scaled mobile viewport",
         "keeps fractional edges and crops offscreen parts"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-pure-policy-and-preview"],
+        "2": ["desktop-browser-pure-policy-and-preview"],
+        "3": ["desktop-browser-pure-policy-and-preview"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/browserHistory.test.ts",
@@ -1213,9 +1450,18 @@
         "returns [] on network failure",
         "returns [] for an empty query without fetching"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-history-partial"],
+        "2": ["desktop-browser-history-partial"],
+        "3": ["desktop-browser-history-partial"],
+        "4": ["desktop-browser-history-partial"],
+        "5": ["desktop-browser-history-partial"],
+        "6": ["desktop-browser-history-partial"],
+        "7": ["desktop-browser-history-partial"],
+        "9": ["desktop-browser-history-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/browserWorkflow.perf.test.ts",
@@ -1231,9 +1477,11 @@
       "domain": "src/main/browser",
       "digest": "c835aa6ae1427aa85814aa026bd6f7267e9520e4ab0ef92da4d0641dbf8f4333",
       "cases": ["reports a detach that the next command hides by reattaching"],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-tabs-panel-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/chromiumImportCrypto.test.ts",
@@ -1252,9 +1500,21 @@
         "rejects an empty payload",
         "rejects a payload that is not a whole number of AES blocks"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-chromium-import-pure"],
+        "2": ["desktop-browser-chromium-import-pure"],
+        "3": ["desktop-browser-chromium-import-pure"],
+        "4": ["desktop-browser-chromium-import-pure"],
+        "5": ["desktop-browser-chromium-import-pure"],
+        "6": ["desktop-browser-chromium-import-pure"],
+        "7": ["desktop-browser-chromium-import-pure"],
+        "8": ["desktop-browser-chromium-import-pure"],
+        "9": ["desktop-browser-chromium-import-pure"],
+        "10": ["desktop-browser-chromium-import-pure"],
+        "11": ["desktop-browser-chromium-import-pure"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/clientPdfPreview.test.ts",
@@ -1265,9 +1525,13 @@
         "cleans up after a failed viewer open",
         "refuses non-PDF bytes before opening anything"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-pure-policy-and-preview"],
+        "2": ["desktop-browser-pure-policy-and-preview"],
+        "3": ["desktop-browser-pure-policy-and-preview"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/localFontPermissions.test.ts",
@@ -1277,9 +1541,12 @@
         "allows only the registered main frame at %s",
         "denies other local files, changed origins, navigation, destroyed renderers and null owners"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-policy-partial"],
+        "2": ["desktop-browser-policy-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/mcp/toolRegistry.test.ts",
@@ -1307,9 +1574,30 @@
         "passes compact snapshot options through to the page snapshot",
         "passes ranked find options through to accessibility search"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-mcp-tools-pure"],
+        "2": ["desktop-browser-mcp-tools-pure"],
+        "3": ["desktop-browser-mcp-tools-pure"],
+        "4": ["desktop-browser-mcp-tools-pure"],
+        "5": ["desktop-browser-mcp-tools-pure"],
+        "6": ["desktop-browser-mcp-tools-pure"],
+        "7": ["desktop-browser-mcp-tools-pure"],
+        "8": ["desktop-browser-mcp-tools-pure"],
+        "9": ["desktop-browser-mcp-tools-pure"],
+        "10": ["desktop-browser-mcp-tools-pure"],
+        "11": ["desktop-browser-mcp-tools-pure"],
+        "12": ["desktop-browser-mcp-tools-pure"],
+        "13": ["desktop-browser-mcp-tools-pure"],
+        "14": ["desktop-browser-mcp-tools-pure"],
+        "15": ["desktop-browser-mcp-tools-pure"],
+        "16": ["desktop-browser-mcp-tools-pure"],
+        "17": ["desktop-browser-mcp-tools-pure"],
+        "18": ["desktop-browser-mcp-tools-pure"],
+        "19": ["desktop-browser-mcp-tools-pure"],
+        "20": ["desktop-browser-mcp-tools-pure"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/mcp/tools/perform.test.ts",
@@ -1328,9 +1616,21 @@
         "omits observation when requested",
         "publishes one canonical shared command schema and retains previous Chrome names"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-mcp-tools-pure"],
+        "2": ["desktop-browser-mcp-tools-pure"],
+        "3": ["desktop-browser-mcp-tools-pure"],
+        "4": ["desktop-browser-mcp-tools-pure"],
+        "5": ["desktop-browser-mcp-tools-pure"],
+        "6": ["desktop-browser-mcp-tools-pure"],
+        "7": ["desktop-browser-mcp-tools-pure"],
+        "8": ["desktop-browser-mcp-tools-pure"],
+        "9": ["desktop-browser-mcp-tools-pure"],
+        "10": ["desktop-browser-mcp-tools-pure"],
+        "11": ["desktop-browser-mcp-tools-pure"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/permissions.test.ts",
@@ -1361,9 +1661,32 @@
         "denies permissions outside the allow-list",
         "enforces main-app identity and main-frame URL on both checks and requests"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-policy-partial"],
+        "2": ["desktop-browser-policy-partial"],
+        "3": ["desktop-browser-policy-partial"],
+        "4": ["desktop-browser-policy-partial"],
+        "5": ["desktop-browser-policy-partial"],
+        "6": ["desktop-browser-policy-partial"],
+        "7": ["desktop-browser-policy-partial"],
+        "8": ["desktop-browser-policy-partial"],
+        "9": ["desktop-browser-policy-partial"],
+        "10": ["desktop-browser-policy-partial"],
+        "11": ["desktop-browser-policy-partial"],
+        "12": ["desktop-browser-policy-partial"],
+        "13": ["desktop-browser-policy-partial"],
+        "14": ["desktop-browser-policy-partial"],
+        "15": ["desktop-browser-policy-partial"],
+        "16": ["desktop-browser-policy-partial"],
+        "17": ["desktop-browser-policy-partial"],
+        "18": ["desktop-browser-policy-partial"],
+        "19": ["desktop-browser-policy-partial"],
+        "21": ["desktop-browser-policy-partial"],
+        "22": ["desktop-browser-policy-partial"],
+        "23": ["desktop-browser-policy-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/picker/pickerScript.test.ts",
@@ -1388,9 +1711,13 @@
         "keeps the app product token before Chrome (Google rejects a bare Chrome UA from an embedded browser)",
         "preserves a channel-suffixed app token such as Poracode Nightly"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-pure-policy-and-preview"],
+        "2": ["desktop-browser-pure-policy-and-preview"],
+        "3": ["desktop-browser-pure-policy-and-preview"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/computer-use/ComputerUseActivityTracker.test.ts",
@@ -1545,9 +1872,10 @@
     {
       "source": "src/main/desktopAppLifecycle.test.ts",
       "domain": "src/main",
-      "digest": "21bb2fa146fb4ebd6875cca444f8746d81a812d940a08edcab55743c62c1bc84",
+      "digest": "5786240bb3ddf424d387979e4a500cfb13c830de44a280a1d6e7438093ced9fa",
       "cases": [
         "restarts the supervisor for new contents, not for other file changes",
+        "prevents a second quit while backend cleanup is pending",
         "takes the UI off screen first and quits only after the shutdown joined",
         "still quits when a shutdown participant never settles",
         "still exits when a teardown step throws after the UI left",
@@ -1558,7 +1886,10 @@
         "ignores a Dock click while the app is quitting",
         "brings the main window back while the app is running",
         "focuses an active Blood Frontend on activate instead of opening Electron",
-        "disposes the Blood Frontend child during before-quit shutdown"
+        "disposes the Blood Frontend child during before-quit shutdown",
+        "reads the delegated tray labels from the selected Blood catalog and tolerates older packages",
+        "keeps Electron-only tray text in sync with all non-English renderer catalogs",
+        "discards obsolete tray catalog completions on a live language switch"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -1567,14 +1898,17 @@
     {
       "source": "src/main/desktopAppReady.test.ts",
       "domain": "src/main",
-      "digest": "632b263e4a662e1dcea763b667f7fa7af1c865f42689c1e93d4dc12dba7a0c9b",
+      "digest": "aa635d87583d8bdcb57e2bf977997b3a580bae5b062e98013acbcc36c03b3b80",
       "cases": [
         "fetches managed loopback bootstrap and passes pairingUrl to bloodFrontend.launch",
         "falls back cleanly to Electron and latches fallback when getManagedLoopbackBootstrap rejects",
         "falls back cleanly to Electron and latches fallback when bootstrap returns %s",
         "honors Show queued during a failed hidden bootstrap",
         "does not launch or open a fallback window if the app starts quitting while fetching bootstrap",
-        "keeps --start-hidden post-ready fallback hidden when never shown, and focuses when user requested show"
+        "keeps --start-hidden post-ready fallback hidden when never shown, and focuses when user requested show",
+        "joins delegated retirement before an update",
+        "recovers a visible Electron fallback when install fails after delegated retirement",
+        "refreshes the tray on entering a download but only streams subsequent ticks to Blood"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -1583,7 +1917,7 @@
     {
       "source": "src/main/desktopAppShell.test.ts",
       "domain": "src/main",
-      "digest": "d7b4d6e0491dcc002498c26e23ae35764ed5715ef5548d060ece603aa474d915",
+      "digest": "d6c1078eada93e8edfc13afe285f5b565b402aab1df83780a7a1fd58144dbe5f",
       "cases": [
         "seeds the cache from native-shell startup and never re-reads on thread events",
         "falls back to one read when a reaction runs before the shell seeds the cache",
@@ -1599,7 +1933,8 @@
         "unlocks the shell without starting the optional frontend probe",
         "authorizes a fresh os-native key for a promoted database root on the real OS store",
         "seals mock-agent credstore records into a disposable vault inside the owned root",
-        "does not authorize an unclaimed database that still carries a secret-key file"
+        "does not authorize an unclaimed database that still carries a secret-key file",
+        "propagates committed locale changes to the desktop tray"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -2524,7 +2859,7 @@
     {
       "source": "src/main/tray.test.ts",
       "domain": "src/main",
-      "digest": "9ca1963191bff641513a44b65ee12046bc3512f10f3a6d4d5f31d54148405460",
+      "digest": "9a070c6c24cf3efc9d1ace9213d107943e383af95b78dddd9f0b4c2bc55d9a36",
       "cases": [
         "prefers the nightly icon in dev nightly builds",
         "uses the stable icon in dev stable builds",
@@ -2532,6 +2867,7 @@
         "falls back to the moon glyph when the ink variant is missing",
         "swaps the tray glyph when the shell theme flips and unregisters on destroy",
         "falls back to no tray when the icon is missing",
+        "places updates before Exit and only rebuilds for visible changes",
         "adds a quick composer entry with the registered shortcut",
         "shows unread and recent threads and opens the selected thread",
         "uses the macOS template glyph without resizing"
@@ -2543,9 +2879,15 @@
     {
       "source": "src/main/updates/autoUpdater.test.ts",
       "domain": "src/main/updates",
-      "digest": "a7a5ceabe77e62bd5525236e1ebdc7367fcac427fd793df33bfbd798909cee8d",
+      "digest": "a444c2fedc3389b8549f9451818a8671ca356be5a6209558f7559399da4aadf2",
       "cases": [
         "retains safe cause fields for an unexpected emitted failure without its payload",
+        "initializes before an early %s",
+        "settles an inactive updater and keeps a previous good stage",
+        "normalizes invalid progress before any subscriber receives it",
+        "rolls back a failed install (%s) and reports sanitized diagnostics",
+        "blocks overlapping actions and cancels a pending restart on manual quit",
+        "waits exactly once for the delegated window to close",
         "runs the install hook before quitAndInstall",
         "keeps automatic delivery controller-owned and installs on app quit",
         "retries a stalled differential download as a full download",
@@ -2623,9 +2965,16 @@
         "keeps the stored snapshot when no auth cookie applies to the provider URL",
         "stops mirroring after the returned stop function runs"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-usage-login-partial"],
+        "2": ["desktop-usage-login-partial"],
+        "3": ["desktop-usage-login-partial"],
+        "4": ["desktop-usage-login-partial"],
+        "5": ["desktop-usage-login-partial"],
+        "6": ["desktop-usage-login-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/usageLogin/UsageLoginManager.test.ts",
@@ -2651,9 +3000,22 @@
         "keeps an approved page off-screen for the configured interval and releases it on sign-out",
         "requires a linked matching account, focus and enabled usage, and stops on unlink"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-usage-login-partial"],
+        "4": ["desktop-usage-login-partial"],
+        "6": ["desktop-usage-login-partial"],
+        "7": ["desktop-usage-login-partial"],
+        "8": ["desktop-usage-login-partial"],
+        "9": ["desktop-usage-login-partial"],
+        "10": ["desktop-usage-login-partial"],
+        "11": ["desktop-usage-login-partial"],
+        "12": ["desktop-usage-login-partial"],
+        "13": ["desktop-usage-login-partial"],
+        "14": ["desktop-usage-login-partial"],
+        "15": ["desktop-usage-login-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/usageLogin/aiStudioBalance.test.ts",
@@ -2664,9 +3026,13 @@
         "parses only eligible GCP credit amounts",
         "rejects other origins, missing accounts, and destroyed pages"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-usage-login-partial"],
+        "2": ["desktop-usage-login-partial"],
+        "3": ["desktop-usage-login-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/usageLogin/reloadBalance.test.ts",
@@ -2676,9 +3042,12 @@
         "waits for a new document and its delayed payment widget",
         "stops on %s without reading the old document"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-usage-login-partial"],
+        "2": ["desktop-usage-login-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/userDataPath.test.ts",
@@ -5240,6 +5609,18 @@
       "status": "planned"
     },
     {
+      "source": "src/renderer/bootstrap.pairing.test.ts",
+      "domain": "src/renderer",
+      "digest": "1af54e874aac3b7a6d284834ba22f36fc09ccae38d3dddf0b2358df0246d01aa",
+      "cases": [
+        "scrubs before exchange and accepts Retry and replacement links without a reload",
+        "uses the last pre-mount link and coalesces in-flight replacements without stale Retry"
+      ],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
+    },
+    {
       "source": "src/renderer/bridge.test.ts",
       "domain": "src/renderer",
       "digest": "7022b02c957ab464e4de41a2cca44970f78574c7e3798ebe88b0a392e3233c23",
@@ -5624,6 +6005,17 @@
         "reports no bridge on a preload-less surface without installing a runtime",
         "reads the Electron shell fact from the preload bridge, runtime installed or not",
         "reads a browser-only bridge through hasAnyClientBridge without an Electron shell"
+      ],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
+    },
+    {
+      "source": "src/renderer/commands/CommandPalette.chromium.test.tsx",
+      "domain": "src/renderer/commands",
+      "digest": "a2f432a6dae9b00712cb3283fc25003115968a37bd323d6f7f505bde5fc4fc5a",
+      "cases": [
+        "paints Search above Home on the first compact frame when already opened by shortcut"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -6439,6 +6831,20 @@
       "status": "verified"
     },
     {
+      "source": "src/renderer/components/common/PickerDismissal.chromium.test.tsx",
+      "domain": "src/renderer/components/common",
+      "digest": "a7824a3ac19209993ca802797bff458d51f64295562d9ada8ef7d2c2a55867cc",
+      "cases": [
+        "tabs once per trigger and dismisses New crew and Effort from a focused option",
+        "shows keyboard focus on compact actions and leaves disabled sheet rows unchanged",
+        "uses the row hover color on compact headers and leaves pending buttons unchanged",
+        "cancels a keyboard reorder with Escape before dismissing the model picker"
+      ],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
+    },
+    {
       "source": "src/renderer/components/common/PixelLoader.test.tsx",
       "domain": "src/renderer/components/common",
       "digest": "eaacb47d39a64bcb79ca655fb1939922985c401e772024c4aaa4304b1ffdbd73",
@@ -6621,7 +7027,7 @@
     {
       "source": "src/renderer/components/common/ProviderModelMenu/ProviderModelMenu.shortcuts.test.tsx",
       "domain": "src/renderer/components/common",
-      "digest": "d394dbb451c4df583b46c94956979d383f26d1ca2b9f258e2ef73002da683a1d",
+      "digest": "c4f64a32a11f84c9a4d679acfc71aeb755e8d06fa79bd2ce6ecb7ad47826c66a",
       "cases": [
         "reorders favorites immediately and retains the order after reopening without selecting a model",
         "reorders locked-provider favorites in saved order",
@@ -6632,6 +7038,7 @@
         "keeps a canceled drag and an unchanged drop from persisting or selecting",
         "isolates handle activation and favorite keyboard actions from model selection",
         "allows Escape on a focused reorder handle to dismiss the picker",
+        "delivers an unhandled Escape to the document drag sensor before picker dismissal",
         "keeps the picker open when the drag sensor has handled Escape",
         "keeps the drag source mounted when scrolling to distant favorite targets",
         "places favorite and recent provider icons before labels and removes selected checkmarks",
@@ -6907,11 +7314,12 @@
     {
       "source": "src/renderer/components/common/ResponsiveMenuSurface.test.tsx",
       "domain": "src/renderer/components/common",
-      "digest": "bda19b762176329acb210f5e927bd45ed89bf9838530ac1d8482616364d6c7a7",
+      "digest": "c5e81e37bce4ef1d63f50e2d739b4452219631fdf2e9cc5e14a560fcd89c752f",
       "cases": [
         "keeps %s menus anchored despite a narrow or coarse pointer media query",
         "keeps drawers available to ordinary remote clients without desktop pointer media",
-        "forwards fullScreen to the mobile BottomSheet and reports expanded=true to children"
+        "forwards fullScreen to the mobile BottomSheet and reports expanded=true to children",
+        "keeps one %s button as the trigger and Escape focus target"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -6950,8 +7358,12 @@
     {
       "source": "src/renderer/components/common/WelcomeAppIcon.styles.test.ts",
       "domain": "src/renderer/components/common",
-      "digest": "a4afe7c9e02e0d1024d3a03c8ddcc614a1a2bf07a00f147825b77bb90bedbef5",
-      "cases": ["pauses the ring's infinite movers when the window is hidden or unfocused"],
+      "digest": "050efc2f7baa3c4caf72c9abb2b64be8f3a822f7c427c8bdcdf59d98ec45ba39",
+      "cases": [
+        "restricts %s to a composited property",
+        "screen-blends the stationary mask and second arc and skips the re-entry delay",
+        "pauses %s in the background and stops it for reduced motion"
+      ],
       "mapped": {},
       "verifiedCases": 0,
       "status": "planned"
@@ -17870,7 +18282,7 @@
     {
       "source": "src/renderer/components/thread/ThreadComposer.test.tsx",
       "domain": "src/renderer/components/thread",
-      "digest": "65348a4e8fe059ff73c9785c7479fa07533c2f45cc3787231dfd4b9dad13f7ce",
+      "digest": "dfd3222ab601ded77366243eb173a3cf16883e59c4a8c8e1554dbdb1bf87d27a",
       "cases": [
         "mounts the voice button only in the visible toolbar so its shared ref is the live one",
         "keeps Fast visible while moving lower-priority mobile controls into overflow",
@@ -17903,6 +18315,7 @@
         "takes the empty composer's send slot",
         "gives way to Stop while a turn runs",
         "purges multi-property react-aria transition tracking when unmounted mid-transition",
+        "leaves keyboard dismissal on the only model trigger after the close frame",
         "does not dismiss a reopened toolbar menu when a prior close focus-return rAF flushes",
         "does not steal focus from another overlay opened before the close rAF flushes, while still refocusing on normal close"
       ],
@@ -24643,7 +25056,7 @@
     {
       "source": "src/renderer/state/globalTerminalStore.test.ts",
       "domain": "src/renderer/state",
-      "digest": "bfe1b15ada756550de7d7f0a5b97b625c35807f9fa70c88c76e0568ada175c7d",
+      "digest": "7fcf61ba48a43e05776bc1ab7a91bdbb10641e82c7b49d9e4475dfb865e65b9a",
       "cases": [
         "allocates the first tab lazily and preserves tabs and selection when reopened",
         "starts each measured tab at native home and keeps its shell across repeated opens",
@@ -24655,22 +25068,30 @@
         "removes only owned shells, clears their launch marks and selects a remaining tab",
         "never spawns a removed tab after the shared home lookup resolves",
         "waits for a pending spawn before closing a removed tab",
-        "still cleans up a removed tab after its pending start rejects"
+        "still cleans up a removed tab after its pending start rejects",
+        "starts a single independent home split and closes both shells with their tab",
+        "keeps the active store snapshot for either pane and closes a split by tab id",
+        "closes a split only after its pending launch settles (reject %s)",
+        "removes just the surviving split when its main shell has already exited"
       ],
       "mapped": {
-        "2": ["reviewed-pty-tabs"],
-        "3": ["reviewed-pty-tabs"],
-        "4": ["reviewed-pty-tabs"],
-        "5": ["reviewed-pty-tabs"],
-        "8": ["reviewed-pty-tabs"],
-        "9": ["reviewed-pty-tabs"],
-        "10": ["reviewed-pty-tabs"],
-        "11": ["reviewed-pty-tabs"],
-        "1": ["reviewed-terminal-tabs"],
-        "6": ["reviewed-terminal-tabs"],
-        "7": ["reviewed-terminal-tabs"]
+        "2": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "3": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "4": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "5": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "8": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "9": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "10": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "11": ["reviewed-pty-tabs", "reviewed-b-terminal_tabs"],
+        "1": ["reviewed-terminal-tabs", "reviewed-b-terminal_tabs"],
+        "6": ["reviewed-terminal-tabs", "reviewed-b-terminal_tabs"],
+        "7": ["reviewed-terminal-tabs", "reviewed-b-terminal_tabs"],
+        "12": ["reviewed-b-terminal_tabs"],
+        "13": ["reviewed-b-terminal_tabs"],
+        "14": ["reviewed-b-terminal_tabs"],
+        "15": ["reviewed-b-terminal_tabs"]
       },
-      "verifiedCases": 11,
+      "verifiedCases": 15,
       "status": "verified"
     },
     {
@@ -25247,7 +25668,7 @@
     {
       "source": "src/renderer/state/managedRootCatalog/threadRemoval.integration.test.ts",
       "domain": "src/renderer/state/managedRootCatalog",
-      "digest": "ba69b6ade1229ca019bf488eeb029ab3fb7098e3e4bf591aff888ed7726eaeba",
+      "digest": "dc06469229a5c6c1c1ccf8cbefa217a7cc7a27924e5921b0082ae0d7491f78c8",
       "cases": [
         "deletes %s selected threads while preserving a worktree with an unloaded archived sibling",
         "still rejects explicit worktree deletion when an unloaded sibling remains",
@@ -28111,6 +28532,15 @@
       "status": "partial"
     },
     {
+      "source": "src/renderer/state/remoteServers/transportFactories.test.ts",
+      "domain": "src/renderer/state/remoteServers",
+      "digest": "046f0dac116eba412c8d5ccfc0ea346783b21b7fd43967792f757097507e6e6f",
+      "cases": ["validates the %s host descriptor", "still rejects invalid descriptors %j"],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
+    },
+    {
       "source": "src/renderer/state/remoteServers/useReachableProjectFilter.test.ts",
       "domain": "src/renderer/state/remoteServers",
       "digest": "d0e1a44936a086af104032de74e4faf4dab774493e27ab34c71d2e0aa7be94ca",
@@ -29768,7 +30198,7 @@
     {
       "source": "src/renderer/theme/baseControlStyles.test.ts",
       "domain": "src/renderer/theme",
-      "digest": "f6fb629851e42a4f64c9953dd1c817711405fe34d1dcb5be5c29d568cf025ebe",
+      "digest": "424d049419b722f347ba11414ecefb1a45a3abe9920f47a34b0319cd25183e76",
       "cases": [
         "clears native titlebar inset on the desktop web client",
         "keeps neutral button variants on the theme foreground",
@@ -29799,6 +30229,8 @@
         "keeps dark sidebar selection, glass override, and compact press tokens scoped",
         "defers bottom-sheet enter keyframes until the backdrop is revealed",
         "stacks bottom sheets at HeroUI's overlay z-index level",
+        "scopes both compact focus selectors and keeps the desktop active wash",
+        "keeps menu search off the rows and shares the sidebar field surface",
         "styles mobile drawer separators, split active rows, and search capsule cleanly",
         "hides header swap outgoing ghosts under prefers-reduced-motion",
         "defines right window-controls clearance and narrow hover-reveal rules",
@@ -31094,12 +31526,13 @@
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.test.tsx",
       "domain": "src/renderer/views/FileEditorOverlay",
-      "digest": "1f7e510b148d79218f39ab950661d15ffad499ca5e56e0afae883fcc84d4e70e",
+      "digest": "bd40a7cce64924744433d20fe13374b09cb80c5bc4c0d92716e1f5e14187645e",
       "cases": [
         "closes and clears search when the input blurs",
         "closes and clears search when iOS hides the keyboard without blurring",
         "puts file creation in the bottom-right add menu",
         "keeps non-empty search open on blur and closes it on mobile back",
+        "uses only the foreground utility for selected and open files",
         "omits folder chevrons on compact rows while preserving desktop chevrons"
       ],
       "mapped": {
@@ -31107,7 +31540,7 @@
         "2": ["tree-ops-projecttreeview-partial"],
         "3": ["tree-ops-projecttreeview-partial"],
         "4": ["tree-ops-projecttreeview-partial"],
-        "5": ["tree-ops-projecttreeview-partial"]
+        "6": ["tree-ops-projecttreeview-partial"]
       },
       "verifiedCases": 0,
       "status": "partial"
@@ -31518,6 +31951,18 @@
       },
       "verifiedCases": 4,
       "status": "verified"
+    },
+    {
+      "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileRow.test.tsx",
+      "domain": "src/renderer/views/GitReviewOverlay",
+      "digest": "c616a35263ef027be79257485061f92160c2b4a52befcda1ae5db174b52c818a",
+      "cases": [
+        "restores the revert action after Escape without editing the file",
+        "leaves focus on an input reached before the restore frame"
+      ],
+      "mapped": {},
+      "verifiedCases": 0,
+      "status": "planned"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.test.tsx",
@@ -32020,22 +32465,26 @@
     {
       "source": "src/renderer/views/GlobalTerminalPanel/GlobalTerminalPanel.test.tsx",
       "domain": "src/renderer/views/GlobalTerminalPanel",
-      "digest": "f932aeccd1b331b02caceba27f433d1696bbf05d5abdf213c80896b8202328ec",
+      "digest": "496eb39e24fe2c2fe4aea966fadb428ffed6c6edf000a735d25c1ae12198ab14",
       "cases": [
         "uses the existing bottom terminal layout and tab actions",
         "uses the existing right terminal layout without a duplicate header",
         "closes only the selected shell and hides the panel after its last tab",
         "preserves a project panel when the last hidden home shell exits",
-        "requests focus after startup while respecting other inputs (%s)"
+        "requests focus after startup while respecting other inputs (%s)",
+        "keeps the surviving pane after either PTY exits (main first %s)",
+        "wires both split actions to the selected home tab"
       ],
       "mapped": {
-        "1": ["reviewed-pty-panel"],
-        "2": ["reviewed-pty-panel"],
-        "3": ["reviewed-pty-panel"],
-        "4": ["reviewed-pty-panel"],
-        "5": ["reviewed-b-terminal_tabs"]
+        "1": ["reviewed-pty-panel", "reviewed-b-terminal_tabs"],
+        "2": ["reviewed-pty-panel", "reviewed-b-terminal_tabs"],
+        "3": ["reviewed-pty-panel", "reviewed-b-terminal_tabs"],
+        "4": ["reviewed-pty-panel", "reviewed-b-terminal_tabs"],
+        "5": ["reviewed-b-terminal_tabs"],
+        "6": ["reviewed-b-terminal_tabs"],
+        "7": ["reviewed-b-terminal_tabs"]
       },
-      "verifiedCases": 5,
+      "verifiedCases": 7,
       "status": "verified"
     },
     {
@@ -32863,7 +33312,7 @@
     {
       "source": "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.test.tsx",
       "domain": "src/renderer/views/MainView",
-      "digest": "eccd1c07e6bc72dd86a0313d3ee7b3f318b5521877cf168bbff133d78aa0d0f0",
+      "digest": "c83899bb9b3e72a572888635ba937e57945cdb0f43d48c4839b75b7dae853f6f",
       "cases": [
         "shows the project and worktree scope in the header",
         "renders project-independent tabs with the same %s layout controls",
@@ -33588,7 +34037,7 @@
     {
       "source": "src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.test.tsx",
       "domain": "src/renderer/views/MainView",
-      "digest": "f2efb6396a1dd17307adaf35d452b33eb0285ed02c3b9fa2ca10609e8f318c97",
+      "digest": "7cf242329b70d5212e1a9e4a295c363be32337347a0c6e427ce37c51c9c2f797",
       "cases": [
         "moves the hosting machine into a connection tooltip while preserving the selected label",
         "lists a project on several environments as one row that toggles every environment",
@@ -33635,6 +34084,7 @@
         "dismisses both menus on a press outside them",
         "swallows the overflow press so the row neither toggles nor takes focus",
         "dismisses through its backdrop without disturbing the filter",
+        "lets Git consume its own Escape before closing project actions",
         "peels the stack top-down on Escape, wherever focus sits",
         "offers no overflow button for the Home project",
         "renders All workspaces and workspace rows in the mobile filter drawer and highlights when filtered"
@@ -33820,10 +34270,6 @@
           "workspace-picker-sidebarprojectfilter-partial",
           "m2c2-harvest-workspace-picker-filter"
         ],
-        "46": [
-          "workspace-picker-sidebarprojectfilter-partial",
-          "m2c2-harvest-workspace-picker-filter"
-        ],
         "47": [
           "workspace-picker-sidebarprojectfilter-partial",
           "m2c2-harvest-workspace-picker-filter"
@@ -33831,10 +34277,14 @@
         "48": [
           "workspace-picker-sidebarprojectfilter-partial",
           "m2c2-harvest-workspace-picker-filter"
+        ],
+        "49": [
+          "workspace-picker-sidebarprojectfilter-partial",
+          "m2c2-harvest-workspace-picker-filter"
         ]
       },
       "verifiedCases": 48,
-      "status": "verified"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectHeader.test.tsx",

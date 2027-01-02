@@ -1,0 +1,416 @@
+/// Streamable HTTP MCP ingress (`127.0.0.1`) with fail-closed policy defaults,
+/// session-scope grants, per-thread tool restrictions, runtime policy abort, and
+/// JSON-RPC 2.0 single & batch dispatch matching `BrowserMcpIngress.ts` & `ChromeMcpIngress.ts`.
+namespace shell_desktop
+
+pub const MCP_PROTOCOL_VERSION: str = "2025-03-26"
+pub const MCP_MAX_BODY_BYTES: u64 = 1048576
+
+@derive(Eq)
+pub struct McpSessionGrant {
+    pub token: str
+    pub thread_id: str
+    pub title: str
+    pub disabled_tools: Vec<str> = []
+    pub active: bool = true
+}
+
+@derive(Eq)
+pub struct McpIngressAuthContext {
+    pub thread_id: Option<str> = .None
+    pub title: Option<str> = .None
+    pub disabled_tools: Vec<str> = []
+    pub allow_eval: bool = false
+    pub allow_data_access: bool = false
+    pub is_grant: bool = false
+    pub grant_token: str = ""
+}
+
+pub struct McpHttpRequest {
+    pub method: str
+    pub path: str
+    pub host: str
+    pub authorization: str = ""
+    pub x_poracode_token: str = ""
+    pub duplicate_auth: bool = false
+    pub session_scope: bool = false
+    pub body: str = ""
+}
+
+@derive(Eq)
+pub struct McpHttpResponse {
+    pub status: u64
+    pub body: str
+    pub allow: str = ""
+}
+
+/// Core state machine shared by `BrowserMcpIngress` (`server_id = "browser"`)
+/// and `ChromeMcpIngress` (`server_id = "chrome"`). Fail-closed by default:
+/// `allow_eval = false` and `allow_data_access = false`.
+pub struct StreamableMcpIngress {
+    pub server_id: str
+    pub server_version: str = "2.0.0"
+    pub port: u64 = 0
+    pub master_token: str = ""
+    pub instructions: str = ""
+    pub tools: Vec<McpToolSpec> = []
+    pub server_disabled: bool = false
+    pub global_disabled_tools: Vec<str> = []
+    pub allow_eval: bool = false
+    pub allow_data_access: bool = false
+    pub policy_generation: u64 = 1
+    pub grants: Vec<McpSessionGrant> = []
+    pub released_threads: Vec<str> = []
+    pub disposed: bool = false
+}
+
+priv fn mcp_ingress_new(
+    server_id: str,
+    port: u64,
+    instructions: str,
+    tools: Vec<McpToolSpec>,
+) -> Option<StreamableMcpIngress> needs { transport_native.Network } {
+    let raw = [0u8; 32]
+    if (try transport_native.random(mut raw)).is_err() { return .None }
+    .Some(StreamableMcpIngress {
+        server_id: server_id.clone(), port, master_token: std.enc.hex_str(raw)
+        instructions: instructions.clone(), tools: tools.clone()
+    })
+}
+
+priv fn is_valid_mcp_host(host: str, port: u64) -> bool {
+    let low = std.text.ascii_lower_str(host.trim())
+    low == "127.0.0.1:$port" || low == "localhost:$port" || low == "[::1]:$port"
+}
+
+priv fn normalize_disabled_tool_entry(raw: str) -> str {
+    let trimmed = raw.trim()
+    let stripped = if trimmed.starts_with("chrome_") {
+        trimmed[7..trimmed.len()].clone()
+    } else {
+        trimmed.clone()
+    }
+    normalize_browser_tool_name(stripped)
+}
+
+priv fn push_unique_disabled(mut list: Vec<str>, raw: str) {
+    let norm = normalize_disabled_tool_entry(raw)
+    if !norm.is_empty() && !list.contains(norm) { list.push(move norm) }
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= 48 && b <= 57 { return .Some(b - 48) }
+    if b >= 65 && b <= 70 { return .Some(b - 55) }
+    if b >= 97 && b <= 102 { return .Some(b - 87) }
+    .None
+}
+
+priv fn url_decode_query_value(raw: str) -> str {
+    let out: Vec<u8> = []
+    let i = 0u64
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == 43 { // '+'
+            out.push(32)
+            i += 1
+        } else if b == 37 && i + 2 < raw.len() {
+            if hex_val(raw.byte(i + 1)) is .Some(hi) && hex_val(raw.byte(i + 2)) is .Some(lo) {
+                out.push((hi << 4) | lo)
+                i += 3
+                continue
+            }
+            out.push(b)
+            i += 1
+        } else {
+            out.push(b)
+            i += 1
+        }
+    }
+    match try std.text.from_utf8(out) { .Ok(s) => move s, .Err(_) => raw.clone() }
+}
+
+priv fn parse_master_query_params(path: str) -> (Option<str>, Option<str>, Vec<str>) {
+    let thread_id: Option<str> = .None
+    let title: Option<str> = .None
+    let disabled: Vec<str> = []
+    let .Ok(q) = try path.find("?") else { return (move thread_id, move title, move disabled) }
+    let query = path[q + 1..path.len()].clone()
+    let query = if (try query.find("#")) is .Ok(h) { query[0..h].clone() } else { move query }
+    for pair in query.split("&") {
+        if pair.is_empty() { continue }
+        let (k, v) = if (try pair.find("=")) is .Ok(eq) {
+            (pair[0..eq].clone(), url_decode_query_value(pair[eq + 1..pair.len()].clone()))
+        } else {
+            (pair.clone(), "")
+        }
+        if k == "thread" && !v.is_empty() { thread_id = .Some(move v) }
+        else if k == "title" && !v.is_empty() { title = .Some(move v) }
+        else if k == "disable" {
+            for item in v.split(",") { push_unique_disabled(mut disabled, item) }
+        }
+    }
+    (move thread_id, move title, move disabled)
+}
+
+priv fn mcp_ingress_set_tool_restrictions(mut m: StreamableMcpIngress, disabled: bool, tools: [str]) {
+    m.server_disabled = disabled
+    let next: Vec<str> = []
+    for t in tools { push_unique_disabled(mut next, t) }
+    m.global_disabled_tools = move next
+    m.policy_generation += 1
+}
+
+/// Turning `allow_eval` or `allow_data_access` from true -> false bumps
+/// `policy_generation` to abort in-flight operations immediately.
+priv fn mcp_ingress_set_allow_eval(mut m: StreamableMcpIngress, allow: bool) {
+    if m.allow_eval && !allow { m.policy_generation += 1 }
+    m.allow_eval = allow
+}
+
+priv fn mcp_ingress_set_allow_data_access(mut m: StreamableMcpIngress, allow: bool) {
+    if m.allow_data_access && !allow { m.policy_generation += 1 }
+    m.allow_data_access = allow
+}
+
+/// Issue a streaming session-scope grant bound to thread identity & disabled tools.
+priv fn mcp_ingress_issue_grant(
+    mut m: StreamableMcpIngress,
+    thread_id: str,
+    title: str,
+    disabled_tools: [str],
+) -> Option<str> needs { transport_native.Network } {
+    if m.disposed { return .None }
+    let raw = [0u8; 32]
+    if (try transport_native.random(mut raw)).is_err() { return .None }
+    let tok = std.enc.hex_str(raw)
+    let dt: Vec<str> = []
+    for t in disabled_tools { push_unique_disabled(mut dt, t) }
+    m.grants.push(McpSessionGrant {
+        token: tok.clone(), thread_id: thread_id.clone(), title: title.clone(), disabled_tools: move dt
+    })
+    .Some(move tok)
+}
+
+priv fn mcp_ingress_revoke_grant(mut m: StreamableMcpIngress, token: str) -> Option<str> {
+    let released: Option<str> = .None
+    let next: Vec<McpSessionGrant> = []
+    for g in m.grants {
+        if g.token == token {
+            released = .Some(g.thread_id.clone())
+        } else {
+            next.push(g.clone())
+        }
+    }
+    m.grants = move next
+    if released is .Some(tid) {
+        let still_held = false
+        for g in m.grants {
+            if g.active && g.thread_id == tid { still_held = true; break }
+        }
+        if !still_held { m.released_threads.push(tid.clone()) }
+        m.policy_generation += 1
+        return .Some(move tid)
+    }
+    .None
+}
+
+priv fn mcp_ingress_dispose(mut m: StreamableMcpIngress) {
+    m.disposed = true
+    for g in m.grants {
+        if !m.released_threads.contains(g.thread_id) {
+            m.released_threads.push(g.thread_id.clone())
+        }
+    }
+    m.grants.clear()
+    m.policy_generation += 1
+}
+
+priv fn extract_bearer(auth: str) -> Option<str> {
+    let trimmed = auth.trim()
+    if trimmed.len() <= 7 { return .None }
+    let prefix = std.text.ascii_lower_str(trimmed[0..7].clone())
+    if prefix != "bearer " { return .None }
+    .Some(trimmed[7..trimmed.len()].trim())
+}
+
+/// Authenticate an HTTP request: enforces loopback Host, rejects mixed auth
+/// headers, duplicate Authorization, re-grant attempts on a grant token, and
+/// unconditional full server disable (403).
+priv fn mcp_ingress_authenticate(
+    m: StreamableMcpIngress,
+    req: McpHttpRequest,
+) -> Result<McpIngressAuthContext, u64> needs { BrowserCrypto } {
+    if m.disposed { return .Err(503) }
+    if !is_valid_mcp_host(req.host, m.port) { return .Err(403) }
+    if req.duplicate_auth { return .Err(403) }
+    let bearer = extract_bearer(req.authorization)
+    let x_tok: Option<str> = if !req.x_poracode_token.trim().is_empty() { .Some(req.x_poracode_token.trim()) } else { .None }
+    if bearer.is_some() && x_tok.is_some() { return .Err(403) }
+    let provided = if bearer is .Some(b) { b } else if x_tok is .Some(x) { x } else { return .Err(401) }
+
+    if constant_time_str_equal(provided, m.master_token) {
+        if m.server_disabled { return .Err(403) }
+        let (q_thread, q_title, q_disabled) = parse_master_query_params(req.path)
+        let merged = m.global_disabled_tools.clone()
+        for t in q_disabled {
+            if !merged.contains(t) { merged.push(t.clone()) }
+        }
+        return .Ok(McpIngressAuthContext {
+            thread_id: move q_thread, title: move q_title
+            disabled_tools: move merged
+            allow_eval: m.allow_eval, allow_data_access: m.allow_data_access
+        })
+    }
+    if req.session_scope { return .Err(403) }
+    for g in m.grants {
+        if g.active && constant_time_str_equal(provided, g.token) {
+            if m.server_disabled { return .Err(403) }
+            let merged = m.global_disabled_tools.clone()
+            for t in g.disabled_tools {
+                if !merged.contains(t) { merged.push(t.clone()) }
+            }
+            return .Ok(McpIngressAuthContext {
+                thread_id: .Some(g.thread_id.clone()), title: .Some(g.title.clone())
+                disabled_tools: move merged
+                allow_eval: m.allow_eval, allow_data_access: m.allow_data_access
+                is_grant: true, grant_token: g.token.clone()
+            })
+        }
+    }
+    .Err(401)
+}
+
+priv fn mcp_ingress_is_tool_disabled(
+    m: StreamableMcpIngress,
+    ctx: McpIngressAuthContext,
+    raw_name: str,
+) -> bool {
+    let norm = normalize_disabled_tool_entry(raw_name)
+    ctx.disabled_tools.contains(norm) || m.server_disabled
+}
+
+priv fn mcp_error_tool_result(msg: str) -> McpToolResult {
+    McpToolResult { content: [McpContentItem { kind: "text", text: msg.clone() }], is_error: true }
+}
+
+priv fn is_valid_json_value(raw: str) -> bool {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return false }
+    let cur = std.json.Cursor.new(trimmed)
+    match try cur.raw() {
+        .Ok(b) => b.len() == trimmed.len()
+        .Err(_) => false
+    }
+}
+
+priv fn StreamableMcpIngress.handle_single_rpc(
+    m: StreamableMcpIngress,
+    ctx: McpIngressAuthContext,
+    msg_json: str,
+    dispatch_tool: (str, str, McpIngressAuthContext) -> McpToolResult,
+) -> Option<str> {
+    let cur = std.json.Cursor.new(msg_json)
+    let .Ok(method) = try cur.str_or("method", "") else { return .None }
+    let id_json = match try cur.get_field("id") {
+        .Ok(.Some(f)) => cursor_raw_or(f, "null")
+        _ => ""
+    }
+    if method == "notifications/initialized" || id_json.is_empty() { return .None }
+    if method == "initialize" {
+        let res = "{\"protocolVersion\":\"$MCP_PROTOCOL_VERSION\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":${std.json.encode(m.server_id)},\"version\":${std.json.encode(m.server_version)}},\"instructions\":${std.json.encode(m.instructions)}}"
+        return .Some("{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":$res}")
+    }
+    if method == "tools/list" {
+        let visible: Vec<McpToolSpec> = []
+        for spec in m.tools {
+            if !mcp_ingress_is_tool_disabled(m, ctx, spec.name) { visible.push(spec.clone()) }
+        }
+        return .Some("{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":{\"tools\":${std.json.encode(visible)}}}")
+    }
+    if method == "tools/call" {
+        let .Ok(params) = try cur.field("params") else {
+            return .Some("{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"error\":{\"code\":-32602,\"message\":\"Missing params\"}}")
+        }
+        let .Ok(raw_name) = try params.str_or("name", "") else {
+            return .Some("{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"error\":{\"code\":-32602,\"message\":\"Missing tool name\"}}")
+        }
+        let norm_name = normalize_disabled_tool_entry(raw_name)
+        if !is_known_browser_tool(norm_name) {
+            let err = mcp_error_tool_result("Unknown tool: $raw_name")
+            return .Some("{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":${std.json.encode(err)}}")
+        }
+        if mcp_ingress_is_tool_disabled(m, ctx, norm_name) {
+            let denied = mcp_error_tool_result("Tool disabled by Poracode: $raw_name")
+            return .Some("{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":${std.json.encode(denied)}}")
+        }
+        let args_json = match try params.get_field("arguments") {
+            .Ok(.Some(f)) => cursor_raw_or(f, "{}")
+            _ => "{}"
+        }
+        let args_cur = std.json.Cursor.new(args_json)
+        if tool_policy_violation(norm_name, args_cur, ctx.allow_eval, ctx.allow_data_access) is .Some(msg) {
+            let denied = mcp_error_tool_result(msg)
+            return .Some("{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":${std.json.encode(denied)}}")
+        }
+        if norm_name == "perform" {
+            if validate_perform_payload(args_json, ctx.disabled_tools.view_of(), ctx.allow_eval, ctx.allow_data_access) is .Err(msg) {
+                let denied = mcp_error_tool_result(msg)
+                return .Some("{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":${std.json.encode(denied)}}")
+            }
+        }
+        let result = dispatch_tool(norm_name, args_json, ctx)
+        return .Some("{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"result\":${std.json.encode(result)}}")
+    }
+    .Some("{\"jsonrpc\":\"2.0\",\"id\":$id_json,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}")
+}
+
+/// Handle a Streamable HTTP `/mcp` request (method validation, JSON parse validation, single or batch RPC).
+priv fn mcp_ingress_handle_http(
+    m: StreamableMcpIngress,
+    req: McpHttpRequest,
+    dispatch_tool: (str, str, McpIngressAuthContext) -> McpToolResult,
+) -> McpHttpResponse needs { BrowserCrypto } {
+    let base_path = strip_query_hash(req.path)
+    if base_path != "/mcp" {
+        return McpHttpResponse { status: 404, body: "{\"error\":\"Not found\"}" }
+    }
+    if !is_valid_mcp_host(req.host, m.port) {
+        return McpHttpResponse { status: 403, body: "{\"error\":\"Unauthorized\"}" }
+    }
+    let method = std.text.ascii_upper_str(req.method.trim())
+    if method == "OPTIONS" {
+        return McpHttpResponse { status: 204, body: "" }
+    }
+    if method != "POST" {
+        return McpHttpResponse { status: 405, body: "{\"error\":\"Method not allowed\"}", allow: "POST" }
+    }
+    if req.body.len() > MCP_MAX_BODY_BYTES {
+        return McpHttpResponse { status: 413, body: "{\"error\":\"Payload too large\"}" }
+    }
+    let ctx = match mcp_ingress_authenticate(m, req) {
+        .Ok(c) => move c
+        .Err(code) => return McpHttpResponse { status: code, body: "{\"error\":\"Unauthorized\"}" }
+    }
+    let trimmed = req.body.trim()
+    if !is_valid_json_value(trimmed) {
+        return McpHttpResponse {
+            status: 400
+            body: "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}"
+        }
+    }
+    if trimmed.starts_with("[") {
+        let cur = std.json.Cursor.new(trimmed)
+        let replies: Vec<str> = []
+        while (try cur.next_elem()) is .Ok(.Some(elem)) {
+            let item_str = cursor_raw_or(elem, "{}")
+            if m.handle_single_rpc(ctx, item_str, dispatch_tool) is .Some(reply) {
+                replies.push(move reply)
+            }
+        }
+        return McpHttpResponse { status: 200, body: "[${std.text.join(replies, ",")}]" }
+    }
+    if m.handle_single_rpc(ctx, trimmed, dispatch_tool) is .Some(reply) {
+        return McpHttpResponse { status: 200, body: move reply }
+    }
+    McpHttpResponse { status: 202, body: "" }
+}

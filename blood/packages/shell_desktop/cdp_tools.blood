@@ -1,0 +1,174 @@
+/// CDP JSON-RPC command builders, expression generators, and response parsers
+/// matching `src/main/browser-host/cdp/tools.ts`.
+namespace shell_desktop
+
+pub const CDP_WAIT_MIN_MS: u64 = 50
+pub const CDP_WAIT_MAX_MS: u64 = 60000
+pub const CDP_WAIT_POLL_MS: u64 = 150
+pub const CDP_SNAPSHOT_MAX_NODES: u64 = 500
+pub const CDP_FIND_MAX_LIMIT: u64 = 20
+
+pub struct CdpScreenshotOptions {
+    pub format: str = "png"
+    pub quality: u64 = 80
+    pub scale: f64 = 1.0
+    pub full_page: bool = false
+    pub capture_beyond_viewport: Option<bool> = .None
+    pub from_surface: Option<bool> = .None
+    pub clip: Option<CaptureRect> = .None
+    pub content_width: f64 = 0.0
+    pub content_height: f64 = 0.0
+}
+
+priv fn cdp_eval_params(expr: str) -> str {
+    "{\"expression\":${std.json.encode(expr)},\"returnByValue\":true,\"awaitPromise\":true,\"userGesture\":false}"
+}
+
+priv fn cdp_parse_eval_error(raw: str) -> Option<str> {
+    let cursor = std.json.Cursor.new(raw)
+    let .Ok(.Some(details)) = try cursor.get_field("exceptionDetails") else { return .None }
+    if (try details.get_field("exception")) is .Ok(.Some(exc)) {
+        if (try exc.str_or("description", "")) is .Ok(desc) && !desc.is_empty() {
+            return .Some(move desc)
+        }
+    }
+    if (try details.str_or("text", "")) is .Ok(text) && !text.is_empty() {
+        return .Some(move text)
+    }
+    .Some("eval failed")
+}
+
+priv fn cdp_navigate_params(url: str) -> str {
+    "{\"url\":${std.json.encode(url)}}"
+}
+
+priv fn cdp_history_step_entry_id(current_index: u64, entry_ids: [u64], delta: i64) -> Option<u64> {
+    let target = current_index.to_i64() + delta
+    if target < 0 || target.to_u64() >= entry_ids.len() { return .None }
+    .Some(entry_ids[target.to_u64()])
+}
+
+priv fn cdp_capture_screenshot_params(opts: CdpScreenshotOptions) -> str {
+    let fmt = if opts.format == "jpeg" { "jpeg" } else { "png" }
+    let raw_scale = if opts.scale.is_finite() { opts.scale } else { 1.0 }
+    let scale = std.f64.clamp(raw_scale, 0.1, 1.0)
+    let out = "{\"format\":\"$fmt\""
+    if fmt == "jpeg" {
+        let q = clamp_wait_ms(opts.quality, 80, 1, 100)
+        out.push(",\"quality\":$q")
+    }
+    if opts.from_surface == .Some(false) {
+        out.push(",\"fromSurface\":false")
+    }
+    let beyond = opts.capture_beyond_viewport
+    let has_region = false
+    if opts.clip is .Some(c) && c.x.is_finite() && c.y.is_finite() && c.width.is_finite() && c.height.is_finite() && c.width > 0.0 && c.height > 0.0 {
+        out.push(",\"clip\":{\"x\":${c.x},\"y\":${c.y},\"width\":${c.width},\"height\":${c.height},\"scale\":$scale}")
+        has_region = true
+    } else if opts.full_page && opts.content_width.is_finite() && opts.content_height.is_finite() &&
+        opts.content_width > 0.0 && opts.content_height > 0.0 {
+        let w = std.f64.ceil(opts.content_width)
+        let h = std.f64.ceil(opts.content_height)
+        out.push(",\"clip\":{\"x\":0,\"y\":0,\"width\":$w,\"height\":$h,\"scale\":$scale}")
+        has_region = true
+    }
+    if beyond == .Some(true) || (beyond.is_none() && has_region) {
+        out.push(",\"captureBeyondViewport\":true")
+    } else if beyond == .Some(false) {
+        out.push(",\"captureBeyondViewport\":false")
+    }
+    out.push("}")
+    move out
+}
+
+pub struct CdpSnapshotOptions {
+    pub max_nodes: u64 = 120
+    pub offset: u64 = 0
+    pub mode: str = "full"
+    pub max_text_length: u64 = 200
+    pub include_hidden: bool = false
+    pub interactive_only: bool = true
+    pub include_urls: bool = false
+    pub selector: str = ""
+}
+
+/// Build the DOM inspection expression that respects `mode` (`summary`/`compact`/`full`),
+/// visibility (`getComputedStyle`), `href`, and mints `@e<N>` refs ONLY for sliced output nodes.
+priv fn cdp_page_snapshot_expr(opts: CdpSnapshotOptions) -> str {
+    let limit = clamp_wait_ms(opts.max_nodes, 120, 1, CDP_SNAPSHOT_MAX_NODES)
+    let mode = if opts.mode == "compact" || opts.mode == "summary" { opts.mode.clone() } else { "full" }
+    let default_text = if mode == "compact" { 80u64 } else { 200u64 }
+    let text_len = clamp_wait_ms(opts.max_text_length, default_text, 20, 1000)
+    let mode_json = std.json.encode(mode)
+    let sel_json = std.json.encode(opts.selector)
+    let inc_hidden = if opts.include_hidden { "true" } else { "false" }
+    let inter_only = if opts.interactive_only { "true" } else { "false" }
+    let inc_urls = if opts.include_urls { "true" } else { "false" }
+    "(()=>{const refs=window.__lcRefs||(window.__lcRefs=new Map());let seq=window.__lcRefSeq||0;const root=$sel_json?document.querySelector($sel_json):document.body;if(!root)return{url:location.href,title:document.title,total:0,offset:${opts.offset},limit:$limit,nextOffset:null,mode:$mode_json,nodes:[]};const matched=[];for(const el of root.querySelectorAll('*')){const cs=getComputedStyle(el);const r=el.getBoundingClientRect();const vis=cs.display!=='none'&&cs.visibility!=='hidden'&&parseFloat(cs.opacity||'1')>0&&(r.width>0||r.height>0);if(!$inc_hidden&&!vis)continue;const tag=el.tagName.toLowerCase();const inter=/^(a|button|input|select|textarea|summary|details)$/.test(tag)||el.hasAttribute('role')||el.tabIndex>=0||el.isContentEditable;if($inter_only&&!inter)continue;matched.push(el);}const slice=matched.slice(${opts.offset},${opts.offset}+$limit);const nodes=[];for(const el of slice){seq+=1;const ref='@e'+seq;refs.set(ref,el);const tag=el.tagName.toLowerCase();const txt=(el.innerText||el.value||el.getAttribute('aria-label')||'').trim().slice(0,$text_len);const row={ref,tag,text:txt};if($mode_json!=='summary'){const role=el.getAttribute('role');if(role)row.role=role;if(el.id)row.id=el.id;}if($inc_urls&&el.getAttribute('href'))row.href=el.href||el.getAttribute('href');nodes.push(row);}window.__lcRefSeq=seq;const nextOffset=${opts.offset}+nodes.length<matched.length?${opts.offset}+nodes.length:null;return{url:location.href,title:document.title,viewport:{width:innerWidth,height:innerHeight,scrollX,scrollY},total:matched.length,offset:${opts.offset},limit:$limit,nextOffset,mode:$mode_json,nodes};})()"
+}
+
+pub struct CdpFindOptions {
+    pub role: str = ""
+    pub name: str = ""
+    pub label: str = ""
+    pub placeholder: str = ""
+    pub text: str = ""
+    pub testid: str = ""
+    pub nth: u64 = 0
+    pub limit: u64 = 5
+    pub visible_only: bool = true
+    pub within: str = ""
+}
+
+/// Build the ranked a11y finder expression with label matching, bounds-checked `nth`,
+/// and `candidates` capped at `limit`.
+priv fn cdp_find_by_a11y_expr(opts: CdpFindOptions) -> str {
+    let lim = clamp_wait_ms(opts.limit, 5, 1, CDP_FIND_MAX_LIMIT)
+    let q = "{\"role\":${std.json.encode(opts.role)},\"name\":${std.json.encode(opts.name)},\"label\":${std.json.encode(opts.label)},\"placeholder\":${std.json.encode(opts.placeholder)},\"text\":${std.json.encode(opts.text)},\"testid\":${std.json.encode(opts.testid)},\"nth\":${opts.nth},\"limit\":$lim,\"visibleOnly\":${if opts.visible_only { "true" } else { "false" }},\"within\":${std.json.encode(opts.within)}}"
+    "((q)=>{const refs=window.__lcRefs||(window.__lcRefs=new Map());let seq=window.__lcRefSeq||0;const root=q.within?document.querySelector(q.within):document.body;if(!root)return{found:false,count:0};const getLabel=(el)=>{const a=el.getAttribute('aria-label');if(a)return a.trim();if(el.id){const lb=document.querySelector('label[for=\"'+CSS.escape(el.id)+'\"]');if(lb)return(lb.innerText||'').trim();}return '';};const scored=[];for(const el of root.querySelectorAll('*')){const r=el.getBoundingClientRect();if(q.visibleOnly&&!(r.width>0&&r.height>0))continue;let s=0;const txt=(el.innerText||el.value||getLabel(el)||'').trim();const lbl=getLabel(el);const role=el.getAttribute('role')||'';const tid=el.getAttribute('data-testid')||'';if(q.testid&&tid===q.testid)s+=90;if(q.role&&role===q.role)s+=80;if(q.label&&lbl&&lbl.includes(q.label))s+=70;if(q.name&&txt===q.name)s+=100;else if(q.name&&txt.includes(q.name))s+=60;if(q.placeholder&&el.placeholder===q.placeholder)s+=70;if(q.text&&txt.includes(q.text))s+=Math.max(5,45-2*el.children.length);if(s<=0)continue;if(/^(BODY|HTML|MAIN)$/.test(el.tagName))s-=200;scored.push({el,s,txt});}scored.sort((a,b)=>b.s-a.s);if(!scored.length||q.nth>=scored.length)return{found:false,count:scored.length};const pick=scored[q.nth];seq+=1;const ref='@e'+seq;refs.set(ref,pick.el);const candidates=scored.slice(0,q.limit).map(x=>{seq+=1;const cr='@e'+seq;refs.set(cr,x.el);return{ref:cr,tag:x.el.tagName.toLowerCase(),text:x.txt.slice(0,120),score:x.s};});window.__lcRefSeq=seq;return{found:true,count:scored.length,match:{ref,tag:pick.el.tagName.toLowerCase(),text:pick.txt.slice(0,120)},candidates};})($q)"
+}
+
+priv fn cdp_query_first_rect_expr(selector: str, document_space: bool) -> str {
+    let sel = std.json.encode(selector)
+    if document_space {
+        "(()=>{const el=document.querySelector($sel);if(!el)return null;const r=el.getBoundingClientRect();return{x:r.left+scrollX,y:r.top+scrollY,width:r.width,height:r.height};})()"
+    } else {
+        "(()=>{const el=document.querySelector($sel);if(!el)return null;el.scrollIntoView({block:'center',inline:'center'});const r=el.getBoundingClientRect();return{x:r.left,y:r.top,width:r.width,height:r.height};})()"
+    }
+}
+
+priv fn cdp_element_state_expr(selector: str) -> str {
+    let sel = std.json.encode(selector)
+    "(()=>{const el=document.querySelector($sel);if(!el)return{exists:false,visible:false,enabled:false,checked:false,focused:false};const r=el.getBoundingClientRect();return{exists:true,visible:r.width>0&&r.height>0,enabled:!el.disabled,checked:Boolean(el.checked),focused:document.activeElement===el};})()"
+}
+
+priv fn cdp_storage_expr(area: str, op: str, key: str, value: str) -> str {
+    let obj = if area == "session" { "sessionStorage" } else { "localStorage" }
+    let k = std.json.encode(key)
+    let v = std.json.encode(value)
+    if op == "getAll" { "(()=>{const o={};for(let i=0;i<$obj.length;i++){const k=$obj.key(i);o[k]=$obj.getItem(k);}return o;})()" }
+    else if op == "get" { "$obj.getItem($k)" }
+    else if op == "set" { "(()=>{$obj.setItem($k,$v);return true;})()" }
+    else if op == "remove" { "(()=>{$obj.removeItem($k);return true;})()" }
+    else { "(()=>{$obj.clear();return true;})()" }
+}
+
+priv fn cdp_init_style_expr(css: str, one_shot: bool) -> str {
+    let attr = if one_shot { "oneshot" } else { "1" }
+    let body = std.json.encode(css)
+    "(()=>{const s=document.createElement('style');s.setAttribute('data-lc-injected','$attr');s.textContent=$body;(document.head||document.documentElement).appendChild(s);return true;})()"
+}
+
+priv fn cdp_clear_cookies_command(name: str, domain: str) -> (str, str) {
+    if name.is_empty() && domain.is_empty() {
+        return ("Network.clearBrowserCookies", "{}")
+    }
+    let out = "{\"name\":${std.json.encode(name)}"
+    if !domain.is_empty() { out.push(",\"domain\":${std.json.encode(domain)}") }
+    out.push("}")
+    ("Network.deleteCookies", move out)
+}
+
+priv fn cdp_url_matches(url: str, pattern: str) -> bool {
+    match_regex_or_substring(url, pattern, false)
+}

@@ -57,3 +57,47 @@ test "a concurrent settings push forces one runtime readback without replaying a
     p.complete(mut c)
     assert !p.failed && !p.pending && c.settings.contains("demo")
 }
+
+test "Experimental runtime projects bootstrap frontend status, all fallback reasons, overrides, and rollback" {
+    let bootstrap = BootstrapFrontendRuntime {
+        available: true
+        active_blood: true
+        requested_blood: true
+        forced: false
+        version: "0.9.10"
+    }
+    let tls_hostd = r#"{"bloodHelpersBackend":"rust","experimentalRuntime":{"available":true,"activeBackend":"rust","environmentOverride":false,"frontendAvailable":false}}"#
+    let merged = runtime_choices_with_bootstrap(tls_hostd, .Some(bootstrap.clone()))
+    assert merged.offered && merged.frontend.selected && merged.frontend.enabled && !merged.frontend.pending
+    assert merged.frontend.status == "Active: Blood"
+
+    let reasons: Vec<(str, str)> = [
+        ("missing", "The Blood frontend binary is missing."),
+        ("invalid", "The Blood frontend failed verification."),
+        ("timeout", "The Blood frontend took too long to start."),
+        ("unavailable", "The Blood frontend is unavailable on this system."),
+        ("handshake", "The Blood frontend failed its startup handshake."),
+        ("crashed", "The Blood frontend exited unexpectedly."),
+    ]
+    for (reason, expected) in reasons {
+        let raw = "{\"bloodFrontend\":true,\"bloodHelpersBackend\":\"rust\",\"experimentalRuntime\":{\"available\":false,\"activeBackend\":\"rust\",\"environmentOverride\":false,\"frontendAvailable\":false,\"activeFrontend\":\"electron\",\"frontendFallbackReason\":\"$reason\"}}"
+        let st = runtime_choices(raw)
+        assert st.offered && st.frontend.selected && st.frontend.enabled && !st.frontend.pending
+        assert st.frontend.status == "Fallback to Electron" && st.frontend.warning == expected
+    }
+
+    let stable = runtime_choices(r#"{"bloodHelpersBackend":"rust","bloodFrontend":false,"experimentalRuntime":{"available":false,"activeBackend":"rust","environmentOverride":false,"frontendAvailable":false}}"#)
+    assert !stable.offered && !stable.backend.enabled && !stable.frontend.enabled
+
+    // TLS loopback bootstrap_runtime makes Experimental visible in the local sidebar,
+    // while remote sessions ignore local bootstrap_runtime.
+    let c = provide { std.sys.Host } { selection_connection()? }
+    c.settings = "{}"
+    let d = Directory {}
+    d.refresh(c, Catalog.source(), true, .None, .None)
+    assert d.index("experimental").is_none()
+    d.refresh(c, Catalog.source(), true, .None, .Some(bootstrap.clone()))
+    assert d.index("experimental").is_some()
+    d.refresh(c, Catalog.source(), false, .None, .Some(bootstrap))
+    assert d.index("experimental").is_none()
+}

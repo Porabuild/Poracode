@@ -1,0 +1,391 @@
+/// Data-driven usage login catalog, encrypted secret store (`provider-secrets.json`),
+/// declarative session probes, consent-gated cookie mirror, and login manager.
+/// 100% provider- and vendor-agnostic: all provider definitions load from the
+/// dynamically staged `usage-login-catalog.json` asset.
+namespace shell_desktop
+
+pub const USAGE_LOGIN_TIMEOUT_MS: u64 = 300000
+pub const USAGE_COOKIE_MIRROR_DEBOUNCE_MS: u64 = 1500
+pub const USAGE_FETCH_DEFAULT_TIMEOUT_MS: u64 = 5000
+
+@derive(std.Json, Eq)
+pub struct CaptureUrlParamRule {
+    pub param: str
+    @std.Json(rename: "secretKey") pub secret_key: str
+}
+
+@derive(std.Json, Eq)
+pub struct LocalStorageStoreMapping {
+    @std.Json(rename: "storageKey") pub storage_key: str
+    @std.Json(rename: "secretKey") pub secret_key: str
+}
+
+@derive(std.Json, Eq)
+pub struct TabUrlRule {
+    pub origin: str
+    @std.Json(rename: "requiredQueryParam") pub required_query_param: str
+}
+
+@derive(std.Json, Eq)
+pub struct SessionProbeSpec {
+    pub kind: str
+    @std.Json(rename: "requiredAll") pub required_all: Vec<str> = []
+    @std.Json(rename: "requiredAny") pub required_any: Vec<str> = []
+    @std.Json(rename: "cookieFilterNames") pub cookie_filter_names: Vec<str> = []
+    pub endpoint: str = ""
+    @std.Json(rename: "serverId") pub server_id: str = ""
+    pub origin: str = ""
+    pub referer: str = ""
+    @std.Json(rename: "signedOutMarkers") pub signed_out_markers: Vec<str> = []
+    @std.Json(rename: "idPrefix") pub id_prefix: str = ""
+    @std.Json(rename: "retryableStatuses") pub retryable_statuses: Vec<u64> = []
+    @std.Json(rename: "retryableMinStatus") pub retryable_min_status: u64 = 500
+    @std.Json(rename: "timeoutMs") pub timeout_ms: u64 = 5000
+}
+
+@derive(std.Json, Eq)
+pub struct UsageLoginProviderConfig {
+    pub id: str
+    pub label: str
+    @std.Json(rename: "apiKeyFallback") pub api_key_fallback: bool = false
+    pub kind: str
+    @std.Json(rename: "loginUrl") pub login_url: str = ""
+    @std.Json(rename: "cookieUrl") pub cookie_url: str = ""
+    @std.Json(rename: "authCookieMatcher") pub auth_cookie_matcher: Option<CookieMatcher> = .None
+    @std.Json(rename: "validateTabUrl") pub validate_tab_url: Option<TabUrlRule> = .None
+    @std.Json(rename: "captureUrlParams") pub capture_url_params: Vec<CaptureUrlParamRule> = []
+    @std.Json(rename: "sessionProbe") pub session_probe: Option<SessionProbeSpec> = .None
+    pub host: str = ""
+    @std.Json(rename: "clientId") pub client_id: str = ""
+    pub scope: str = ""
+    @std.Json(rename: "secretKey") pub secret_key: str = ""
+    @std.Json(rename: "requiredKey") pub required_key: str = ""
+    pub store: Vec<LocalStorageStoreMapping> = []
+    @std.Json(rename: "reloadMinutes") pub reload_minutes: u64 = VISIBLE_BALANCE_DEFAULT_RELOAD_MIN
+    @std.Json(rename: "retentionMs") pub retention_ms: u64 = VISIBLE_BALANCE_DEFAULT_RETENTION_MS
+    @std.Json(rename: "passiveDelayMs") pub passive_delay_ms: u64 = VISIBLE_BALANCE_DEFAULT_PASSIVE_DELAY_MS
+    @std.Json(rename: "secondaryCreditSuffix") pub secondary_credit_suffix: str = ""
+    @std.Json(rename: "urlRule") pub url_rule: Option<BalanceUrlRule> = .None
+    @std.Json(rename: "frameRule") pub frame_rule: Option<BalanceFrameRule> = .None
+}
+
+priv fn load_usage_login_catalog(raw_json: str) -> Option<Vec<UsageLoginProviderConfig>> {
+    if raw_json.trim().is_empty() { return .None }
+    try std.json.decode<Vec<UsageLoginProviderConfig>>(raw_json)
+}
+
+priv fn cookie_login_targets(configs: [UsageLoginProviderConfig]) -> Vec<UsageLoginProviderConfig> {
+    let out: Vec<UsageLoginProviderConfig> = []
+    for cfg in configs {
+        if cfg.kind == "cookie" { out.push(cfg.clone()) }
+    }
+    move out
+}
+
+priv fn evaluate_tab_url_rule(tab_url: str, rule: TabUrlRule) -> bool {
+    let .Some(parsed) = parse_browser_http_origin(tab_url.trim()) else { return false }
+    parsed.origin == rule.origin && query_param_value(tab_url, rule.required_query_param).is_some()
+}
+
+/// Filter a `Cookie` header down to exact allowed cookie names.
+priv fn filter_cookie_header(cookie_header: str, allowed_names: [str]) -> str {
+    let kept: Vec<str> = []
+    for part in cookie_header.split(";") {
+        let trimmed = part.trim()
+        let eq = trimmed.find("=") ?? continue
+        let name = trimmed[0..eq].trim()
+        if slice_has_str(allowed_names, name) { kept.push(trimmed.clone()) }
+    }
+    std.text.join(kept, "; ")
+}
+
+/// Declarative cookie-set session probe (all `required_all` + >=1 of `required_any`).
+priv fn evaluate_cookie_set_probe(cookie_header: str, spec: SessionProbeSpec) -> bool {
+    let names: Vec<str> = []
+    for part in cookie_header.split(";") {
+        let trimmed = part.trim()
+        let eq = trimmed.find("=") ?? continue
+        let name = trimmed[0..eq].trim()
+        if !name.is_empty() && !names.contains(name) { names.push(move name) }
+    }
+    for req in spec.required_all {
+        if !names.contains(req) { return false }
+    }
+    if spec.required_any.is_empty() { return true }
+    for opt in spec.required_any {
+        if names.contains(opt) { return true }
+    }
+    false
+}
+
+/// Evaluate an `http_server_fn` session probe response.
+priv fn evaluate_server_fn_probe_response(status: u64, body: str, spec: SessionProbeSpec) -> bool {
+    if status != 200 { return false }
+    let low = std.text.ascii_lower_str(body)
+    for marker in spec.signed_out_markers {
+        if low.contains(std.text.ascii_lower_str(marker)) { return false }
+    }
+    !spec.id_prefix.is_empty() && body.contains(spec.id_prefix)
+}
+
+/// Evaluate an `http_status_2xx` session probe response.
+/// Returns `.None` on retryable/indeterminate statuses (e.g. 429, >=500) so the
+/// capture coordinator retries without caching the cookie as invalid.
+priv fn evaluate_status_2xx_probe_response(status: u64, spec: SessionProbeSpec) -> Option<bool> {
+    if spec.retryable_statuses.contains(status) || status >= spec.retryable_min_status {
+        return .None
+    }
+    .Some(status >= 200 && status < 300)
+}
+
+/// Normalize HTTP response headers to lowercase keys (`fetchHttpClient.ts`).
+priv fn normalize_http_headers(raw_headers: [(str, str)]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for (k, v) in raw_headers {
+        out.push((std.text.ascii_lower_str(k.trim()), v.trim()))
+    }
+    move out
+}
+
+/// Encrypted per-provider secret buckets matching `src/shared/usageSecretStore.ts`
+/// (`<cacheDir>/provider-secrets.json`, `lc-safe:v1:` AES-256-GCM).
+pub struct UsageSecretEntry {
+    pub provider_id: str
+    pub secret_key: str
+    pub sealed_value: str
+}
+
+pub struct UsageSecretStore {
+    priv key: Vec<u8> = []
+    priv entries: Vec<UsageSecretEntry> = []
+}
+
+priv fn usage_sec_new(key: [u8]) -> UsageSecretStore {
+    UsageSecretStore { key: key.to_vec() }
+}
+
+priv fn usage_sec_has_secret(s: UsageSecretStore, provider_id: str) -> bool {
+    for e in s.entries {
+        if e.provider_id == provider_id { return true }
+    }
+    false
+}
+
+priv fn usage_sec_set_secret(
+    mut s: UsageSecretStore,
+    provider_id: str,
+    secret_key: str,
+    plaintext: str,
+) -> bool needs { BrowserCrypto, transport_native.Network } {
+    let .Some(sealed) = seal_safe_secret(s.key.view_of(), plaintext) else { return false }
+    for e in mut s.entries {
+        if e.provider_id == provider_id && e.secret_key == secret_key {
+            e.sealed_value = move sealed
+            return true
+        }
+    }
+    s.entries.push(UsageSecretEntry {
+        provider_id: provider_id.clone(), secret_key: secret_key.clone(), sealed_value: move sealed
+    })
+    true
+}
+
+priv fn usage_sec_get_secret(s: UsageSecretStore, provider_id: str, secret_key: str) -> Option<str>
+    needs { BrowserCrypto } {
+    for e in s.entries {
+        if e.provider_id == provider_id && e.secret_key == secret_key {
+            return open_safe_secret(s.key.view_of(), e.sealed_value)
+        }
+    }
+    .None
+}
+
+priv fn usage_sec_clear_provider(mut s: UsageSecretStore, provider_id: str) {
+    let i = 0u64
+    while i < s.entries.len() {
+        if s.entries[i].provider_id == provider_id { let _ = s.entries.try_remove(i) }
+        else { i += 1 }
+    }
+}
+
+/// Consent-gated live cookie mirror matching `UsageLoginCookieMirror.ts`.
+pub struct UsageLoginCookieMirror {
+    pub targets: Vec<UsageLoginProviderConfig> = []
+    pub stopped: bool = false
+    pub pending_providers: Vec<str> = []
+}
+
+priv fn cookie_mir_on_cookie_changed(
+    mut m: UsageLoginCookieMirror,
+    cookie_name: str,
+    removed: bool,
+) -> Vec<str> {
+    if m.stopped || removed { return [] }
+    let scheduled: Vec<str> = []
+    for target in m.targets {
+        if target.auth_cookie_matcher is .Some(matcher) && matches_cookie_name(cookie_name, matcher) {
+            if !m.pending_providers.contains(target.id) {
+                m.pending_providers.push(target.id.clone())
+            }
+            scheduled.push(target.id.clone())
+        }
+    }
+    move scheduled
+}
+
+/// Flush debounced cookie mirror for `provider_id`:
+/// 1. Consent gate: never queries jar if `!store.has_secret(provider_id)`.
+/// 2. URL-scoped auth guard: requires >=1 cookie in `cookieUrl` jar matching `authCookieMatcher`.
+/// 3. Skips sealing when header is empty or identical to existing stored cookie.
+priv fn cookie_mir_flush_provider(
+    mut m: UsageLoginCookieMirror,
+    mut store: UsageSecretStore,
+    provider_id: str,
+    fetch_jar: (str) -> Vec<CookiePair>,
+) -> bool needs { BrowserCrypto, transport_native.Network } {
+    if m.stopped { return false }
+    if !usage_sec_has_secret(store, provider_id) { return false }
+    let found: Option<UsageLoginProviderConfig> = .None
+    for t in m.targets {
+        if t.id == provider_id { found = .Some(t.clone()); break }
+    }
+    let .Some(target) = found else { return false }
+    let .Some(matcher) = target.auth_cookie_matcher else { return false }
+    let cookies = fetch_jar(target.cookie_url)
+    let has_auth = false
+    for ck in cookies {
+        if matches_cookie_name(ck.name, matcher) { has_auth = true; break }
+    }
+    if !has_auth { return false }
+    let header = serialize_cookie_header(cookies.view_of())
+    if header.is_empty() { return false }
+    if usage_sec_get_secret(store, provider_id, "cookie") == .Some(header.clone()) { return false }
+    usage_sec_set_secret(mut store, provider_id, "cookie", header)
+}
+
+priv fn cookie_mir_stop(mut m: UsageLoginCookieMirror) {
+    m.stopped = true
+    m.pending_providers.clear()
+}
+
+@derive(Eq)
+pub struct UsageLoginResult {
+    pub ok: bool
+    pub cancelled: bool = false
+    pub error: str = ""
+}
+
+@derive(Eq)
+pub enum DevicePollDecision {
+    Success { access_token: str }
+    Continue { next_interval_ms: u64 }
+    TimedOut
+    Failed { error: str }
+}
+
+/// Evaluate one OAuth device-code token poll response (`UsageLoginManager.ts`).
+priv fn evaluate_device_poll_response(
+    raw_json: str,
+    current_interval_ms: u64,
+    now_ms: u64,
+    expires_at_ms: u64,
+) -> DevicePollDecision {
+    let cur = std.json.Cursor.new(raw_json)
+    if (try cur.str_or("access_token", "")) is .Ok(tok) && !tok.is_empty() {
+        return .Success { access_token: move tok }
+    }
+    let err = match try cur.str_or("error", "") { .Ok(v) => move v, _ => "" }
+    if now_ms >= expires_at_ms { return .TimedOut }
+    if err == "authorization_pending" {
+        return .Continue { next_interval_ms: current_interval_ms }
+    }
+    if err == "slow_down" {
+        return .Continue { next_interval_ms: current_interval_ms + 5000 }
+    }
+    .Failed { error: "Device login failed" }
+}
+
+/// Desktop usage login manager coordinating all 5 declarative login mechanisms.
+pub struct UsageLoginManager {
+    pub configs: Vec<UsageLoginProviderConfig> = []
+    pub in_flight: Vec<str> = []
+    pub device_cancelled: Vec<str> = []
+}
+
+priv fn usage_mgr_find_config(m: UsageLoginManager, provider_id: str) -> Option<UsageLoginProviderConfig> {
+    for cfg in m.configs {
+        if cfg.id == provider_id { return .Some(cfg.clone()) }
+    }
+    .None
+}
+
+priv fn usage_mgr_get_login_state(m: UsageLoginManager, store: UsageSecretStore) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    for cfg in m.configs {
+        out.push((cfg.id.clone(), usage_sec_has_secret(store, cfg.id)))
+    }
+    move out
+}
+
+/// Seal a pasted API key for `api-key` providers or `cookie` providers with `apiKeyFallback`.
+priv fn usage_mgr_submit_api_key(
+    m: UsageLoginManager,
+    mut store: UsageSecretStore,
+    provider_id: str,
+    api_key: str,
+) -> UsageLoginResult needs { BrowserCrypto, transport_native.Network } {
+    let .Some(cfg) = usage_mgr_find_config(m, provider_id) else {
+        return UsageLoginResult { ok: false, error: "No API-key login for $provider_id" }
+    }
+    let allowed = cfg.kind == "api-key" || (cfg.kind == "cookie" && cfg.api_key_fallback)
+    if !allowed {
+        return UsageLoginResult { ok: false, error: "No API-key login for $provider_id" }
+    }
+    let trimmed = api_key.trim()
+    if trimmed.is_empty() {
+        return UsageLoginResult { ok: false, error: "API key is empty" }
+    }
+    if !usage_sec_set_secret(mut store, provider_id, "apiKey", trimmed) {
+        return UsageLoginResult { ok: false, error: "Failed to seal API key" }
+    }
+    UsageLoginResult { ok: true }
+}
+
+priv fn usage_mgr_preflight_start(
+    m: UsageLoginManager,
+    provider_id: str,
+    has_panel: bool,
+) -> UsageLoginResult {
+    let .Some(cfg) = usage_mgr_find_config(m, provider_id) else {
+        return UsageLoginResult { ok: false, error: "No usage login for $provider_id" }
+    }
+    if cfg.kind == "api-key" {
+        return UsageLoginResult { ok: false, error: "${cfg.label} uses a pasted API key" }
+    }
+    if !has_panel {
+        return UsageLoginResult { ok: false, error: "Browser panel is not available" }
+    }
+    UsageLoginResult { ok: true }
+}
+
+priv fn usage_mgr_cancel_login(mut m: UsageLoginManager, provider_id: str) {
+    if !m.device_cancelled.contains(provider_id) {
+        m.device_cancelled.push(provider_id.clone())
+    }
+}
+
+priv fn usage_mgr_clear_login(
+    mut m: UsageLoginManager,
+    mut store: UsageSecretStore,
+    provider_id: str,
+    clear_cookies: (str, CookieMatcher) -> bool,
+) -> UsageLoginResult {
+    usage_mgr_cancel_login(mut m, provider_id)
+    usage_sec_clear_provider(mut store, provider_id)
+    if usage_mgr_find_config(m, provider_id) is .Some(cfg) && cfg.kind == "cookie" {
+        if cfg.auth_cookie_matcher is .Some(matcher) {
+            let _ = clear_cookies(cfg.cookie_url, matcher)
+        }
+    }
+    UsageLoginResult { ok: true }
+}

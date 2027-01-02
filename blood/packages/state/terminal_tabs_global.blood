@@ -48,6 +48,7 @@ pub fn terminal_tabs_global_new() -> TerminalTabsGlobalState { TerminalTabsGloba
 fn tt_global_owns(g: TerminalTabsGlobalState, shell_id: str) -> bool {
     for tab in g.tabs {
         if tab.id == shell_id { return true }
+        if tab.split_id is .Some(split) && split == shell_id { return true }
     }
     false
 }
@@ -77,14 +78,79 @@ pub fn terminal_tabs_global_add_tab(mut g: TerminalTabsGlobalState) -> TerminalT
     tab
 }
 
-/// Select an owned tab; unknown ids are ignored.
+/// Select an owned tab (or its split pane); unknown ids are ignored.
 pub fn terminal_tabs_global_set_active_tab(mut g: TerminalTabsGlobalState, tab_id: str) -> bool {
-    if !tt_global_owns(g, tab_id) { return false }
-    if g.active_tab_id is .Some(active) {
-        if active == tab_id { return false }
+    let target: Option<str> = .None
+    for tab in g.tabs {
+        if tab.id == tab_id || (tab.split_id is .Some(split) && split == tab_id) {
+            target = .Some(tab.id.clone())
+            break
+        }
     }
-    g.active_tab_id = .Some(tab_id.clone())
+    let .Some(owner) = target else { return false }
+    if g.active_tab_id is .Some(active) {
+        if active == owner { return false }
+    }
+    g.active_tab_id = .Some(move owner)
     true
+}
+
+/// Split an owned global tab once; subsequent calls return the existing split id.
+pub fn terminal_tabs_global_split_tab(mut g: TerminalTabsGlobalState, tab_id: str) -> Option<str> {
+    for tab in mut g.tabs {
+        if tab.id != tab_id { continue }
+        if tab.split_id is .Some(existing) { return .Some(existing.clone()) }
+        g.next_serial += 1
+        let split_id = "shell:${g.id_prefix}-${g.next_serial}"
+        tab.split_id = .Some(split_id.clone())
+        return .Some(move split_id)
+    }
+    .None
+}
+
+/// Close the split pane of an owned global tab, removing the tab if its main
+/// shell already exited. Pending flights wait to emit close until settlement.
+pub fn terminal_tabs_global_close_split(mut g: TerminalTabsGlobalState, mut launches: TerminalTabsLaunchRegistry, tab_id: str, mut effects: Vec<TerminalTabsEffect>) -> bool {
+    let idx_opt: Option<u64> = .None
+    let owner_id = ""
+    let split_opt: Option<str> = .None
+    let remove_whole = false
+    for i in 0..g.tabs.len() {
+        let tab = g.tabs[i]
+        if tab.id == tab_id || (tab.split_id is .Some(s) && s == tab_id) {
+            idx_opt = .Some(i)
+            owner_id = tab.id.clone()
+            split_opt = tab.split_id.clone()
+            remove_whole = tab.main_exited
+            break
+        }
+    }
+    let .Some(idx) = idx_opt else { return false }
+    let .Some(split_id) = split_opt else { return false }
+    if remove_whole {
+        return terminal_tabs_global_remove_tab(mut g, mut launches, owner_id, mut effects)
+    }
+    g.tabs[idx].split_id = .None
+    g.tabs[idx].split_title = .None
+    terminal_tabs_launches_forget(mut launches, split_id)
+    for flight in mut g.flights {
+        if flight.shell_id == split_id {
+            flight.removed = true
+            return true
+        }
+    }
+    tt_global_emit_close(mut launches, split_id, mut effects)
+    true
+}
+
+pub fn terminal_tabs_global_mark_main_exited(mut g: TerminalTabsGlobalState, tab_id: str) -> bool {
+    for tab in mut g.tabs {
+        if tab.id == tab_id && tab.split_id.is_some() {
+            tab.main_exited = true
+            return true
+        }
+    }
+    false
 }
 
 /// Cycle global tabs only. The first call after a missing selection selects
@@ -111,8 +177,7 @@ pub fn terminal_tabs_global_cycle_tab(mut g: TerminalTabsGlobalState, direction:
     true
 }
 
-/// Apply a normalized shell title to an owned global tab. `wsl` and unchanged
-/// titles are ignored.
+/// Apply a normalized shell title to an owned global tab or its split pane.
 pub fn terminal_tabs_global_update_tab_title(mut g: TerminalTabsGlobalState, tab_id: str, raw_title: str) -> bool {
     let .Some(title) = terminal_tabs_normalize_shell_title(raw_title) else { return false }
     for tab in mut g.tabs {
@@ -121,30 +186,42 @@ pub fn terminal_tabs_global_update_tab_title(mut g: TerminalTabsGlobalState, tab
             tab.title = title
             return true
         }
+        if tab.split_id is .Some(split) && split == tab_id {
+            if tab.split_title == .Some(title.clone()) { return false }
+            tab.split_title = .Some(move title)
+            return true
+        }
     }
     false
 }
 
-/// Remove one owned global tab. Launch marks clear immediately; when a start
-/// flight is still pending, its close effect waits until the flight settles.
+/// Remove one owned global tab (and its split pane, if any). Launch marks clear
+/// immediately; pending start flights defer their close effect until settlement.
 pub fn terminal_tabs_global_remove_tab(mut g: TerminalTabsGlobalState, mut launches: TerminalTabsLaunchRegistry, tab_id: str, mut effects: Vec<TerminalTabsEffect>) -> bool {
     let idx_opt: Option<u64> = .None
     for i in 0..g.tabs.len() {
         if g.tabs[i].id == tab_id { idx_opt = .Some(i); break }
     }
     let .Some(index) = idx_opt else { return false }
-    let _ = g.tabs.try_remove(index)
-    terminal_tabs_launches_forget(mut launches, tab_id)
+    let removed_tab = g.tabs.try_remove(index) ?? TerminalTabsTab {}
     if g.active_tab_id is .Some(active) && active == tab_id {
         g.active_tab_id = if g.tabs.is_empty() { .None } else { .Some(g.tabs[g.tabs.len() - 1].id.clone()) }
     }
-    for flight in mut g.flights {
-        if flight.shell_id == tab_id {
-            flight.removed = true
-            return true
+    let ids: Vec<str> = []
+    if removed_tab.split_id is .Some(split_id) { ids.push(move split_id) }
+    ids.push(tab_id.clone())
+    for sid in ids {
+        terminal_tabs_launches_forget(mut launches, sid)
+        let deferred = false
+        for flight in mut g.flights {
+            if flight.shell_id == sid {
+                flight.removed = true
+                deferred = true
+                break
+            }
         }
+        if !deferred { tt_global_emit_close(mut launches, sid, mut effects) }
     }
-    tt_global_emit_close(mut launches, tab_id, mut effects)
     true
 }
 
@@ -264,7 +341,11 @@ pub fn terminal_tabs_global_start_result(mut g: TerminalTabsGlobalState, mut lau
 /// element or the document body.
 pub fn terminal_tabs_global_should_focus_after_start(dev: TerminalTabsDevState, global: TerminalTabsGlobalState, check: TerminalTabsGlobalFocusCheck) -> bool {
     if !check.visible || !dev.is_open || dev.source != .Global { return false }
-    if global.active_tab_id is .None || global.active_tab_id != .Some(check.terminal_id.clone()) { return false }
+    let .Some(active) = global.active_tab_id else { return false }
+    let owner = for tab in global.tabs {
+        if tab.id == check.terminal_id || (tab.split_id is .Some(s) && s == check.terminal_id) { break tab.id.clone() }
+    } else { check.terminal_id.clone() }
+    if active != owner { return false }
     check.focus_now == check.focus_before || check.focus_now == TERMINAL_TABS_FOCUS_BODY
 }
 

@@ -1,0 +1,58 @@
+namespace shell_desktop
+
+test "browserDownloadManager enforces opaque IDs, restart ID uniqueness, live controls, 500-cap eviction, and v2 custody" {
+    let mgr = dl_mgr_open("")
+    let d1 = dl_mgr_begin(mut mgr, "report.pdf", "https://example.com/report.pdf", "/tmp/secret-user-path/report.pdf", 1024, "application/pdf", 1000)
+    // Renderer projection omits savePath entirely.
+    let wire = std.json.encode(d1)
+    assert !wire.contains("savePath") && !wire.contains("secret-user-path")
+    assert dl_mgr_completed_save_path(mgr, d1.id).is_none()
+
+    // Pause, resume, progress, and complete by opaque ID.
+    assert dl_mgr_pause(mut mgr, d1.id)
+    assert !dl_mgr_pause(mut mgr, d1.id)
+    assert dl_mgr_resume(mut mgr, d1.id)
+    assert dl_mgr_update_progress(mut mgr, d1.id, "progressing", 512, 1024, "", true).is_some()
+    let done = dl_mgr_finish(mut mgr, d1.id, "completed", 1024, "/tmp/secret-user-path/report.pdf", 2000)
+    assert done is .Some(info) && info.state == "completed" && !info.can_resume
+    assert dl_mgr_completed_save_path(mgr, d1.id) == .Some("/tmp/secret-user-path/report.pdf")
+
+    // Cancel a live download and verify terminal-only remove.
+    let d2 = dl_mgr_begin(mut mgr, "big.zip", "https://example.com/big.zip", "/tmp/big.zip", 9999, "application/zip", 2100)
+    assert !dl_mgr_remove(mut mgr, d2.id)
+    assert dl_mgr_cancel(mut mgr, d2.id, 2200)
+    assert dl_mgr_completed_save_path(mgr, d2.id).is_none()
+    assert dl_mgr_remove(mut mgr, d2.id)
+
+    // Restart marks stale in-flight downloads interrupted with canResume=false AND advances ID sequence past loaded IDs.
+    let d3 = dl_mgr_begin(mut mgr, "live.iso", "https://example.com/live.iso", "/tmp/live.iso", 5000, "application/octet-stream", 2300)
+    let saved = dl_mgr_serialize_if_writable(mgr) ?? ""
+    let restarted = dl_mgr_open(saved)
+    let rows = dl_mgr_list(restarted)
+    assert rows.len() == 2 && rows[0].id == d3.id && rows[0].state == "interrupted" && !rows[0].can_resume
+    assert rows[1].id == d1.id && rows[1].state == "completed"
+    let d4 = dl_mgr_begin(mut restarted, "after-restart.bin", "https://example.com/after", "/tmp/after", 100, "application/octet-stream", 2500)
+    assert d4.id != d1.id && d4.id != d3.id
+
+    // 500-cap eviction drops oldest non-live records and emits Removed events.
+    let cap_mgr = dl_mgr_open("")
+    for i in 0..502 {
+        let info = dl_mgr_begin(mut cap_mgr, "f-$i.bin", "https://example.com/$i", "/tmp/$i", 10, "application/octet-stream", i + 1)
+        let _ = dl_mgr_finish(mut cap_mgr, info.id, "completed", 10, "/tmp/$i", i + 2)
+    }
+    let evs = dl_mgr_take_events(mut cap_mgr)
+    let removed_count = 0u64
+    for ev in evs {
+        if ev is .Removed { .. } { removed_count += 1 }
+    }
+    assert dl_mgr_list(cap_mgr).len() == BROWSER_DOWNLOADS_MAX && removed_count == 2
+
+    // Future v2 envelope and malformed JSON stay read-only and never overwrite persisted bytes.
+    let v2 = dl_mgr_open("{\"version\":2,\"downloads\":[]}")
+    assert !v2.writable && dl_mgr_serialize_if_writable(v2).is_none()
+    let _ = dl_mgr_begin(mut v2, "x.txt", "https://example.com/x", "/tmp/x", 1, "text/plain", 1)
+    assert dl_mgr_serialize_if_writable(v2).is_none()
+
+    let bad = dl_mgr_open("{not-valid-json")
+    assert !bad.writable && dl_mgr_serialize_if_writable(bad).is_none()
+}

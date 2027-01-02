@@ -69,6 +69,8 @@ fn Projection.index(mut p:Projection,lines:Vec<Line>,partial:bool,context:u64) {
 priv fn Projection.rebuild(mut p:Projection,lines:Vec<Line>) {
     p.unified.clear()
     p.split.clear()
+    if p.unified.cap()<lines.len() {p.unified.reserve(lines.len()-p.unified.len())}
+    if p.split.cap()<lines.len() {p.split.reserve(lines.len()-p.split.len())}
     let i=0u64
     let gap=0u64
     while i<lines.len() {
@@ -179,7 +181,33 @@ pub struct DiffLineAnnotation<T> {
 /// have no visual index until a caller reveals the enclosing range.
 pub fn FileDiff.index_of(f:FileDiff,layout:Layout,position:Position) -> Option<u64> {
     if position.line==0 {return .None}
-    for i in 0..f.view.count(layout) {
+    let total=f.view.count(layout)
+    if total==0 {return .None}
+    // Single-file projections have strictly increasing line numbers on each side
+    // across all numbered rows, so binary search resolves coordinates in O(log N).
+    if f.sections.len()<=1 {
+        let lo=0u64
+        let hi=total
+        while lo<hi {
+            let mid=lo+(hi-lo)/2
+            let probe=mid
+            let found:Option<u64>=.None
+            while probe<hi {
+                let .Some(row)=f.view.row(layout,probe) else {probe+=1;continue}
+                let slot=if position.side==.Deletions {row.left} else {row.right}
+                if slot is .Some(k) && f.lines[k].number(position.side) is .Some(n) {
+                    found=.Some(n)
+                    break
+                }
+                probe+=1
+            }
+            let .Some(n)=found else {hi=mid;continue}
+            if n==position.line {return .Some(probe)}
+            if n<position.line {lo=probe+1} else {hi=mid}
+        }
+        return .None
+    }
+    for i in 0..total {
         let .Some(row)=f.view.row(layout,i) else {continue}
         let slot=if position.side==.Deletions {row.left} else {row.right}
         if slot is .Some(k) && f.lines[k].number(position.side)==.Some(position.line) {return .Some(i)}

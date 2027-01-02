@@ -431,6 +431,8 @@ priv fn pump(updates:std.sync.Channel<str>,poll_updates:bool,mut sh: ui.Window, 
             ready_sent = true
         }
         let update_changed=update_tick(mut model.updates,mut update_due,std.sys.Clock.now()/1000000,updates,delegated,ready_sent,dry)
+        let relaunch=plan_runtime_relaunch(mut model,delegated,dry)
+        if relaunch==RUNTIME_RELAUNCH { return RUNTIME_RELAUNCH } else if relaunch==1 { scene.invalidate() }
         if update_changed {scene.invalidate()}
         if model.managed && model.connection.phase==.Live && sandbox_epoch!=model.connection.epoch {
             sandbox_epoch=model.connection.epoch
@@ -444,7 +446,7 @@ priv fn pump(updates:std.sync.Channel<str>,poll_updates:bool,mut sh: ui.Window, 
         if tray.local && jobs.len()>0 {device.signal()}
         let due=quick_wait(quick_wait(model.deadline(),quick_deadline(quick,model)),tray_deadline(tray))
         due=quick_wait(due,update_due)
-        let wait = if just_ready || update_changed || changed_news || out.len() > 0 { 0u64 } else if due == 0 { 2147483647u64 }
+        let wait = if just_ready || update_changed || relaunch == 1 || changed_news || out.len() > 0 { 0u64 } else if due == 0 { 2147483647u64 }
             else { due.saturating_sub(std.sys.Clock.now()/1000000) }
         // Nothing wakes the window when the job queue makes room again.
         let wait=if rollbacks.is_empty() {wait} else {std.num.min(wait,50u64)}

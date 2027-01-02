@@ -1,5 +1,8 @@
 namespace ui_app
 
+pub const PROJECT_ICON_TINT_IDS: [str; 8] = ["red", "orange", "amber", "green", "teal", "blue", "violet", "pink"]
+pub const PROJECT_ICON_TINT_LABELS: [str; 8] = ["Red", "Orange", "Amber", "Green", "Teal", "Blue", "Violet", "Pink"]
+
 priv fn project_mark_hex_digit(b: u8) -> Option<u8> {
     if b >= '0' && b <= '9' { return .Some(b - '0') }
     if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10u8) }

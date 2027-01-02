@@ -33,8 +33,29 @@ def run(binary: Path) -> None:
         old = {"version": 98, "windows": [{
             "kind": "qwen", "installed": True, "executablePath": str(home / "qwen"),
             "version": "0.0.1", "capabilities": {}, "authState": "unknown",
+        }, {
+            "kind": "claude:fireworks-nexus", "installed": True, "executablePath": str(home / "claude"),
+            "version": "2.1.250", "capabilities": {"efforts": ["low", "medium", "high", "xHigh", "max"], "models": [{"id": "stale-cached", "label": "Stale"}]},
+            "authState": "unknown",
         }], "wsl": []}
         path.write_text(json.dumps(old))
+        fw_dir = home / "claude-fw"
+        fw_dir.mkdir()
+        client.call("/api/settings/agent-profiles/command", {
+            "kind": "create",
+            "payload": {
+                "id": "fireworks-nexus",
+                "driver": "claude",
+                "displayName": "Fireworks Nexus",
+                "config": {
+                    "configDir": str(fw_dir),
+                    "models": [{"id": "deepseek-v4p1-flash-1214[1m]", "label": "DeepSeek V4.1 Flash"}],
+                    "efforts": ["low", "high", "max", "ultracode"],
+                    "defaultEffort": "max",
+                    "modelEfforts": {"deepseek-v4p1-flash-1214[1m]": ["low", "high", "max", "ultracode"]},
+                },
+            },
+        })
         deadline = time.monotonic() + 10
         while True:
             result = client.call("/api/agent-statuses")
@@ -44,11 +65,36 @@ def run(binary: Path) -> None:
                 assert row["installed"] and row["authState"] == "authenticated", row
                 assert row["capabilities"]["presentationModes"] == ["terminal", "gui"]
                 assert row["capabilities"]["models"]
+            fw = rows["claude:fireworks-nexus"]
+            assert fw["installed"] and fw["label"] == "Fireworks Nexus", fw
+            fw_caps = fw["capabilities"]
+            assert fw_caps["efforts"] == ["low", "high", "max"], fw_caps
+            assert fw_caps["defaultEffort"] == "max", fw_caps
+            fw_model_ids = [m["id"] for m in fw_caps["models"]]
+            assert "stale-cached" not in fw_model_ids, fw_caps
+            assert "claude-opus-5" in fw_model_ids and "claude-sonnet-5" in fw_model_ids, fw_caps
+            assert any(m["id"] == "deepseek-v4p1-flash-1214[1m]" and m["label"] == "DeepSeek V4.1 Flash" for m in fw_caps["models"]), fw_caps
+            assert fw_caps["modelEfforts"]["deepseek-v4p1-flash-1214[1m]"] == ["low", "high", "max"], fw_caps
+            assert fw_caps["modelContextSizes"]["deepseek-v4p1-flash-1214[1m]"] == ["400k", "1m"], fw_caps
+            assert "deepseek-v4p1-flash-1214[1m]" in fw_caps["workflowModels"], fw_caps
             assert marker not in json.dumps(result)
             if rows["qwen"].get("version") == "1.2.3":
                 break
             assert time.monotonic() < deadline, "stderr-only version probe did not settle"
             time.sleep(0.05)
+        # Widening/removing efforts and dropping custom models must take effect immediately without stale cache poisoning.
+        client.call("/api/settings/agent-profiles/command", {
+            "kind": "update",
+            "instanceId": "fireworks-nexus",
+            "config": {"configDir": str(fw_dir)},
+        })
+        updated = {row["kind"]: row for row in client.call("/api/agent-statuses")["windows"]}
+        updated_caps = updated["claude:fireworks-nexus"]["capabilities"]
+        assert updated_caps["efforts"] == ["low", "medium", "high", "xHigh", "max"], updated_caps
+        assert updated_caps["defaultEffort"] == "medium", updated_caps
+        updated_ids = [m["id"] for m in updated_caps["models"]]
+        assert "deepseek-v4p1-flash-1214[1m]" not in updated_ids, updated_caps
+        assert "stale-cached" not in updated_ids and "claude-opus-5" in updated_ids, updated_caps
         cached = path.read_text()
         assert marker not in cached
         saved = {row["kind"]: row for row in json.loads(cached)["windows"]}

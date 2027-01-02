@@ -1,0 +1,431 @@
+/// Browser & Chrome MCP tool registry, schemas, annotations, `perform` batch
+/// validator/executor, screenshot downscale/timeout ladder, and result formatter
+/// matching `browser-host/mcp/tools/*` and `browser/mcp/*`.
+namespace shell_desktop
+
+pub const SCREENSHOT_DEFAULT_MAX_BYTES: u64 = 6291456
+pub const SCREENSHOT_MAX_BYTES_CAP: u64 = 20971520
+pub const SCREENSHOT_DEFAULT_MAX_DIM: u64 = 2200
+pub const SCREENSHOT_DEFAULT_TIMEOUT_MS: u64 = 800
+pub const MAX_EVAL_RESULT_CHARS: u64 = 65536
+pub const MAX_PERFORM_STEPS: u64 = 20
+
+@derive(std.Json, Copy, Eq)
+pub struct McpToolAnnotations {
+    @std.Json(rename: "readOnlyHint") pub read_only: bool = false
+    @std.Json(rename: "destructiveHint") pub destructive: bool = false
+    @std.Json(rename: "idempotentHint") pub idempotent: bool = false
+    @std.Json(rename: "openWorldHint") pub open_world: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct McpInputSchema {
+    @std.Json(rename: "type") pub kind: str = "object"
+    pub required: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+pub struct McpToolSpec {
+    pub name: str
+    pub description: str
+    @std.Json(rename: "inputSchema") pub input_schema: McpInputSchema = McpInputSchema {}
+    pub annotations: McpToolAnnotations = McpToolAnnotations {}
+}
+
+@derive(std.Json, Eq)
+pub struct McpContentItem {
+    @std.Json(rename: "type") pub kind: str
+    pub text: str = ""
+    pub data: str = ""
+    @std.Json(rename: "mimeType") pub mime_type: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct McpToolResult {
+    pub content: Vec<McpContentItem> = []
+    @std.Json(rename: "isError") pub is_error: bool = false
+}
+
+priv fn normalize_browser_tool_name(raw: str) -> str {
+    let n = raw.trim()
+    if n == "open" || n == "goto" { return "navigate" }
+    if n == "inspect" { return "snapshot" }
+    if n == "key" { return "press" }
+    if n == "keyboard_type" { return "type" }
+    n.clone()
+}
+
+priv fn is_page_tool_name(name: str) -> bool {
+    match name {
+        "back" | "check" | "click" | "cookies" | "dblclick" | "eval" | "fill" | "find" |
+        "focus" | "forward" | "frames" | "get" | "hover" | "is" | "press" | "query" |
+        "scroll" | "select" | "snapshot" | "storage" | "type" | "uncheck" | "wait" |
+        "wait_for" | "wait_for_js" | "wait_for_text" | "wait_for_url" => true
+        _ => false
+    }
+}
+
+priv fn advertised_browser_tool_names() -> Vec<str> {
+    [
+        "api", "perform", "enable", "disable", "list_tabs", "open", "new_tab",
+        "activate_tab", "close_tab", "navigate", "reload", "screenshot", "snapshot",
+        "find", "click", "fill", "type", "press", "wait", "scroll", "console",
+        "requests", "dialog", "addscript", "addstyle"
+    ]
+}
+
+priv fn is_known_browser_tool(raw: str) -> bool {
+    let name = normalize_browser_tool_name(raw)
+    if is_page_tool_name(name) { return true }
+    match name {
+        "api" | "perform" | "enable" | "disable" | "list_tabs" | "new_tab" |
+        "activate_tab" | "close_tab" | "navigate" | "reload" | "get_url" |
+        "get_title" | "screenshot" | "console" | "requests" | "dialog" |
+        "addscript" | "addstyle" | "status" => true
+        _ => false
+    }
+}
+
+/// Aligns annotations with `src/main/browser-host/mcp/tools/specs.ts`.
+priv fn browser_tool_annotations(raw: str) -> McpToolAnnotations {
+    let name = normalize_browser_tool_name(raw)
+    match name {
+        "api" | "status" | "list_tabs" | "get_url" | "get_title" | "screenshot" |
+        "query" | "wait_for" | "snapshot" | "get" | "is" | "find" |
+        "wait_for_url" | "wait_for_text" | "frames" =>
+            McpToolAnnotations { read_only: true, destructive: false, idempotent: true, open_world: true }
+        "enable" | "disable" =>
+            McpToolAnnotations { read_only: false, destructive: false, idempotent: true, open_world: false }
+        "wait" | "wait_for_js" | "perform" | "close_tab" | "click" | "dblclick" |
+        "type" | "fill" | "check" | "uncheck" | "select" | "eval" | "press" |
+        "cookies" | "storage" | "dialog" | "addscript" | "addstyle" =>
+            McpToolAnnotations { read_only: false, destructive: true, idempotent: false, open_world: true }
+        _ =>
+            McpToolAnnotations { read_only: false, destructive: false, idempotent: false, open_world: true }
+    }
+}
+
+priv fn browser_tool_input_schema(raw: str) -> McpInputSchema {
+    let req: Vec<str> = match raw {
+        "open" | "navigate" => ["url"]
+        "activate_tab" | "close_tab" => ["tabId"]
+        "query" | "wait_for" => ["selector"]
+        "type" | "fill" => ["text"]
+        "press" => ["key"]
+        "eval" | "wait_for_js" => ["js"]
+        "perform" => ["steps"]
+        _ => []
+    }
+    McpInputSchema { kind: "object", required: move req }
+}
+
+priv fn advertised_browser_tool_specs() -> Vec<McpToolSpec> {
+    let out: Vec<McpToolSpec> = []
+    for name in advertised_browser_tool_names() {
+        out.push(McpToolSpec {
+            name: name.clone()
+            description: "Poracode browser control tool: $name"
+            input_schema: browser_tool_input_schema(name)
+            annotations: browser_tool_annotations(name)
+        })
+    }
+    move out
+}
+
+priv fn browser_mcp_instructions() -> str {
+    "Use the browser MCP tools to inspect, navigate, and interact with tabs. Start with `api` or `snapshot`, batch multi-step interactions with `perform`, and avoid unnecessary screenshots."
+}
+
+@derive(Eq)
+pub struct PerformStep {
+    pub action: str
+    pub args_json: str
+}
+
+@derive(Eq)
+pub struct PerformPlan {
+    pub observe: str = "text"
+    pub steps: Vec<PerformStep> = []
+}
+
+priv fn cursor_raw_or(cur: std.json.Cursor, fallback: str) -> str {
+    if (try cur.raw()) is .Ok(b) {
+        if (try std.text.from_utf8_slice(b)) is .Ok(s) { return move s }
+    }
+    fallback.clone()
+}
+
+priv fn slice_has_str(items: [str], needle: str) -> bool {
+    for item in items { if item == needle { return true } }
+    false
+}
+
+priv fn disabled_tools_blocks(disabled_tools: [str], norm_action: str) -> bool {
+    for entry in disabled_tools {
+        if normalize_disabled_tool_entry(entry) == norm_action { return true }
+    }
+    false
+}
+
+/// Returns true when a JSON object has a non-empty string `js` field.
+priv fn has_non_empty_js_field(cur: std.json.Cursor) -> bool {
+    match try cur.get_field("js") {
+        .Ok(.Some(f)) => match try f.as_str() {
+            .Ok(s) => !s.trim().is_empty()
+            _ => false
+        }
+        _ => false
+    }
+}
+
+/// Policy check for a single page tool action (`eval`, `wait_for_js`, `wait` with
+/// non-empty `js`, `cookies`, `storage`) against `allow_eval` and `allow_data_access`.
+priv fn tool_policy_violation(
+    norm_action: str,
+    args_cur: std.json.Cursor,
+    allow_eval: bool,
+    allow_data_access: bool,
+) -> Option<str> {
+    if !allow_data_access && (norm_action == "cookies" || norm_action == "storage") {
+        return .Some("Browser data access (cookies/storage) is disabled by Poracode.")
+    }
+    if !allow_eval && (norm_action == "eval" || norm_action == "wait_for_js") {
+        return .Some("JavaScript eval is disabled by Poracode.")
+    }
+    if !allow_eval && norm_action == "wait" && has_non_empty_js_field(args_cur) {
+        return .Some("JavaScript eval is disabled by Poracode.")
+    }
+    .None
+}
+
+/// Validate a `perform` payload BEFORE touching any browser tab:
+/// - `observe` in `"" | "text" | "none"`
+/// - 1..=20 steps, each with `action` in `PAGE_TOOL_NAMES`
+/// - forbids `tabId`, `steps`, `observe` inside step objects
+/// - enforces `allow_eval`, `allow_data_access`, disabled actions, and implicit `"snapshot"`
+priv fn validate_perform_payload(
+    raw_json: str,
+    disabled_tools: [str],
+    allow_eval: bool,
+    allow_data_access: bool,
+) -> Result<PerformPlan, str> {
+    let root = std.json.Cursor.new(raw_json)
+    let observe = match try root.get_field("observe") {
+        .Ok(.Some(f)) => match try f.as_str() {
+            .Ok(s) => {
+                if s != "text" && s != "none" { return .Err("Invalid observe mode: $s") }
+                move s
+            }
+            _ => return .Err("Invalid observe mode")
+        }
+        _ => "text"
+    }
+    let .Ok(.Some(steps_field)) = try root.get_field("steps") else {
+        return .Err("perform requires a non-empty steps array")
+    }
+    let arr = steps_field
+    let steps: Vec<PerformStep> = []
+    while (try arr.next_elem()) is .Ok(.Some(elem)) {
+        if (try elem.get_field("tabId")) is .Ok(.Some(_)) {
+            return .Err("perform step must not contain tabId")
+        }
+        if (try elem.get_field("steps")) is .Ok(.Some(_)) {
+            return .Err("Nested perform steps are not allowed")
+        }
+        if (try elem.get_field("observe")) is .Ok(.Some(_)) {
+            return .Err("perform step must not contain observe")
+        }
+        let .Ok(raw_action) = try elem.str_or("action", "") else {
+            return .Err("perform step requires string action")
+        }
+        let action = normalize_browser_tool_name(raw_action)
+        if !is_page_tool_name(action) {
+            return .Err("Unsupported perform action: $action")
+        }
+        if disabled_tools_blocks(disabled_tools, action) {
+            return .Err("Tool disabled by Poracode: $action")
+        }
+        if tool_policy_violation(action, elem, allow_eval, allow_data_access) is .Some(err) {
+            return .Err(move err)
+        }
+        let raw_step = cursor_raw_or(elem, "{}")
+        steps.push(PerformStep { action: move action, args_json: move raw_step })
+        if steps.len() > MAX_PERFORM_STEPS {
+            return .Err("perform supports at most $MAX_PERFORM_STEPS steps")
+        }
+    }
+    if steps.is_empty() { return .Err("perform requires at least 1 step") }
+    if observe != "none" && disabled_tools_blocks(disabled_tools, "snapshot") {
+        return .Err("Tool disabled by Poracode: snapshot; use observe:none")
+    }
+    .Ok(PerformPlan { observe: move observe, steps: move steps })
+}
+
+@derive(std.Json, Eq)
+pub struct PerformStepOutcome {
+    pub action: str
+    pub ok: bool
+    pub result_json: str
+}
+
+@derive(std.Json, Eq)
+pub struct PerformBatchResult {
+    pub ok: bool
+    pub steps: Vec<PerformStepOutcome> = []
+    pub error: str = ""
+    @std.Json(rename: "failedIndex") pub failed_index: i64 = -1
+    pub observation: str = ""
+    @std.Json(rename: "observationError") pub observation_error: str = ""
+}
+
+/// Execute validated `perform` steps sequentially with `animate_cursor = false`.
+/// Stops on step failure (still taking final observation unless aborted or `observe == "none"`).
+priv fn run_perform_batch(
+    plan: PerformPlan,
+    is_aborted: () -> bool,
+    run_step: (str, str) -> (bool, str),
+    take_snapshot: () -> Option<str>,
+) -> PerformBatchResult {
+    let outcomes: Vec<PerformStepOutcome> = []
+    let failed_index: i64 = -1
+    let step_error = ""
+    for i in 0..plan.steps.len() {
+        if is_aborted() {
+            return PerformBatchResult {
+                ok: false, steps: move outcomes, error: "Request aborted", failed_index: i.to_i64()
+            }
+        }
+        let step = plan.steps[i].clone()
+        let (step_ok, res_json) = run_step(step.action, step.args_json)
+        outcomes.push(PerformStepOutcome { action: step.action.clone(), ok: step_ok, result_json: res_json.clone() })
+        if !step_ok {
+            failed_index = i.to_i64()
+            step_error = move res_json
+            break
+        }
+    }
+    let steps_ok = failed_index < 0
+    if plan.observe == "none" {
+        return PerformBatchResult {
+            ok: steps_ok, steps: move outcomes, error: move step_error, failed_index
+        }
+    }
+    if is_aborted() {
+        let err_msg = if steps_ok {
+            "Actions completed but final observation failed; do not replay them."
+        } else {
+            move step_error
+        }
+        return PerformBatchResult {
+            ok: false, steps: move outcomes, error: move err_msg, failed_index
+            observation_error: "Request aborted"
+        }
+    }
+    if take_snapshot() is .Some(obs) {
+        return PerformBatchResult {
+            ok: steps_ok, steps: move outcomes, error: move step_error, failed_index
+            observation: move obs
+        }
+    }
+    let err_msg = if steps_ok {
+        "Actions completed but final observation failed; do not replay them."
+    } else {
+        move step_error
+    }
+    PerformBatchResult {
+        ok: false, steps: move outcomes, error: move err_msg, failed_index
+        observation_error: "snapshot failed"
+    }
+}
+
+/// Format MCP tool output matching `src/main/browser/mcp/tools/formatResult.ts`.
+priv fn format_browser_tool_result(
+    raw_tool_name: str,
+    result_json: str,
+    image_base64: Option<str>,
+    image_mime: str,
+) -> McpToolResult {
+    let stripped = if raw_tool_name.starts_with("chrome_") {
+        raw_tool_name[7..raw_tool_name.len()].clone()
+    } else {
+        raw_tool_name.clone()
+    }
+    let tool_name = normalize_browser_tool_name(stripped)
+    if tool_name == "screenshot" && image_base64 is .Some(b64) && !b64.is_empty() {
+        let mime = if image_mime.is_empty() { "image/png" } else { image_mime.clone() }
+        return McpToolResult {
+            content: [
+                McpContentItem { kind: "text", text: result_json.clone() }
+                McpContentItem { kind: "image", data: b64.clone(), mime_type: move mime }
+            ]
+            is_error: false
+        }
+    }
+    let cursor = std.json.Cursor.new(result_json)
+    if (try cursor.str_or("error", "")) is .Ok(err_text) && !err_text.is_empty() {
+        let body = if tool_name == "perform" { result_json.clone() } else { move err_text }
+        return McpToolResult {
+            content: [McpContentItem { kind: "text", text: move body }]
+            is_error: true
+        }
+    }
+    McpToolResult {
+        content: [McpContentItem { kind: "text", text: result_json.clone() }]
+        is_error: false
+    }
+}
+
+/// UTF-8-safe truncation of oversized `eval` string results at 64 KiB (`MAX_EVAL_RESULT_CHARS`).
+priv fn truncate_eval_result(value: str) -> str {
+    if value.len() <= MAX_EVAL_RESULT_CHARS { return value.clone() }
+    "${utf8_truncate_bytes(value, MAX_EVAL_RESULT_CHARS)}...[truncated]"
+}
+
+@derive(Copy, Eq)
+pub struct ScreenshotPlan {
+    pub max_bytes: u64
+    pub max_dimension: u64
+    pub quality: u64
+    pub timeout_ms: u64
+    pub allow_jpeg_fallback: bool
+    pub format_jpeg: bool
+}
+
+priv fn plan_screenshot_options(
+    format: str,
+    quality: u64,
+    max_bytes: u64,
+    max_dimension: u64,
+    timeout_ms: u64,
+) -> ScreenshotPlan {
+    let want_jpeg = format == "jpeg"
+    let want_png_strict = format == "png"
+    ScreenshotPlan {
+        max_bytes: clamp_wait_ms(max_bytes, SCREENSHOT_DEFAULT_MAX_BYTES, 1024, SCREENSHOT_MAX_BYTES_CAP)
+        max_dimension: clamp_wait_ms(max_dimension, SCREENSHOT_DEFAULT_MAX_DIM, 320, 5000)
+        quality: clamp_wait_ms(quality, 80, 1, 100)
+        timeout_ms: clamp_wait_ms(timeout_ms, SCREENSHOT_DEFAULT_TIMEOUT_MS, 200, 30000)
+        allow_jpeg_fallback: !want_png_strict
+        format_jpeg: want_jpeg
+    }
+}
+
+/// Resize dimensions to fit within `max_dim` before the first image encode.
+priv fn scale_dimensions_to_max(width: u64, height: u64, max_dim: u64) -> (u64, u64) {
+    if width <= max_dim && height <= max_dim { return (width, height) }
+    let largest = if width > height { width } else { height }
+    let ratio = max_dim.to_f64() / largest.to_f64()
+    let w = std.f64.max(1.0, std.f64.round(width.to_f64() * ratio)).to_u64()
+    let h = std.f64.max(1.0, std.f64.round(height.to_f64() * ratio)).to_u64()
+    (w, h)
+}
+
+/// CDP fallback JPEG ladder when an initial full-page capture exceeds `max_bytes`.
+priv fn screenshot_fallback_ladder(initial_quality: u64) -> Vec<(u64, f64)> {
+    let q0 = std.num.min(initial_quality, 80)
+    [(q0, 1.0), (70, 0.8), (60, 0.65), (50, 0.5), (40, 0.35)]
+}
+
+priv fn screenshot_timeout_json(operation: str, timeout_ms: u64) -> str {
+    "{\"timedOut\":true,\"reason\":\"timeout\",\"operation\":${std.json.encode(operation)},\"timeoutMs\":$timeout_ms,\"message\":\"Screenshot timed out after ${timeout_ms}ms\",\"hint\":\"Try a smaller viewport or lower maxDimension.\"}"
+}
