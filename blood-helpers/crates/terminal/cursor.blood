@@ -110,15 +110,20 @@ pub fn Utf8StreamDecoder.push_into(mut d: Utf8StreamDecoder, chunk: [u8], mut ou
         at = count - d.used
         d.used = 0
     }
-    while at < chunk.len() {
+    let n = chunk.len()
+    while at < n {
         if chunk[at] < 128 {
-            out.push(chunk[at].to_u16())
+            let run_start = at
             at += 1
+            while at < n && chunk[at] < 128 { at += 1 }
+            let run_len = at - run_start
+            out.reserve(run_len)
+            for i in run_start..at { out.push(chunk[i].to_u16()) }
             continue
         }
-        let count = sequence(chunk[at..chunk.len()], mut out)
+        let count = sequence(chunk[at..n], mut out)
         if count == 0 {
-            d.used = chunk.len() - at
+            d.used = n - at
             for i in 0..d.used { d.pending[i] = chunk[at+i] }
             break
         }

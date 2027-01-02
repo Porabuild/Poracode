@@ -149,19 +149,22 @@ pub fn RuntimeEventBuffer.drain_thread(buffer: RuntimeEventBuffer, thread: str) 
 
 pub fn RuntimeEventBuffer.drain_ready(buffer: RuntimeEventBuffer, max_events: u64, max_bytes: u64) -> Vec<RuntimeEventBatch> {
     if max_events == 0 { return [] }
-    let ids = buffer.state.with { mut state => state.threads.keys() }
-    ids.sort()
-    let remaining = max_events
-    let room = max_bytes
-    let batches = Vec.with_capacity<RuntimeEventBatch>(std.num.min(ids.len(), max_events))
-    for id in ids {
-        if remaining == 0 { break }
-        let .Some(batch) = buffer.drain_thread_limited(id, remaining, room) else { continue }
-        remaining -= batch.events.len()
-        room = room.saturating_sub(batch.estimated_bytes)
-        batches.push(batch)
+    buffer.state.with { mut state =>
+        if state.threads.is_empty() { return [] }
+        let ids = state.threads.keys()
+        ids.sort()
+        let remaining = max_events
+        let room = max_bytes
+        let batches = Vec.with_capacity<RuntimeEventBatch>(std.num.min(ids.len(), max_events))
+        for id in ids {
+            if remaining == 0 { break }
+            let .Some(batch) = take_batch(mut state, id, remaining, room) else { continue }
+            remaining -= batch.events.len()
+            room = room.saturating_sub(batch.estimated_bytes)
+            batches.push(batch)
+        }
+        batches
     }
-    batches
 }
 
 pub fn RuntimeEventBuffer.pending_for_thread(buffer: RuntimeEventBuffer, thread: str) -> u64 {

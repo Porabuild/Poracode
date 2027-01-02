@@ -2,7 +2,7 @@ namespace hostd_remote_http_bridge
 
 pub struct ActiveReq {
     pub descriptor: OpenDescriptor
-    pub body: Vec<u8> = []
+    pub body: std.bytes.Bytes = std.bytes.Bytes.new()
     pub upload_bytes: u64 = 0
     pub reserved_bytes: u64 = 0
     pub accounted_bytes: u64 = 0
@@ -135,7 +135,8 @@ priv fn BridgeEngine.dispatch_req(
     } }
     if !started { return }
     let body_opt: Option<Vec<u8>> = if e.requests[idx].descriptor.has_body {
-        .Some(std.mem.replace(mut e.requests[idx].body, []))
+        let buf = std.mem.replace(mut e.requests[idx].body, std.bytes.Bytes.new())
+        .Some(std.bytes.Bytes.into_vec(move buf))
     } else { .None }
     if work_ch.try_send(WorkItem {
         descriptor: e.requests[idx].descriptor.clone(),
@@ -198,8 +199,10 @@ pub fn BridgeEngine.handle_line(
             signals.with_mutex { mut list => {
                 list.push(SignalEntry { request_id: rid.clone(), generation: gen })
             } }
+            let init_cap = if has_body && body_bytes > 0 { std.num.min(body_bytes, 1048576u64) } else { 0u64 }
             e.requests.push(ActiveReq {
                 descriptor: desc,
+                body: std.bytes.Bytes.with_capacity(init_cap),
                 reserved_bytes: body_bytes,
                 accounted_bytes: body_bytes,
                 started_ms: now_ms,
@@ -229,7 +232,7 @@ pub fn BridgeEngine.handle_line(
                 e.abort_by_id(request_id, "too-large", "request body too large", true, signals, mut emit)
                 return emit
             }
-            for b in data { e.requests[idx].body.push(b) }
+            e.requests[idx].body.push_bytes(data)
             e.requests[idx].upload_bytes += clen
             e.requests[idx].reserved_bytes -= clen
             e.stats.uploaded_bytes += clen

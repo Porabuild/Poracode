@@ -1,0 +1,87 @@
+/// Versioned DOM page driver (`window.__poracodeBrowserDriver` v2) and element
+/// picker protocol/script matching `browser-host/pageDriver.ts` and
+/// `browser/picker/{pickerProtocol,pickerScript}.ts`.
+namespace shell_desktop
+
+pub const BROWSER_DRIVER_VERSION: u64 = 2
+pub const PICKER_SCHEME: str = "poracode-picker"
+pub const PICKER_COMMIT_ORIGIN: str = "poracode-picker://commit"
+
+/// Compact version-2 driver installer executed in the same single
+/// `executeJavaScript` round-trip as the requested operation. Enforces
+/// `version === 2`, visibility checks, `<select>` option-by-value/label
+/// validation, and `!el.isConnected` ref rejection.
+priv fn browser_driver_installer_js() -> str {
+    "if(!window.__poracodeBrowserDriver||window.__poracodeBrowserDriver.version!==2){window.__poracodeBrowserDriver=(()=>{const isVisible=(el)=>{if(!el||!el.isConnected)return false;const cs=getComputedStyle(el);if(cs.display==='none'||cs.visibility==='hidden'||parseFloat(cs.opacity||'1')===0)return false;const r=el.getBoundingClientRect();return r.width>0&&r.height>0;};const setNative=(el,val)=>{const proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;const d=Object.getOwnPropertyDescriptor(proto,'value');if(d&&d.set)d.set.call(el,val);else el.value=val;};const cssPath=(el)=>{if(el.id&&!/^[0-9]/.test(el.id))return '#'+CSS.escape(el.id);const parts=[];let cur=el;while(cur&&cur.nodeType===1&&cur.tagName!=='HTML'){let idx=1,sib=cur.previousElementSibling;while(sib){if(sib.tagName===cur.tagName)idx++;sib=sib.previousElementSibling;}parts.unshift(cur.tagName.toLowerCase()+':nth-of-type('+idx+')');cur=cur.parentElement;}return parts.join(' > ');};return{version:2,resolveRef:(ref)=>{const el=window.__lcRefs&&window.__lcRefs.get(ref);if(!el||!el.isConnected)return null;return cssPath(el);},click:(s)=>{const el=document.querySelector(s);if(!isVisible(el))return{ok:false,error:'not visible'};el.scrollIntoView({block:'center'});el.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));el.dispatchEvent(new MouseEvent('click',{bubbles:true}));return{ok:true};},dblclick:(s)=>{const el=document.querySelector(s);if(!isVisible(el))return{ok:false,error:'not visible'};el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));return{ok:true};},focus:(s)=>{const el=document.querySelector(s);if(!isVisible(el))return{ok:false,error:'not visible'};el.focus();return{ok:true};},fill:(s,v)=>{const el=document.querySelector(s);if(!isVisible(el))return{ok:false,error:'not visible'};el.focus();if(el.isContentEditable)el.textContent=v;else setNative(el,v);el.dispatchEvent(new InputEvent('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return{ok:true};},type:(s,v)=>{const el=document.querySelector(s);if(!isVisible(el))return{ok:false,error:'not visible'};el.focus();if(el.isContentEditable)el.textContent=(el.textContent||'')+v;else setNative(el,(el.value||'')+v);el.dispatchEvent(new InputEvent('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return{ok:true};},setChecked:(s,c)=>{const el=document.querySelector(s);if(!isVisible(el))return{ok:false,error:'not visible'};el.checked=Boolean(c);el.dispatchEvent(new Event('change',{bubbles:true}));return{ok:true};},select:(s,v)=>{const el=document.querySelector(s);if(!isVisible(el)||el.tagName!=='SELECT')return{ok:false,error:'select not found'};const opt=[...el.options].find(o=>o.value===v||o.text.trim()===v);if(!opt)return{ok:false,error:'option not found'};el.value=opt.value;el.dispatchEvent(new Event('change',{bubbles:true}));return{ok:true};},hover:(s)=>{const el=document.querySelector(s);if(!isVisible(el))return{ok:false,error:'not visible'};el.dispatchEvent(new PointerEvent('pointerover',{bubbles:true}));el.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));return{ok:true};},press:(k,sh)=>{const norm=k==='Esc'?'Escape':k==='Space'?' ':k;const t=document.activeElement||document.body;t.dispatchEvent(new KeyboardEvent('keydown',{key:norm,shiftKey:Boolean(sh),bubbles:true}));if(norm==='Enter'&&t.form&&t.form.requestSubmit)t.form.requestSubmit();t.dispatchEvent(new KeyboardEvent('keyup',{key:norm,shiftKey:Boolean(sh),bubbles:true}));return{ok:true};},scroll:(dx,dy,s)=>{const t=s?document.querySelector(s):window;if(!t)return{ok:false,error:'not found'};t.scrollBy(dx,dy);return{ok:true};}};})();}"
+}
+
+priv fn build_driver_eval(method: str, args_json: str) -> str {
+    "${browser_driver_installer_js()};\nwindow.__poracodeBrowserDriver.$method($args_json)"
+}
+
+priv fn build_resolve_ref_eval(ref_id: str) -> str {
+    build_driver_eval("resolveRef", std.json.encode(ref_id))
+}
+
+priv fn build_click_eval(selector: str) -> str {
+    build_driver_eval("click", std.json.encode(selector))
+}
+
+priv fn build_fill_eval(selector: str, value: str) -> str {
+    build_driver_eval("fill", "${std.json.encode(selector)},${std.json.encode(value)}")
+}
+
+priv fn build_type_eval(selector: str, text: str) -> str {
+    build_driver_eval("type", "${std.json.encode(selector)},${std.json.encode(text)}")
+}
+
+priv fn build_press_key_eval(key: str, shift: bool) -> str {
+    build_driver_eval("press", "${std.json.encode(key)},${if shift { "true" } else { "false" }}")
+}
+
+priv fn build_scroll_eval(dx: f64, dy: f64, selector: Option<str>) -> str {
+    let sel = if selector is .Some(s) { std.json.encode(s) } else { "null" }
+    build_driver_eval("scroll", "$dx,$dy,$sel")
+}
+
+priv fn resolve_selector_arg(selector: Option<str>, ref_id: Option<str>, resolve_ref: (str) -> Option<str>) -> Option<str> {
+    if selector is .Some(s) && !s.trim().is_empty() { return .Some(s.clone()) }
+    if ref_id is .Some(r) && !r.trim().is_empty() { return resolve_ref(r) }
+    .None
+}
+
+@derive(Eq)
+pub enum PickerPayload {
+    Cancelled
+    Picked { selector: str, x: f64, y: f64, width: f64, height: f64, dpr: f64, url: str, title: str }
+}
+
+priv fn parse_picker_payload(raw: str) -> Option<PickerPayload> {
+    let root = std.json.Cursor.new(raw)
+    let .Ok(kind) = try root.str_or("kind", "") else { return .None }
+    if kind == "cancelled" { return .Some(.Cancelled) }
+    if kind != "picked" { return .None }
+    let .Ok(selector) = try root.str_or("selector", "") else { return .None }
+    let .Ok(url) = try root.str_or("url", "") else { return .None }
+    let .Ok(title) = try root.str_or("title", "") else { return .None }
+    let .Ok(dpr) = try root.f64_or("dpr", 1.0) else { return .None }
+    let .Ok(rect) = try root.field("rect") else { return .None }
+    let .Ok(x) = try rect.f64_or("x", 0.0) else { return .None }
+    let .Ok(y) = try rect.f64_or("y", 0.0) else { return .None }
+    let .Ok(width) = try rect.f64_or("width", 0.0) else { return .None }
+    let .Ok(height) = try rect.f64_or("height", 0.0) else { return .None }
+    .Some(.Picked {
+        selector: move selector, x, y, width, height, dpr
+        url: move url, title: move title
+    })
+}
+
+/// Build the injected closed-Shadow-DOM element picker script with scrim,
+/// `mousemove` hover highlight + selector badge, `window.__poracode_picker_cancel`,
+/// immediate commit on cancel/hidden pages, and two-rAF overlay removal (with
+/// `visibilitychange` shortcut) before committing visible picked bounds.
+priv fn build_picker_script(tab_id: str, commit_origin: str) -> str {
+    let tid = std.json.encode(tab_id)
+    let origin = std.json.encode(commit_origin)
+    "(()=>new Promise((resolve)=>{if(window.__lcPickerActive){resolve({kind:'cancelled'});return;}window.__lcPickerActive=true;const host=document.createElement('div');host.setAttribute('data-lc-picker','1');host.style.cssText='position:fixed;inset:0;z-index:2147483647;cursor:crosshair';const shadow=host.attachShadow({mode:'closed'});const scrim=document.createElement('div');scrim.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,0.06);cursor:crosshair';const box=document.createElement('div');box.style.cssText='position:fixed;border:2px solid #3b82f6;background:rgba(59,130,246,0.12);pointer-events:none;display:none';const badge=document.createElement('div');badge.style.cssText='position:fixed;background:#111;color:#fff;font:12px monospace;padding:2px 6px;border-radius:4px;pointer-events:none;display:none';const banner=document.createElement('div');banner.textContent='Click to pick element - Esc to cancel';shadow.append(scrim,box,badge,banner);document.documentElement.appendChild(host);const shortest=(el)=>{if(el.id&&!/^[0-9]/.test(el.id)&&document.querySelectorAll('#'+CSS.escape(el.id)).length===1)return '#'+CSS.escape(el.id);const parts=[];let cur=el,depth=0;while(cur&&cur.nodeType===1&&cur.tagName!=='HTML'&&depth<8){let seg=cur.tagName.toLowerCase();const cls=[...cur.classList].filter(c=>c.length<=24&&!/[0-9]{4,}/.test(c)).slice(0,3);if(cls.length)seg+='.'+cls.map(c=>CSS.escape(c)).join('.');parts.unshift(seg);const cand=parts.join(' > ');if(document.querySelectorAll(cand).length===1)return cand;cur=cur.parentElement;depth++;}return parts.join(' > ')||el.tagName.toLowerCase();};const pickAt=(x,y)=>{host.style.pointerEvents='none';const el=document.elementFromPoint(x,y);host.style.pointerEvents='';return el;};const done=(payload)=>{if(!window.__lcPickerActive)return;window.__lcPickerActive=false;delete window.__poracode_picker_cancel;removeEventListener('keydown',onKey,true);removeEventListener('mousemove',onMove,true);removeEventListener('click',onClick,true);host.remove();let committed=false,raf1=0,raf2=0;const commit=()=>{if(committed)return;committed=true;if(raf1)cancelAnimationFrame(raf1);if(raf2)cancelAnimationFrame(raf2);document.removeEventListener('visibilitychange',onVis,true);try{fetch($origin+'?tabId='+encodeURIComponent($tid)+'&payload='+encodeURIComponent(JSON.stringify(payload))).catch(()=>{});}catch{}resolve(payload);};const onVis=()=>{if(document.hidden)commit();};if(payload.kind!=='picked'||document.hidden){commit();return;}document.addEventListener('visibilitychange',onVis,true);raf1=requestAnimationFrame(()=>{raf2=requestAnimationFrame(commit);});};window.__poracode_picker_cancel=()=>done({kind:'cancelled'});const onMove=(e)=>{const el=pickAt(e.clientX,e.clientY);if(!el)return;const r=el.getBoundingClientRect();box.style.display='block';box.style.left=r.left+'px';box.style.top=r.top+'px';box.style.width=r.width+'px';box.style.height=r.height+'px';badge.textContent=shortest(el);badge.style.display='block';badge.style.left=Math.max(4,Math.min(innerWidth-160,r.left))+'px';badge.style.top=(r.bottom+6<innerHeight?r.bottom+6:Math.max(4,r.top-24))+'px';};const onKey=(e)=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();done({kind:'cancelled'});}};const onClick=(e)=>{e.preventDefault();e.stopPropagation();const el=pickAt(e.clientX,e.clientY);if(!el){done({kind:'cancelled'});return;}const r=el.getBoundingClientRect();done({kind:'picked',selector:shortest(el),rect:{x:r.x,y:r.y,width:r.width,height:r.height},dpr:window.devicePixelRatio||1,url:location.href,title:document.title});};addEventListener('keydown',onKey,true);addEventListener('mousemove',onMove,true);addEventListener('click',onClick,true);}))()"
+}

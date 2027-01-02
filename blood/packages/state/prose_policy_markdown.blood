@@ -3,37 +3,26 @@ namespace state
 const PROSE_POLICY_PLAIN_TEXT_CHUNK_SIZE: u64 = 4096
 const PROSE_POLICY_MIN_WINDOWED_LENGTH: u64 = 8192
 
-priv struct ProsePolicyLine {
-    line: str = ""
-    body: str = ""
-    newline: str = ""
+@derive(Copy)
+priv struct LineSpan {
+    start: u64
+    body_end: u64
+    next: u64
 }
 
-priv fn prose_policy_split_lines(text: str) -> Vec<ProsePolicyLine> {
-    let lines: Vec<ProsePolicyLine> = []
-    let n = text.len()
-    let start = 0u64
-    while start < n {
-        let i = start
-        while i < n && text.byte(i) != 10 && text.byte(i) != 13 { i += 1 }
-        let next = i
-        if i < n {
-            if text.byte(i) == 13 && i + 1 < n && text.byte(i + 1) == 10 {
-                next = i + 2
-            } else if text.byte(i) == 13 {
-                next = i + 1
-            } else {
-                next = i + 1
-            }
+priv fn next_line_span(bytes: [u8], start: u64) -> LineSpan {
+    let n = bytes.len()
+    let i = start
+    while i < n && bytes[i] != 10u8 && bytes[i] != 13u8 { i += 1 }
+    let next = i
+    if i < n {
+        if bytes[i] == 13u8 && i + 1 < n && bytes[i + 1] == 10u8 {
+            next = i + 2
+        } else {
+            next = i + 1
         }
-        lines.push(ProsePolicyLine {
-            line: text[start..next].clone(),
-            body: text[start..i].clone(),
-            newline: text[i..next].clone()
-        })
-        start = next
     }
-    move lines
+    LineSpan { start, body_end: i, next }
 }
 
 /// Preserve the exact text while freezing each complete span on append.
@@ -90,47 +79,58 @@ pub fn prose_policy_split_streaming_plain_text(text: str) -> Vec<str> {
 }
 
 priv fn prose_policy_fence_start(body: str) -> bool {
+    let bytes: [u8] = body
     let i = 0u64
-    while i < 3 && i < body.len() && body.byte(i) == 32 { i += 1 }
-    i + 3 <= body.len() && body.byte(i) == 96 && body.byte(i + 1) == 96 && body.byte(i + 2) == 96
+    while i < 3 && i < bytes.len() && bytes[i] == 32u8 { i += 1 }
+    i + 3 <= bytes.len() && bytes[i] == 96u8 && bytes[i + 1] == 96u8 && bytes[i + 2] == 96u8
 }
 
 priv fn prose_policy_js_space_tail(body: str, at: u64) -> bool {
+    let bytes: [u8] = body
     let i = at
-    while i < body.len() {
-        let step = std.text.decode_char(body, i)
-        if !protocol.js_space(step.c) { return false }
-        i += step.len
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b < 128u8 {
+            if b != 32u8 && b != 9u8 && b != 11u8 && b != 12u8 { return false }
+            i += 1
+        } else {
+            let step = std.text.decode_char(body, i)
+            if !protocol.js_space(step.c) { return false }
+            i += step.len
+        }
     }
     true
 }
 
 priv fn prose_policy_fence_open(body: str) -> bool {
+    let bytes: [u8] = body
     let i = 0u64
-    while i < 3 && i < body.len() && body.byte(i) == 32 { i += 1 }
-    if i + 3 > body.len() || body.byte(i) != 96 || body.byte(i + 1) != 96 ||
-        body.byte(i + 2) != 96 { return false }
+    while i < 3 && i < bytes.len() && bytes[i] == 32u8 { i += 1 }
+    if i + 3 > bytes.len() || bytes[i] != 96u8 || bytes[i + 1] != 96u8 ||
+        bytes[i + 2] != 96u8 { return false }
     let j = i + 3
-    while j < body.len() {
-        if body.byte(j) == 96 { return false }
+    while j < bytes.len() {
+        if bytes[j] == 96u8 { return false }
         j += 1
     }
     true
 }
 
 priv fn prose_policy_fence_close(body: str) -> bool {
+    let bytes: [u8] = body
     let i = 0u64
-    while i < 3 && i < body.len() && body.byte(i) == 32 { i += 1 }
+    while i < 3 && i < bytes.len() && bytes[i] == 32u8 { i += 1 }
     let start = i
-    while i < body.len() && body.byte(i) == 96 { i += 1 }
+    while i < bytes.len() && bytes[i] == 96u8 { i += 1 }
     if i - start < 3 { return false }
     prose_policy_js_space_tail(body, i)
 }
 
 priv fn prose_policy_short_closer(body: str) -> Option<u64> {
+    let bytes: [u8] = body
     let i = 0u64
-    while i < 3 && i < body.len() && body.byte(i) == 32 { i += 1 }
-    if i + 2 > body.len() || body.byte(i) != 96 || body.byte(i + 1) != 96 { return .None }
+    while i < 3 && i < bytes.len() && bytes[i] == 32u8 { i += 1 }
+    if i + 2 > bytes.len() || bytes[i] != 96u8 || bytes[i + 1] != 96u8 { return .None }
     if !prose_policy_js_space_tail(body, i + 2) { return .None }
     .Some(i)
 }
@@ -139,34 +139,51 @@ priv fn prose_policy_short_closer(body: str) -> Option<u64> {
 /// count exactly matches the header row's cell count. Rewrite the separator to
 /// match the header before handing the text to the shared Markdown parser.
 pub fn prose_policy_normalize_gfm_table_separators(text: str) -> str {
-    if !text.contains("|") { return text.clone() }
-    let lines = prose_policy_split_lines(text)
+    let bytes: [u8] = text
+    if std.bytes.find_byte(bytes, 0, bytes.len(), 124u8) >= bytes.len() { return text.clone() }
+    let n = bytes.len()
     let in_fence = false
     let changed = false
-    for i in 0..lines.len() {
-        let body = lines[i].body.clone()
+    let out = std.bytes.Bytes.new()
+    let copied = 0u64
+    let pos = 0u64
+    while pos < n {
+        let cur = next_line_span(bytes, pos)
+        let body: view str = text[cur.start..cur.body_end]
         if prose_policy_fence_start(body) {
             in_fence = !in_fence
+            pos = cur.next
             continue
         }
-        if in_fence || i + 1 >= lines.len() { continue }
-        let next_body = lines[i + 1].body.clone()
-        if !prose_policy_is_potential_table_row(body) { continue }
-        if !prose_policy_is_table_separator_row(next_body) { continue }
-        let header_cells = prose_policy_split_table_cells(body)
-        let sep_cells = prose_policy_split_table_cells(next_body)
-        if header_cells.is_empty() || header_cells.len() == sep_cells.len() { continue }
-        let rebuilt = prose_policy_build_separator_row(header_cells.len(), sep_cells)
-        let new_line = rebuilt.clone()
-        new_line.push(lines[i + 1].newline.clone())
-        lines[i + 1].body = rebuilt
-        lines[i + 1].line = move new_line
-        changed = true
+        if !in_fence && cur.next < n &&
+            std.bytes.find_byte(bytes, cur.start, cur.body_end, 124u8) < cur.body_end {
+            let nxt = next_line_span(bytes, cur.next)
+            let next_body: view str = text[nxt.start..nxt.body_end]
+            if prose_policy_is_potential_table_row(body) &&
+                prose_policy_is_table_separator_row(next_body) {
+                let header_cells = prose_policy_split_table_cells(body)
+                let sep_cells = prose_policy_split_table_cells(next_body)
+                if !header_cells.is_empty() && header_cells.len() != sep_cells.len() {
+                    if !changed {
+                        out = std.bytes.Bytes.with_capacity(n + 32)
+                        changed = true
+                    }
+                    out.push_bytes(bytes[copied..nxt.start])
+                    let rebuilt = prose_policy_build_separator_row(header_cells.len(), sep_cells)
+                    out.push_str(rebuilt)
+                    out.push_bytes(bytes[nxt.body_end..nxt.next])
+                    copied = nxt.next
+                    // Advance past the rewritten separator row so it is not re-checked as a header.
+                    pos = nxt.next
+                    continue
+                }
+            }
+        }
+        pos = cur.next
     }
     if !changed { return text.clone() }
-    let out = ""
-    for line in lines { out.push(line.line) }
-    move out
+    if copied < n { out.push_bytes(bytes[copied..n]) }
+    std.bytes.Bytes.into_str_lossy(move out)
 }
 
 priv fn prose_policy_is_potential_table_row(line: str) -> bool {
@@ -267,45 +284,53 @@ priv fn prose_policy_separator_cell_text(src: str) -> str {
 /// Repair a two-backtick closing line inside a triple-backtick fence while
 /// leaving marker-free text and properly closed fences byte-for-byte intact.
 pub fn prose_policy_normalize_short_code_fence_closers(text: str) -> str {
-    if !text.contains("``") { return text.clone() }
-    let lines = prose_policy_split_lines(text)
+    let bytes: [u8] = text
+    let n = bytes.len()
+    if std.bytes.find(bytes, 0, n, "``") >= n { return text.clone() }
     let in_fence = false
     let changed = false
-    for i in 0..lines.len() {
-        if lines[i].line.is_empty() { continue }
-        let body = lines[i].body.clone()
-        let newline = lines[i].newline.clone()
-        if !in_fence {
-            if prose_policy_fence_open(body) { in_fence = true }
-            continue
+    let out = std.bytes.Bytes.new()
+    let copied = 0u64
+    let pos = 0u64
+    while pos < n {
+        let cur = next_line_span(bytes, pos)
+        if cur.next > cur.start {
+            let body: view str = text[cur.start..cur.body_end]
+            if !in_fence {
+                if prose_policy_fence_open(body) { in_fence = true }
+            } else if prose_policy_fence_close(body) {
+                in_fence = false
+            } else if prose_policy_short_closer(body) is .Some(lead) {
+                in_fence = false
+                if !changed {
+                    out = std.bytes.Bytes.with_capacity(n + 16)
+                    changed = true
+                }
+                out.push_bytes(bytes[copied..cur.start + lead])
+                out.push_str("\x60\x60\x60")
+                out.push_bytes(bytes[cur.body_end..cur.next])
+                copied = cur.next
+            }
         }
-        if prose_policy_fence_close(body) {
-            in_fence = false
-            continue
-        }
-        if prose_policy_short_closer(body) is .Some(lead) {
-            in_fence = false
-            changed = true
-            let replacement = body[0..lead].clone()
-            replacement.push("\x60\x60\x60")
-            replacement.push(newline)
-            lines[i].line = move replacement
-        }
+        pos = cur.next
     }
     if !changed { return text.clone() }
-    let out = ""
-    for line in lines { out.push(line.line) }
-    move out
+    if copied < n { out.push_bytes(bytes[copied..n]) }
+    std.bytes.Bytes.into_str_lossy(move out)
 }
 
 priv fn prose_policy_has_formatting(text: str) -> bool {
-    for i in 0..text.len() {
-        let b = text.byte(i)
-        if b == 13 || b == 10 || b == 96 || b == 42 || b == 95 || b == 126 || b == 36 ||
-            b == 92 || b == 60 || b == 62 || b == 35 || b == 124 || b == 47 || b == 38 ||
-            b == 64 || b == 46 { return true }
+    let bytes: [u8] = text
+    let n = bytes.len()
+    for i in 0..n {
+        let b = bytes[i]
+        if b == 13u8 || b == 10u8 || b == 96u8 || b == 42u8 || b == 95u8 || b == 126u8 || b == 36u8 ||
+            b == 92u8 || b == 60u8 || b == 62u8 || b == 35u8 || b == 124u8 || b == 47u8 || b == 38u8 ||
+            b == 64u8 || b == 46u8 { return true }
+        if b == 93u8 && i + 1 < n && bytes[i + 1] == 40u8 { return true }
+        if b == 33u8 && i + 1 < n && bytes[i + 1] == 91u8 { return true }
     }
-    text.contains("](") || text.contains("![")
+    false
 }
 
 /// Keep links, paths, code, math, and other formatting on the Markdown renderer.

@@ -89,3 +89,47 @@ test "inline spans, typed annotations and layout share one file coordinate syste
     assert f.index_of(.Split,Position {side:comment.side,line:comment.line})==.Some(0)
     assert f.index_of(.Unified,Position {side:comment.side,line:comment.line})==.Some(1)
 }
+
+test "index_of handles all-unnumbered rows, collapsed gaps, missing lines between hunks and multi-section fallback" {
+    // 1. All-unnumbered rows (metadata-only patch) return None on both layouts/sides.
+    let meta=FileDiff.from_patch("mode","diff --git a/m b/m\nold mode 100755\nnew mode 100644\n")?
+    assert meta.view.count(.Unified)==3 && meta.view.count(.Split)==3
+    for layout in [Layout.Unified,Layout.Split] {
+        for side in [Side.Deletions,Side.Additions] {
+            assert meta.index_of(layout,Position {side,line:1}).is_none()
+            assert meta.index_of(layout,Position {side,line:0}).is_none()
+        }
+    }
+
+    // 2. Multi-hunk patch with missing lines between hunks and delete-only / add-only rows.
+    let patch="--- a/x\n+++ b/x\n@@ -1,2 +1,1 @@\n keep1\n-only_old\n@@ -20,1 +19,2 @@\n keep20\n+only_new\n"
+    let hunks=FileDiff.from_patch("x",patch)?
+    for layout in [Layout.Unified,Layout.Split] {
+        assert hunks.index_of(layout,Position {side:.Deletions,line:2}).is_some()
+        assert hunks.index_of(layout,Position {side:.Additions,line:2}).is_none()
+        assert hunks.index_of(layout,Position {side:.Deletions,line:10}).is_none()
+        assert hunks.index_of(layout,Position {side:.Additions,line:10}).is_none()
+        assert hunks.index_of(layout,Position {side:.Additions,line:20}).is_some()
+        assert hunks.index_of(layout,Position {side:.Deletions,line:21}).is_none()
+    }
+
+    // 3. Collapsed gap returns None until expanded, then resolves on both layouts.
+    let before="1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n"
+    let after="A\n2\n3\n4\n5\n6\n7\n8\n9\nZ\n"
+    let gapped=FileDiff.from_files("g.txt",before,after,1)?
+    assert gapped.index_of(.Unified,Position {side:.Additions,line:5}).is_none()
+    assert gapped.index_of(.Split,Position {side:.Deletions,line:5}).is_none()
+    assert gapped.expand_unchanged(gapped.revision)?
+    assert gapped.index_of(.Unified,Position {side:.Additions,line:5}).is_some()
+    assert gapped.index_of(.Split,Position {side:.Deletions,line:5}).is_some()
+
+    // 4. Multi-section patch (sections.len() > 1) uses linear fallback when line numbers reset per file.
+    let s1="--- a/first.txt\n+++ b/first.txt\n@@ -10,1 +10,1 @@\n-old10\n+new10\n"
+    let s2="--- a/second.txt\n+++ b/second.txt\n@@ -1,1 +1,1 @@\n-old1\n+new1\n"
+    let multi=FileDiff.from_patch_series("series","$s1$s2")?
+    assert multi.sections.len()==2
+    assert multi.index_of(.Unified,Position {side:.Additions,line:10}).is_some()
+    assert multi.index_of(.Unified,Position {side:.Additions,line:1}).is_some()
+    assert multi.index_of(.Split,Position {side:.Deletions,line:1}).is_some()
+    assert multi.index_of(.Split,Position {side:.Deletions,line:99}).is_none()
+}

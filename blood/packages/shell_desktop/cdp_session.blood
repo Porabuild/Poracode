@@ -1,0 +1,357 @@
+/// CDP session contract, JavaScript dialog controller, and network request
+/// capture ring buffer matching `browser-host/cdp/{session,dialogController,networkCapture}.ts`
+/// and `browser/cdp/cdpClient.ts`.
+namespace shell_desktop
+
+pub const CDP_DETACHED_EVENT: str = "Inspector.detached"
+pub const DIALOG_HISTORY_SIZE: u64 = 10
+pub const NETWORK_BUFFER_SIZE: u64 = 500
+
+@derive(Eq)
+pub struct CdpCommand {
+    pub id: u64
+    pub method: str
+    pub params_json: str
+}
+
+@derive(Eq)
+pub struct CdpEvent {
+    pub method: str
+    pub params_json: str
+}
+
+/// Transport-agnostic CDP session state.
+pub struct CdpSessionState {
+    pub attached: bool = false
+    pub destroyed: bool = false
+    pub next_id: u64 = 1
+    pub sent: Vec<CdpCommand> = []
+    pub events: Vec<CdpEvent> = []
+}
+
+priv fn cdp_sess_attach(mut s: CdpSessionState, already_attached_err: bool) -> bool {
+    if s.destroyed { return false }
+    if s.attached { return true }
+    let _ = already_attached_err
+    s.attached = true
+    true
+}
+
+priv fn cdp_sess_is_attached(s: CdpSessionState) -> bool {
+    s.attached && !s.destroyed
+}
+
+priv fn cdp_sess_send_command(mut s: CdpSessionState, method: str, params_json: str) -> Option<CdpCommand> {
+    if s.destroyed { return .None }
+    if !s.attached { s.attached = true }
+    let cmd = CdpCommand { id: s.next_id, method: method.clone(), params_json: params_json.clone() }
+    s.next_id += 1
+    s.sent.push(cmd.clone())
+    .Some(move cmd)
+}
+
+priv fn cdp_sess_emit(mut s: CdpSessionState, method: str, params_json: str) {
+    s.events.push(CdpEvent { method: method.clone(), params_json: params_json.clone() })
+}
+
+priv fn cdp_sess_detach(mut s: CdpSessionState) -> bool {
+    let was = s.attached
+    s.attached = false
+    if was {
+        s.events.push(CdpEvent { method: CDP_DETACHED_EVENT.clone(), params_json: "{}" })
+    }
+    was
+}
+
+@derive(Eq)
+pub struct DialogDisposition {
+    pub accept: bool = false
+    pub prompt_text: Option<str> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct DialogEntry {
+    pub ts: u64
+    @std.Json(rename: "type") pub kind: str
+    pub message: str
+    @std.Json(rename: "defaultPrompt") pub default_prompt: str = ""
+    pub url: str = ""
+    pub decision: str
+    @std.Json(rename: "promptText") pub prompt_text: str = ""
+}
+
+pub struct DialogController {
+    pub enabled: bool = false
+    pub next_disposition: Option<DialogDisposition> = .None
+    priv history: Vec<DialogEntry> = []
+}
+
+priv fn clamp_wait_ms(value: u64, fallback: u64, min_v: u64, max_v: u64) -> u64 {
+    let chosen = if value == 0 { fallback } else { value }
+    if chosen < min_v { return min_v }
+    if chosen > max_v { return max_v }
+    chosen
+}
+
+priv fn dialog_ctl_enable(mut d: DialogController, mut cdp: CdpSessionState) -> bool {
+    if d.enabled { return true }
+    if cdp_sess_send_command(mut cdp, "Page.enable", "{}").is_none() { return false }
+    d.enabled = true
+    true
+}
+
+priv fn dialog_ctl_set_next_disposition(mut d: DialogController, disp: Option<DialogDisposition>) {
+    d.next_disposition = disp.clone()
+}
+
+priv fn dialog_ctl_on_opening(
+    mut d: DialogController,
+    mut cdp: CdpSessionState,
+    kind: str,
+    message: str,
+    default_prompt: str,
+    url: str,
+    now_ms: u64,
+) -> DialogEntry {
+    let disp = std.mem.replace(mut d.next_disposition, .None)
+    let (accept, prompt_text, decision) = if disp is .Some(chosen) {
+        let dec = if chosen.accept && chosen.prompt_text.is_some() {
+            "answered"
+        } else if chosen.accept {
+            "accepted"
+        } else {
+            "dismissed"
+        }
+        (chosen.accept, chosen.prompt_text.clone(), dec)
+    } else {
+        let none_prompt: Option<str> = .None
+        (false, none_prompt, "auto-dismissed")
+    }
+    let params = if accept && prompt_text is .Some(txt) {
+        "{\"accept\":true,\"promptText\":${std.json.encode(txt)}}"
+    } else {
+        "{\"accept\":${if accept { "true" } else { "false" }}}"
+    }
+    let _ = cdp_sess_send_command(mut cdp, "Page.handleJavaScriptDialog", params)
+    let entry = DialogEntry {
+        ts: now_ms, kind: kind.clone(), message: message.clone()
+        default_prompt: default_prompt.clone(), url: url.clone()
+        decision: decision.clone(), prompt_text: prompt_text ?? ""
+    }
+    if d.history.len() >= DIALOG_HISTORY_SIZE {
+        let _ = d.history.try_remove(0)
+    }
+    d.history.push(entry.clone())
+    move entry
+}
+
+priv fn dialog_ctl_recent(d: DialogController, limit: u64) -> Vec<DialogEntry> {
+    let take = if limit == 0 { DIALOG_HISTORY_SIZE } else { std.num.min(limit, d.history.len()) }
+    let start = if d.history.len() > take { d.history.len() - take } else { 0u64 }
+    let out: Vec<DialogEntry> = []
+    for i in start..d.history.len() { out.push(d.history[i].clone()) }
+    move out
+}
+
+priv fn dialog_ctl_clear(mut d: DialogController) {
+    d.history.clear()
+    d.next_disposition = .None
+}
+
+@derive(std.Json, Eq)
+pub struct NetworkRequestEntry {
+    @std.Json(rename: "requestId") pub request_id: str
+    pub ts: u64
+    pub method: str
+    pub url: str
+    @std.Json(rename: "resourceType") pub resource_type: str = ""
+    @std.Json(rename: "fromCache") pub from_cache: bool = false
+    pub status: u64 = 0
+    @std.Json(rename: "statusText") pub status_text: str = ""
+    @std.Json(rename: "mimeType") pub mime_type: str = ""
+    @std.Json(rename: "durationMs") pub duration_ms: u64 = 0
+    @std.Json(rename: "responseSize") pub response_size: u64 = 0
+    pub error: str = ""
+    pub ended: bool = false
+}
+
+pub struct NetworkCapture {
+    pub enabled: bool = false
+    priv start_wall_sec: Option<f64> = .None
+    priv entries: Vec<NetworkRequestEntry> = []
+    priv started_ts: Vec<f64> = []
+}
+
+priv fn net_cap_enable(mut n: NetworkCapture, mut cdp: CdpSessionState) -> bool {
+    if n.enabled { return true }
+    if cdp_sess_send_command(mut cdp, "Network.enable", "{}").is_none() { return false }
+    n.enabled = true
+    true
+}
+
+priv fn net_cap_on_request_will_be_sent(
+    mut n: NetworkCapture,
+    request_id: str,
+    method: str,
+    url: str,
+    resource_type: str,
+    timestamp: f64,
+    wall_time: Option<f64>,
+) {
+    if n.start_wall_sec.is_none() && wall_time is .Some(wt) {
+        n.start_wall_sec = .Some(wt - timestamp)
+    }
+    let epoch_ms = if n.start_wall_sec is .Some(base) {
+        std.f64.max(0.0, (base + timestamp) * 1000.0).to_u64()
+    } else {
+        std.f64.max(0.0, timestamp * 1000.0).to_u64()
+    }
+    if n.entries.len() >= NETWORK_BUFFER_SIZE {
+        let _ = n.entries.try_remove(0)
+        let _ = n.started_ts.try_remove(0)
+    }
+    n.entries.push(NetworkRequestEntry {
+        request_id: request_id.clone(), ts: epoch_ms, method: method.clone()
+        url: url.clone(), resource_type: resource_type.clone()
+    })
+    n.started_ts.push(timestamp)
+}
+
+/// Search in reverse (latest-first) so redirect hops sharing a `requestId`
+/// update the most recent entry.
+priv fn net_cap_on_response_received(
+    mut n: NetworkCapture,
+    request_id: str,
+    status: u64,
+    status_text: str,
+    mime_type: str,
+    from_cache: bool,
+) {
+    let i = n.entries.len()
+    while i > 0 {
+        i -= 1
+        if n.entries[i].request_id == request_id {
+            n.entries[i].status = status
+            n.entries[i].status_text = status_text.clone()
+            n.entries[i].mime_type = mime_type.clone()
+            n.entries[i].from_cache = from_cache
+            return
+        }
+    }
+}
+
+priv fn net_cap_on_loading_finished(
+    mut n: NetworkCapture,
+    request_id: str,
+    timestamp: f64,
+    encoded_length: u64,
+) {
+    let i = n.entries.len()
+    while i > 0 {
+        i -= 1
+        if n.entries[i].request_id == request_id {
+            let delta = std.f64.round(std.f64.max(0.0, (timestamp - n.started_ts[i]) * 1000.0)).to_u64()
+            n.entries[i].duration_ms = delta
+            n.entries[i].response_size = encoded_length
+            n.entries[i].ended = true
+            return
+        }
+    }
+}
+
+priv fn net_cap_on_loading_failed(
+    mut n: NetworkCapture,
+    request_id: str,
+    timestamp: f64,
+    canceled: bool,
+    error_text: str,
+) {
+    let i = n.entries.len()
+    while i > 0 {
+        i -= 1
+        if n.entries[i].request_id == request_id {
+            let delta = std.f64.round(std.f64.max(0.0, (timestamp - n.started_ts[i]) * 1000.0)).to_u64()
+            n.entries[i].duration_ms = delta
+            n.entries[i].error = if canceled { "canceled" } else if !error_text.is_empty() { error_text.clone() } else { "failed" }
+            n.entries[i].ended = true
+            return
+        }
+    }
+}
+
+priv fn is_regex_flag_byte(b: u8) -> bool {
+    b == 103 || b == 105 || b == 109 || b == 115 || b == 117 || b == 118 || b == 121
+}
+
+/// Parse `/pattern/flags` ONLY when the trailing slash is followed exclusively
+/// by JS regex flag letters (`[gimsuvy]*`), so plain URL paths like
+/// `/api/v1/users` are never misparsed as regexes.
+priv fn parse_slash_regex(raw: str) -> Option<(str, bool)> {
+    if raw.len() < 3 || raw.byte(0) != 47 { return .None }
+    let last_slash = 0u64
+    for i in 1..raw.len() {
+        if raw.byte(i) == 47 { last_slash = i }
+    }
+    if last_slash <= 1 { return .None }
+    let flags = raw[last_slash + 1..raw.len()].clone()
+    for i in 0..flags.len() {
+        if !is_regex_flag_byte(flags.byte(i)) { return .None }
+    }
+    .Some((raw[1..last_slash].clone(), flags.contains("i")))
+}
+
+priv fn match_regex_or_substring(text: str, filter: str, ci_fallback: bool) -> bool {
+    let f = filter.trim()
+    if f.is_empty() { return true }
+    if parse_slash_regex(f) is .Some((pattern, icase)) {
+        let compiled = regex.compile_pcre_with(pattern, regex.PcreOptions { case_insensitive: icase }) catch {
+            regex.Refused { .. } => {
+                return if ci_fallback {
+                    std.text.ascii_lower_str(text).contains(std.text.ascii_lower_str(f))
+                } else {
+                    text.contains(f)
+                }
+            }
+        }
+        return compiled.captures_at(text, 0u64).is_some()
+    }
+    if ci_fallback {
+        std.text.ascii_lower_str(text).contains(std.text.ascii_lower_str(f))
+    } else {
+        text.contains(f)
+    }
+}
+
+priv fn net_cap_list(n: NetworkCapture, filter: str, limit: u64) -> Vec<NetworkRequestEntry> {
+    let cap = clamp_wait_ms(limit, 100, 1, NETWORK_BUFFER_SIZE)
+    let f = filter.trim()
+    let matched: Vec<NetworkRequestEntry> = []
+    if f.is_empty() {
+        for entry in n.entries { matched.push(entry.clone()) }
+    } else if parse_slash_regex(f) is .Some((pattern, icase)) {
+        if (try regex.compile_pcre_with(pattern, regex.PcreOptions { case_insensitive: icase })) is .Ok(re) {
+            for entry in n.entries {
+                if re.captures_at(entry.url, 0u64).is_some() { matched.push(entry.clone()) }
+            }
+        } else {
+            let low = std.text.ascii_lower_str(f)
+            for entry in n.entries {
+                if std.text.ascii_lower_str(entry.url).contains(low) { matched.push(entry.clone()) }
+            }
+        }
+    } else {
+        let low = std.text.ascii_lower_str(f)
+        for entry in n.entries {
+            if std.text.ascii_lower_str(entry.url).contains(low) { matched.push(entry.clone()) }
+        }
+    }
+    let start = if matched.len() > cap { matched.len() - cap } else { 0u64 }
+    let out: Vec<NetworkRequestEntry> = []
+    for i in start..matched.len() { out.push(matched[i].clone()) }
+    move out
+}
+
+priv fn net_cap_clear(mut n: NetworkCapture) {
+    n.entries.clear()
+    n.started_ts.clear()
+}

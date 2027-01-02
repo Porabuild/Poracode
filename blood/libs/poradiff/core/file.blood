@@ -120,8 +120,13 @@ fn FileDiff.finish(mut f:FileDiff) {
         }
         let spans:Vec<syntax.Span>=[]
         if row.new_line!=0 {
+            let synced=row.old_line!=0 && old==fresh
             syntax.lex_line(mut fresh,row.code(),mut spans)
-            if row.old_line!=0 {syntax.lex_line(mut old,row.code(),mut discarded)}
+            if synced {old=fresh}
+            else if row.old_line!=0 {
+                discarded.clear()
+                syntax.lex_line(mut old,row.code(),mut discarded)
+            }
         } else if row.old_line!=0 {
             syntax.lex_line(mut old,row.code(),mut spans)
         }
@@ -158,6 +163,7 @@ pub fn FileDiff.code(name:str,contents:str,language:str="",limits:Limits=Limits 
     let f=FileDiff {name:name.clone(),language:if language.is_empty() {language_for(name)} else {language.clone()},limits,context:std.u64.MAX}
     if contents.len()>limits.bytes {fail .Limit}
     let rows=source_spans(contents,limits.lines)?
+    f.lines=Vec.with_capacity<Line>(rows.len())
     for i in 0..rows.len() {
         let span=rows[i]
         f.lines.push(new_row(.Context,contents[span.start..span.end].clone(),i+1,i+1,0))

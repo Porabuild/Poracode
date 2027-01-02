@@ -155,3 +155,95 @@ test "wrapped rows clear both touch actions then regain the full fence width" {
     assert h.click("$root/actions/copy/action")
     assert h.model.selection.source == token
 }
+
+priv struct AdvanceProbe {
+    model: Model
+}
+
+impl ui.App<Msg> for AdvanceProbe {
+    fn draw(s: AdvanceProbe, mut v: ui.View<Msg>) {
+        let mono = ui.Font { size_pt: 10.0, face: ui.FACE_MONO, explicit_face: true, line_height: 14.0 }
+        let tracked = ui.Font { size_pt: 10.0, face: ui.FACE_MONO, explicit_face: true, line_height: 14.0, letter_spacing: 1.0 }
+        let pitch = 6.0f32
+        // NFD "e\u{0301}" is 1 grapheme of width 1 cell (never 2 cells or 2 tracked graphemes).
+        let nfd = "e\u{0301}"
+        assert std.f32.abs(advance(s.model, mut v, nfd, mono) - pitch) < 0.01
+        let expected_nfd_track = if s.model.surface == .Desktop { pitch + 1.0 } else { pitch }
+        assert std.f32.abs(advance(s.model, mut v, nfd, tracked) - expected_nfd_track) < 0.01
+        // Keycap emoji "1\u{fe0f}\u{20e3}" is 1 grapheme of width grapheme_width (2 cells).
+        let keycap = "1\u{fe0f}\u{20e3}"
+        let kw = std.text.grapheme_width(keycap).to_f32() * pitch
+        assert kw >= pitch * 2.0 - 0.01
+        assert std.f32.abs(advance(s.model, mut v, keycap, mono) - kw) < 0.01
+        let expected_keycap_track = if s.model.surface == .Desktop { kw + 1.0 } else { kw }
+        assert std.f32.abs(advance(s.model, mut v, keycap, tracked) - expected_keycap_track) < 0.01
+        // CRLF "\r\n" is 1 grapheme of width 0 cells, and standalone "\r" has width 0 cells.
+        let crlf = "\r\n"
+        assert std.f32.abs(advance(s.model, mut v, crlf, mono)) < 0.01
+        let expected_crlf_track = if s.model.surface == .Desktop { 1.0f32 } else { 0.0f32 }
+        assert std.f32.abs(advance(s.model, mut v, crlf, tracked) - expected_crlf_track) < 0.01
+        assert std.f32.abs(advance(s.model, mut v, "\r", mono)) < 0.01
+        // Tab followed by non-ASCII UTF-8 must still expand to the 4-cell tab stop (UAX #29 GB4).
+        assert std.f32.abs(advance(s.model, mut v, "\té", mono) - (4.0 + std.text.grapheme_width("é").to_f32()) * pitch) < 0.01
+        assert std.f32.abs(advance(s.model, mut v, "\t日本語", mono) - (4.0 + 6.0) * pitch) < 0.01
+        assert std.f32.abs(advance(s.model, mut v, "a\t日本語", mono) - (4.0 + 6.0) * pitch) < 0.01
+    }
+
+    fn on(mut _s: AdvanceProbe, _msg: Msg, mut _cmd: ui.Cmds<Msg>) {}
+}
+
+test "advance and wrapped monospace markdown preserve NFD, keycap emoji, CRLF and CR graphemes" {
+    for surface in [Surface.Desktop, Surface.Browser] {
+        let model = provide { std.sys.Host } { ready_model(surface)? }
+        let probe = poraui.scene.Harness.open<AdvanceProbe, Msg>(AdvanceProbe { model: move model }, 400.0, 200.0, true)
+        probe.redraw()
+    }
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    model.page = .Conversation
+    model.connection.timeline = state.Timeline.new("grapheme-wrap", "")
+    let cluster_line = std.text.repeat("e\u{0301}1\u{fe0f}\u{20e3}\u{0001}", 25)
+    model.connection.timeline.append(state.Item {
+        id: "g1", kind: "assistant_message", status: "completed",
+        text: "\x60\x60\x60text\n$cluster_line\n\x60\x60\x60"
+    })?
+    model.reconcile()
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let root = "surface/workspace/body/timeline/transcript/item/#0/line/message/markdown/#0/code"
+    h.redraw()
+    assert h.click("$root/actions/wrap/trigger")
+    h.redraw()
+    let .Some(box) = h.find(root) else { assert false; return }
+    let rows = 0u64
+    let joined = ""
+    while true {
+        let row_path = "$root/source/#0/#${rows * 2}/run/#${rows * 2 + 1}/value"
+        let .Some(row_box) = h.find(row_path) else { break }
+        assert row_box.x + row_box.w <= box.x + box.w + 1.0
+        let spoken = h.speak(row_path)
+        let piece = if spoken.ends_with(", text") { spoken[0..spoken.len() - 6].clone() } else { move spoken }
+        // A wrapped row must never start with a split combining mark or keycap suffix.
+        assert !piece.starts_with("\u{0301}") && !piece.starts_with("\u{fe0f}") && !piece.starts_with("\u{20e3}")
+        joined.push(piece)
+        rows += 1
+    }
+    assert rows >= 2 && joined == cluster_line
+    // Also verify monospace render_line expands tabs followed by non-ASCII UTF-8 during wrapping.
+    let tab_line = "a${std.text.repeat("\t日本語", 12)}"
+    let m2 = provide { std.sys.Host } { ready_model(.Browser)? }
+    m2.page = .Conversation
+    m2.connection.timeline = state.Timeline.new("tab-wrap", "")
+    m2.connection.timeline.append(state.Item {
+        id: "t1", kind: "assistant_message", status: "completed",
+        text: "\x60\x60\x60text\n$tab_line\n\x60\x60\x60"
+    })?
+    m2.reconcile()
+    let h2 = poraui.scene.Harness.open<Model, Msg>(move m2, 390.0, 844.0, true)
+    h2.redraw()
+    assert h2.click("$root/actions/wrap/trigger")
+    h2.redraw()
+    let .Some(box2) = h2.find(root) else { assert false; return }
+    let .Some(src2) = h2.find("$root/source/#0") else { assert false; return }
+    let .Some(row0) = h2.find("$root/source/#0/#0/run/#1/value") else { assert false; return }
+    assert row0.x + row0.w <= box2.x + box2.w + 1.0
+    assert src2.h > row0.h * 1.5
+}

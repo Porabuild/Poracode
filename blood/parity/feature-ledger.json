@@ -3844,24 +3844,24 @@
       "source": "src/main/browser-host/cdp/dialogController.ts",
       "digest": "2eed77fe797a60796791148f1a9696d3af061ae089e3bd117a0637e07ae4d843",
       "exports": ["DialogController"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-cdp-and-vision-pure"]
     },
     {
       "id": "shell:src/main/browser-host/cdp/networkCapture.ts",
       "source": "src/main/browser-host/cdp/networkCapture.ts",
       "digest": "7c7dc4a3e279b59aed7065ca854604d739e78c4885afc849797dbf233b2837f7",
       "exports": ["NetworkCapture"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-cdp-and-vision-pure"]
     },
     {
       "id": "shell:src/main/browser-host/cdp/session.ts",
       "source": "src/main/browser-host/cdp/session.ts",
       "digest": "21d6b0aeba74fb19dcf7173f41d93933bec992f21d3fe1981ce47b534f82225c",
       "exports": ["CDP_DETACHED_EVENT"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-cdp-and-vision-pure"]
     },
     {
       "id": "shell:src/main/browser-host/cdp/tools.ts",
@@ -3899,8 +3899,8 @@
         "waitForText",
         "waitForUrl"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-cdp-and-vision-pure"]
     },
     {
       "id": "shell:src/main/browser-host/cursorOverlay.ts",
@@ -3914,40 +3914,40 @@
         "setCursorOverlayVisible",
         "withCursorOverlayHidden"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-cdp-and-vision-pure"]
     },
     {
       "id": "shell:src/main/browser-host/external/ChromeBridgeServer.ts",
       "source": "src/main/browser-host/external/ChromeBridgeServer.ts",
       "digest": "1563eaf8250554d3953f8d4d2dd1d84c788ef63ad689bd237c59b32e60a5680e",
       "exports": ["ChromeBridgeServer"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-chrome-external-bridge-partial"]
     },
     {
       "id": "shell:src/main/browser-host/external/ChromeMcpIngress.ts",
       "source": "src/main/browser-host/external/ChromeMcpIngress.ts",
       "digest": "69bfc358bc411e5edd8796961128eb59a1e894bf21c829175df4adc0c57be523",
       "exports": ["ChromeMcpIngress"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-chrome-external-bridge-partial"]
     },
     {
       "id": "shell:src/main/browser-host/external/ExternalChromeConnection.ts",
       "source": "src/main/browser-host/external/ExternalChromeConnection.ts",
       "digest": "72ead83e238e2d661193f8a174cc550b49030a804cf82d4ae90254aadd1e87ec",
       "exports": ["ExternalChromeConnection"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-chrome-external-bridge-partial"]
     },
     {
       "id": "shell:src/main/browser-host/external/chromeNativeHost.fixture.ts",
       "source": "src/main/browser-host/external/chromeNativeHost.fixture.ts",
       "digest": "605f0e483dace00b64f56e47debc7a37f8c6a4c5b893a6339f382dda1fb0f5f1",
       "exports": ["callNativeHost"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-chrome-native-host-framing"]
     },
     {
       "id": "shell:src/main/browser-host/external/chromeTools.ts",
@@ -3962,24 +3962,24 @@
         "formatChromeToolResult",
         "normalizeChromeToolName"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-chrome-external-bridge-partial"]
     },
     {
       "id": "shell:src/main/browser-host/mcp/tools/helpers.ts",
       "source": "src/main/browser-host/mcp/tools/helpers.ts",
       "digest": "27c766a83832c170039bd6067a7527eaeac39a7addea5a439b5467ba55201daa",
       "exports": ["clampInteger", "resolveSelectorArg"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-mcp-tools-pure"]
     },
     {
       "id": "shell:src/main/browser-host/mcp/tools/page.ts",
       "source": "src/main/browser-host/mcp/tools/page.ts",
       "digest": "954202ff18070e321e58947a82465233b763de8ab588ed657fc132a4ed9ba55e",
       "exports": ["PAGE_TOOL_NAMES", "dispatchPageTool"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-mcp-tools-pure"]
     },
     {
       "id": "shell:src/main/browser-host/mcp/tools/perform.ts",
@@ -3991,8 +3991,8 @@
         "performPageActions",
         "readPerformSteps"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-mcp-tools-pure"]
     },
     {
       "id": "shell:src/main/browser-host/mcp/tools/specs.ts",
@@ -4008,16 +4008,16 @@
         "isKnownToolName",
         "normalizeToolName"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-mcp-tools-pure"]
     },
     {
       "id": "shell:src/main/browser-host/mcp/tools/types.ts",
       "source": "src/main/browser-host/mcp/tools/types.ts",
       "digest": "2a72af2627fff4a530d5943564208fcd10210999af529cbdfd7f6c224c530100",
       "exports": [],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-mcp-tools-pure"]
     },
     {
       "id": "shell:src/main/browser-host/pageDriver.ts",
@@ -4036,72 +4036,72 @@
         "setCheckedSelector",
         "typeIntoSelector"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-cdp-and-vision-pure"]
     },
     {
       "id": "shell:src/main/browser-host/tabScreencast.ts",
       "source": "src/main/browser-host/tabScreencast.ts",
       "digest": "2579b85f2ef3f284bf04df4fc508eda3ee81aec4d471dfcd6e9ccae88ba2d56e",
       "exports": ["subscribeTabScreencast"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-cdp-and-vision-pure"]
     },
     {
       "id": "shell:src/main/browser/BrowserCredentialStore.ts",
       "source": "src/main/browser/BrowserCredentialStore.ts",
       "digest": "8e304cd99278e15913c9ed48c3afdab2db86059555f300626bd177169dfe7e1f",
       "exports": ["BrowserCredentialStore", "normalizeBrowserCredentialOrigin"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-credentials-downloads-partial"]
     },
     {
       "id": "shell:src/main/browser/BrowserDownloadManager.ts",
       "source": "src/main/browser/BrowserDownloadManager.ts",
       "digest": "ec34291eb5ef530b4b112a3b8c6a63c13695f41bff75bf2a04d391cae0b10683",
       "exports": ["BrowserDownloadManager"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-credentials-downloads-partial"]
     },
     {
       "id": "shell:src/main/browser/BrowserLoginCaptureCoordinator.ts",
       "source": "src/main/browser/BrowserLoginCaptureCoordinator.ts",
       "digest": "b716bac00a8793020065534a19e8107eb026a573db55f2acc57d706e30fee027",
       "exports": ["BrowserLoginCaptureCoordinator"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-usage-login-partial"]
     },
     {
       "id": "shell:src/main/browser/BrowserMcpIngress.ts",
       "source": "src/main/browser/BrowserMcpIngress.ts",
       "digest": "f50d902f632fb89a532a547ea942fd478d860bc4c0f647684b08142968b0375e",
       "exports": ["BrowserMcpIngress"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-mcp-ingress-partial"]
     },
     {
       "id": "shell:src/main/browser/BrowserPanelManager.ts",
       "source": "src/main/browser/BrowserPanelManager.ts",
       "digest": "02bdbd973012160f54d2348420eded71d9880aa90d82f509f00150da9346116f",
       "exports": ["BrowserPanelManager"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-tabs-panel-partial"]
     },
     {
       "id": "shell:src/main/browser/BrowserTab.ts",
       "source": "src/main/browser/BrowserTab.ts",
       "digest": "9735d20b63be69c5175f11e84ff634eea3d1cedf442c3712b959862df720d4f3",
       "exports": ["BrowserTab", "resolveWebContentsById"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-tabs-panel-partial"]
     },
     {
       "id": "shell:src/main/browser/BrowserTabGroups.ts",
       "source": "src/main/browser/BrowserTabGroups.ts",
       "digest": "c805e671689e23b52368a0e47470f49ca16fba0069170dc29d9101fe4a27d318",
       "exports": ["BrowserTabGroups"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-tab-groups"]
     },
     {
       "id": "shell:src/main/browser/ChromiumImportService.ts",
@@ -4112,48 +4112,48 @@
         "ChromiumImportService",
         "decryptDpapiWithPowerShell"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-chromium-import-service-partial"]
     },
     {
       "id": "shell:src/main/browser/agentVisionFeed.ts",
       "source": "src/main/browser/agentVisionFeed.ts",
       "digest": "79d69d4ee8eda00256b8e30bdf80787c7895e678fd6bfcd4a79ae5fcaf3a8026",
       "exports": ["AGENT_VISION_MAX_SIZE", "readAgentVisionFeed"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-cdp-and-vision-pure"]
     },
     {
       "id": "shell:src/main/browser/browserBookmarks.ts",
       "source": "src/main/browser/browserBookmarks.ts",
       "digest": "af38a589f1a00d5cae2d3aeccb38b935fdf6b88af9eaff00e65ecd934545e180",
       "exports": ["BrowserBookmarkStore"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-bookmarks"]
     },
     {
       "id": "shell:src/main/browser/browserCaptureGeometry.ts",
       "source": "src/main/browser/browserCaptureGeometry.ts",
       "digest": "b0dff74d4b1937a8a17dec06974103c07b4a4e8530f49a21a1ec1a4bca3e4574",
       "exports": ["browserCaptureClip"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-pure-policy-and-preview"]
     },
     {
       "id": "shell:src/main/browser/browserHistory.ts",
       "source": "src/main/browser/browserHistory.ts",
       "digest": "2dd7214287a76eb5f5bfd0444451a205a951015001996477a2b65571cb593741",
       "exports": ["BrowserHistoryStore", "fetchSearchSuggestions"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-history-partial"]
     },
     {
       "id": "shell:src/main/browser/cdp/cdpClient.ts",
       "source": "src/main/browser/cdp/cdpClient.ts",
       "digest": "220abcec4d38f2118738bc9f9fa56f54da4a60c39562505658ad6d2e0c738bdb",
       "exports": ["CdpClient"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-tabs-panel-partial"]
     },
     {
       "id": "shell:src/main/browser/chromiumImportCrypto.ts",
@@ -4167,24 +4167,24 @@
         "readChromiumKeychainPassword",
         "readChromiumKeyringPassword"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-chromium-import-pure"]
     },
     {
       "id": "shell:src/main/browser/chromiumImportSources.ts",
       "source": "src/main/browser/chromiumImportSources.ts",
       "digest": "ed8a0bf92259ad46f22483199a7f22f480cf17de4dc0d9c9a9bd3cf85e76539d",
       "exports": ["CHROMIUM_IMPORT_BROWSERS", "chromiumProfileRoots"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-chromium-import-pure"]
     },
     {
       "id": "shell:src/main/browser/clientPdfPreview.ts",
       "source": "src/main/browser/clientPdfPreview.ts",
       "digest": "7998a5f53d1b414df6baa2815e76d47d21714f5af0d8206cc31fd3ae9b61cdf7",
       "exports": ["createClientPdfPreview"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-pure-policy-and-preview"]
     },
     {
       "id": "shell:src/main/browser/index.ts",
@@ -4198,8 +4198,8 @@
         "PICKER_PRIVILEGED_SCHEME",
         "installPickerProtocolHandler"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-tabs-panel-partial"]
     },
     {
       "id": "shell:src/main/browser/localFontPermissions.ts",
@@ -4207,7 +4207,7 @@
       "digest": "a2e751703504780ed74837aac4da1a02be74f099617e65c746a1e1421173e28e",
       "exports": ["canEnumerateLocalFonts", "registerLocalFontRenderer"],
       "status": "partial",
-      "proofs": ["terminal-window-effects"]
+      "proofs": ["desktop-browser-policy-partial"]
     },
     {
       "id": "shell:src/main/browser/mcp/toolRegistry.ts",
@@ -4222,48 +4222,48 @@
         "isKnownToolName",
         "normalizeToolName"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-mcp-tools-pure"]
     },
     {
       "id": "shell:src/main/browser/mcp/tools/dispatch.ts",
       "source": "src/main/browser/mcp/tools/dispatch.ts",
       "digest": "7855df3aa7c02d61eedb81ffcf3aa163f9a1b74dcef528d7eed04d6c2d0587df",
       "exports": ["dispatchTool"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-mcp-ingress-partial"]
     },
     {
       "id": "shell:src/main/browser/mcp/tools/formatResult.ts",
       "source": "src/main/browser/mcp/tools/formatResult.ts",
       "digest": "767df3d77027aae825b19d0579569f1420daadb395624c1220787600954d2091",
       "exports": ["formatToolResult"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-mcp-tools-pure"]
     },
     {
       "id": "shell:src/main/browser/mcp/tools/helpers.ts",
       "source": "src/main/browser/mcp/tools/helpers.ts",
       "digest": "f3be5ed26d660c4e276716272f1a713eb5dd84665e530bcccc5eb8950246ff10",
       "exports": ["agentTabOpts", "requireTab", "resolveTabId"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-mcp-tools-pure"]
     },
     {
       "id": "shell:src/main/browser/mcp/tools/screenshot.ts",
       "source": "src/main/browser/mcp/tools/screenshot.ts",
       "digest": "b4ad2b4cda4cc5eb8689cdb5d325c3f74656aad2439fadb76076867061bac4e3",
       "exports": ["runScreenshotTool"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-mcp-ingress-partial"]
     },
     {
       "id": "shell:src/main/browser/mcp/tools/types.ts",
       "source": "src/main/browser/mcp/tools/types.ts",
       "digest": "96b2ad8256860ed563f2af62ec721ce75b8971331a01e1761ba5ae0026004f5c",
       "exports": [],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-mcp-tools-pure"]
     },
     {
       "id": "shell:src/main/browser/permissions.ts",
@@ -4277,8 +4277,8 @@
         "isPdfViewerFrameUrl",
         "openMicrophoneSettings"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-policy-partial"]
     },
     {
       "id": "shell:src/main/browser/picker/pickerProtocol.ts",
@@ -4291,24 +4291,24 @@
         "installPickerProtocolHandler",
         "onPickerCommit"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-policy-partial"]
     },
     {
       "id": "shell:src/main/browser/picker/pickerScript.ts",
       "source": "src/main/browser/picker/pickerScript.ts",
       "digest": "056b75cac00838124c32ed990f88b25dade4876ae99e4e49f7d54274c83c542d",
       "exports": ["buildPickerScript"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-policy-partial"]
     },
     {
       "id": "shell:src/main/browser/userAgent.ts",
       "source": "src/main/browser/userAgent.ts",
       "digest": "49c191ddf622dbe3913f1bf95729178f0d42be6cfeb736b2989fe8a1d4c106c0",
       "exports": ["buildBrowserUserAgent"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-browser-pure-policy-and-preview"]
     },
     {
       "id": "shell:src/main/computer-use/ComputerUseActivityTracker.ts",
@@ -4991,16 +4991,16 @@
       "source": "src/main/usageLogin/UsageLoginCookieMirror.ts",
       "digest": "49807ad8ae95742e0e2f2e54949e5737b8f60fc796961eb78b40222b8245711a",
       "exports": ["startUsageLoginCookieMirror"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-usage-login-partial"]
     },
     {
       "id": "shell:src/main/usageLogin/UsageLoginManager.ts",
       "source": "src/main/usageLogin/UsageLoginManager.ts",
       "digest": "8663de5d3e6724e6d5162ea08130fc4e3deb395cf4808388a4c784954cb1a221",
       "exports": ["UsageLoginManager"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-usage-login-partial"]
     },
     {
       "id": "shell:src/main/usageLogin/aiStudioBalance.ts",
@@ -5012,24 +5012,24 @@
         "parseAiStudioGcpCents",
         "readAiStudioBalance"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-usage-login-partial"]
     },
     {
       "id": "shell:src/main/usageLogin/fetchHttpClient.ts",
       "source": "src/main/usageLogin/fetchHttpClient.ts",
       "digest": "d8f3690327ed265508a8e6f112ff43d49b148f10eeb25e4fb35b654f93e362bf",
       "exports": ["fetchHttpClient"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-usage-login-partial"]
     },
     {
       "id": "shell:src/main/usageLogin/openCodeLoginProbe.ts",
       "source": "src/main/usageLogin/openCodeLoginProbe.ts",
       "digest": "dc7eddeba838db7b8d9f7302fee41cf40ee858cdcae13345db860c6443d23972",
       "exports": ["isOpenCodeLoginCookieLive"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-usage-login-partial"]
     },
     {
       "id": "shell:src/main/usageLogin/providerLoginConfigs.ts",
@@ -5041,32 +5041,32 @@
         "cookieLoginTargets",
         "usageProviderLabel"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-usage-login-partial"]
     },
     {
       "id": "shell:src/main/usageLogin/qoderLoginProbe.ts",
       "source": "src/main/usageLogin/qoderLoginProbe.ts",
       "digest": "80f5df2535a739f2c1fb2b03486b644aa3a6a791593bd0b03cb4ab876437add3",
       "exports": ["isQoderLoginCookieLive"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-usage-login-partial"]
     },
     {
       "id": "shell:src/main/usageLogin/reloadBalance.ts",
       "source": "src/main/usageLogin/reloadBalance.ts",
       "digest": "2b11651b2f5f15e63105abe8218efc5351d7818549d6d7e8d77f411560953a0e",
       "exports": ["reloadBalance"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-usage-login-partial"]
     },
     {
       "id": "shell:src/main/usageLogin/visibleBalance.ts",
       "source": "src/main/usageLogin/visibleBalance.ts",
       "digest": "fbcad104925561daaace1b63386617667e98963362b7118e34ed27f32b3d58ad",
       "exports": ["accountTag", "observeVisibleBalances"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-usage-login-partial"]
     },
     {
       "id": "shell:src/main/userDataPath.ts",
