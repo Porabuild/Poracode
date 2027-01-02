@@ -76,22 +76,57 @@ priv fn shown_command(input: hostdb.J) -> str {
     std.text.join(words, " ")
 }
 
+priv fn normalize_antigravity_input(mut input: hostdb.J) {
+    if !input.is_object() { return }
+    for (from, to) in [("Path", "path"), ("CommandLine", "command"), ("Content", "content"), ("Target", "oldString"), ("Replacement", "newString"), ("Query", "query")] {
+        if input.present(to).is_some() { continue }
+        if input.owned_at(from) is .Some(val) { input.set_text(to, val) }
+    }
+}
+
+priv fn antigravity_auto_review_reason(params: hostdb.J, tool: hostdb.J, input: hostdb.J) -> Option<str> {
+    let review = params.copy_at("_meta").copy_at("antigravity").copy_at("autoReview")
+    if review.is_null() { review = tool.copy_at("_meta").copy_at("antigravity").copy_at("autoReview") }
+    if review.as_str() is .Some(text) && !text.trim().is_empty() { return .Some(text.trim().clone()) }
+    if review.is_object() {
+        for key in ["reason", "message", "summary", "explanation"] {
+            if review.owned_at(key) is .Some(text) && !text.trim().is_empty() { return .Some(text.trim()) }
+        }
+        for key in ["trigger", "category", "decision"] {
+            if review.owned_at(key) is .Some(text) && !text.trim().is_empty() {
+                return .Some("Auto review escalated: ${text.trim()}")
+            }
+        }
+    }
+    if input.is_true("BypassSandbox") {
+        return .Some("Command requested execution outside the terminal sandbox.")
+    }
+    .None
+}
+
 priv fn approval_input(adapter: LiveProviderAdapter, tool: hostdb.J) -> hostdb.J {
     let input = tool.copy_at("rawInput")
+    if adapter.lane == .AntigravityAcp { normalize_antigravity_input(mut input) }
     let .Some(call) = adapter.acp_calls.get_view(tool.text_at("toolCallId")) else { return input }
     let .Some(reported) = call.object_at("rawInput") else { return input }
-    if input.is_null() { return reported.to_owned() }
+    if input.is_null() {
+        let out = reported.to_owned()
+        if adapter.lane == .AntigravityAcp { normalize_antigravity_input(mut out) }
+        return out
+    }
     if !input.is_object() { return input }
+    let rep = reported.to_owned()
+    if adapter.lane == .AntigravityAcp { normalize_antigravity_input(mut rep) }
     for key in ["command", "cwd", "path", "file_path"] {
         if input.present(key).is_some() && !(input.str_at(key) is .Some(value) && value.trim().is_empty()) { continue }
-        if reported.present(key).is_none() { continue }
+        if rep.present(key).is_none() { continue }
         if key == "command" {
-            match std.text.ascii_lower_str(reported.text_at(key).trim()) {
+            match std.text.ascii_lower_str(rep.text_at(key).trim()) {
                 "running command" | "shell" | "execute" | "exec" | "run" | "run command" | "shell exec" => continue,
                 _ => (),
             }
         }
-        input.set(key, reported.copy_at(key))
+        input.set(key, rep.copy_at(key))
     }
     input
 }
@@ -152,4 +187,15 @@ priv fn acp_approval(tool: hostdb.J, input: hostdb.J, mut payload: hostdb.J) -> 
     payload.set_text("summary", summary)
     if !details.is_null() { payload.set("details", details) }
     request
+}
+
+priv fn attach_decision_reason(mut payload: hostdb.J, reason: Option<str>) {
+    let .Some(text) = reason else { return }
+    if text.trim().is_empty() { return }
+    let details = payload.copy_at("details")
+    if !details.is_object() { return }
+    if details.present("decisionReason").is_none() {
+        details.set_text("decisionReason", text.trim())
+        payload.set("details", move details)
+    }
 }

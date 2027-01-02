@@ -25,6 +25,12 @@ priv fn permission_event(line: str, adapter: LiveProviderAdapter) -> Option<str>
         let input = approval_input(adapter, tool)
         kind = acp_approval(tool, input, mut payload)
         if kind == "tool_call_approval" && acp_questions(rpc, params) is .Some(form) { return .Some(form) }
+        let reason = params.copy_at("_meta").owned_at("decisionReason")
+        if reason.is_none() { reason = tool.copy_at("_meta").owned_at("decisionReason") }
+        if reason.is_none() && adapter.lane == .AntigravityAcp {
+            reason = antigravity_auto_review_reason(params, tool, input)
+        }
+        attach_decision_reason(mut payload, reason)
         payload.set("options", options)
     }
     let wire = hostdb.record([("method", rpc.copy_at("method")), ("id", rpc.copy_at("id")), ("options", params.copy_at("options"))])

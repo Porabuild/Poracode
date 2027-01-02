@@ -133,6 +133,14 @@ priv fn dialog_history(route: hostdb.J, response: hostdb.J) -> Option<hostdb.J> 
 
 priv fn handle_acp_request(mut adapter: LiveProviderAdapter,
     mut events: Vec<str>, line: str, method: str, id: std.json.Value) {
+    if method == "session/request_permission" && adapter.acp_modes.auto_approve && line.len() <= 65536
+        && !id.is_null() && acp.id_key(id).is_some()
+        && hostdb.read_json(line) is .Some(rpc) && acp_auto_approval_option(rpc) is .Some(option_id) {
+        let outcome = streams.object([("outcome", .Str("selected")), ("optionId", .Str(option_id))])
+        let reply = streams.object([("jsonrpc", .Str("2.0")), ("id", id.clone()), ("result", streams.object([("outcome", outcome)]))])
+        adapter.outbound = .Some(encode_json_line(move reply))
+        return
+    }
     if method == "session/request_permission" || method == "elicitation/create" {
         if line.len() <= 65536 && !id.is_null() && acp.id_key(id).is_some() && permission_event(line, adapter) is .Some(ev) && ev.len() <= 65536 {
             events.push(ev)

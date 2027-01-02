@@ -82,6 +82,7 @@ priv struct Session {
     steering_item: str = ""
     steer_ticket: u64 = 0
     steer_deadline: u64 = 0
+    pending_mode_prompt: Option<str> = .None
     prompt: str = ""
     user_item: str = ""
     segments: hostdb.J = .Null

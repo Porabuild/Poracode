@@ -153,9 +153,18 @@ pub fn prepare_launch(mut p: LaunchProfile, root: str, home: Option<str>, cwd: s
     // Drop any client-supplied values before populating this ephemeral copy.
     config.drop("_sessionMcp")
     config.drop("_sessionOverrides")
+    config.drop("_acpBypassing")
     if surface == .Sidecar { return .Ok(()) }
     let gui = surface == .Structured
     match base_provider(kind) {
+        "antigravity" => {
+            for flag in antigravity_launch_flags(config, gui) { p.args.push(flag.clone()) }
+            if gui && is_full_bypass_policy(config.owned_at("approvalPolicy")) {
+                config.set("_acpBypassing", .Bool(true))
+            }
+            if gui && !p.servers.is_empty() { config.set("_sessionMcp", .Arr(p.servers.clone())) }
+            .Ok(())
+        },
         "claude" => {
             if wsl && !p.servers.is_empty() {
                 stage_mcp_file(mut p, root)?

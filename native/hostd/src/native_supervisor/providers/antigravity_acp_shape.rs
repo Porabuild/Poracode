@@ -121,7 +121,7 @@ fn fix_paths(update: &mut Value) {
 }
 
 /// `agy`'s argument names under the ones the transcript reads.
-fn mirror_arguments(input: &mut Value) {
+pub(super) fn mirror_arguments(input: &mut Value) {
     let Some(input) = input.as_object_mut() else {
         return;
     };

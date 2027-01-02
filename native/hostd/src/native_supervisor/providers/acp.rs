@@ -1510,6 +1510,7 @@ fn open_acp_process(
         .name(format!("provider-acp-{}", config.thread_id))
         .spawn(move || {
             let mut exit_reason: Option<String> = None;
+            let mut mode_fallback_warned: Option<(String, String)> = None;
             loop {
                 if backend.has_buffered_input() || pipe_has_data(&pipe_core) {
                     wake_pipe_worker(&pipe_tx, &pipe_pending);
@@ -1571,6 +1572,7 @@ fn open_acp_process(
                             selected_model = None;
                             selected_effort = None;
                             selected_toggles = None;
+                            mode_fallback_warned = None;
                         }
                         // A prompt sent again keeps the turn it opened.
                         let retry = recovery.is_retry(&turn_id);
@@ -1687,7 +1689,7 @@ fn open_acp_process(
                             continue;
                         }
                         // Before the model: a mode can change which ones exist.
-                        if let Err(refused) = session_modes.apply(
+                        match session_modes.apply(
                             mode_profile,
                             &posture,
                             &mut acp_options,
@@ -1695,33 +1697,80 @@ fn open_acp_process(
                             &mut backend,
                             &mut handler,
                         ) {
-                            let attempt = acp_recovery::Attempt {
-                                turn_id: &turn_id,
-                                prompt: &prompt,
-                                segments: segments.as_ref(),
-                                config: turn_config.as_deref(),
-                            };
-                            let dropped =
-                                recovery.after_failure(attempt, true, &mut backend, &mut handler);
-                            if matches!(dropped, acp_recovery::Dropped::Reopened) {
-                                continue;
+                            Ok(acp_modes::Applied::Matched) => {
+                                mode_fallback_warned = None;
                             }
-                            // The turn runs in the mode the agent kept, unless
-                            // that one allows more than the user picked.
-                            if matches!(dropped, acp_recovery::Dropped::No)
-                                && refused.harmless
-                                && !strict_selection
-                            {
-                                eprintln!("[acp] {}", refused.message);
-                            } else {
-                                lock_unpoisoned(&worker_gate).queued.remove(&turn_id);
-                                let sink = worker_sink.as_ref();
-                                fail_turn(&mut mapper, sink, &turn_id, &refused.message);
-                                if matches!(dropped, acp_recovery::Dropped::Lost) {
-                                    exit_reason = Some(refused.message);
-                                    break;
+                            Ok(acp_modes::Applied::Fallback { requested, kept }) => {
+                                let available = session_modes.available(acp_options.as_ref());
+                                worker_sink.update_config(&mut |config| {
+                                    acp_config_sync::apply_mode(config, &kept, &available);
+                                });
+                                let key = (requested.clone(), kept.clone());
+                                if mode_fallback_warned.as_ref() != Some(&key) {
+                                    worker_sink.on_runtime_event(json!({
+                                        "type": "warning",
+                                        "threadId": worker_thread_id,
+                                        "message": format!(
+                                            "This agent does not offer \"{requested}\" mode in this environment; running in \"{kept}\" mode instead. Switch to Trusted to run commands without approval prompts."
+                                        ),
+                                    }));
+                                    mode_fallback_warned = Some(key);
                                 }
-                                continue;
+                            }
+                            Err(refused) => {
+                                let attempt = acp_recovery::Attempt {
+                                    turn_id: &turn_id,
+                                    prompt: &prompt,
+                                    segments: segments.as_ref(),
+                                    config: turn_config.as_deref(),
+                                };
+                                let dropped = recovery.after_failure(
+                                    attempt,
+                                    true,
+                                    &mut backend,
+                                    &mut handler,
+                                );
+                                if matches!(dropped, acp_recovery::Dropped::Reopened) {
+                                    continue;
+                                }
+                                // The turn runs in the mode the agent kept, unless
+                                // that one allows more than the user picked.
+                                if matches!(dropped, acp_recovery::Dropped::No)
+                                    && refused.harmless
+                                    && !strict_selection
+                                {
+                                    eprintln!("[acp] {}", refused.message);
+                                    let kept = refused.kept.unwrap_or_else(|| "default".to_owned());
+                                    let available = session_modes.available(acp_options.as_ref());
+                                    worker_sink.update_config(&mut |config| {
+                                        acp_config_sync::apply_mode(config, &kept, &available);
+                                    });
+                                    let requested = posture
+                                        .policy
+                                        .unwrap_or("requested")
+                                        .to_owned();
+                                    let key = (requested, kept.clone());
+                                    if mode_fallback_warned.as_ref() != Some(&key) {
+                                        worker_sink.on_runtime_event(json!({
+                                            "type": "warning",
+                                            "threadId": worker_thread_id,
+                                            "message": format!(
+                                                "{}. Running in \"{kept}\" mode instead. Switch to Trusted to run commands without approval prompts.",
+                                                refused.message
+                                            ),
+                                        }));
+                                        mode_fallback_warned = Some(key);
+                                    }
+                                } else {
+                                    lock_unpoisoned(&worker_gate).queued.remove(&turn_id);
+                                    let sink = worker_sink.as_ref();
+                                    fail_turn(&mut mapper, sink, &turn_id, &refused.message);
+                                    if matches!(dropped, acp_recovery::Dropped::Lost) {
+                                        exit_reason = Some(refused.message);
+                                        break;
+                                    }
+                                    continue;
+                                }
                             }
                         }
                         let toggles = turn_config

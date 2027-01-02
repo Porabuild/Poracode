@@ -69,6 +69,8 @@ export type ComposerControl =
       label: string;
       /** Localized label shown to the user; falls back to `label` when absent. */
       displayLabel?: MessageDescriptor;
+      /** Optional concise hover tooltip (e.g. posture hint for Auto vs Trusted). */
+      tooltip?: MessageDescriptor;
       icon?: ReactNode;
       iconKind?: ComposerIconKind;
       isSelected: boolean;
@@ -807,11 +809,14 @@ export function ThreadComposer(props: {
         </ToggleButton>
       );
 
+      const toggleTooltip = control.tooltip ? t(control.tooltip) : undefined;
       const tooltipText = gated
         ? control.disabledReason
         : hideOnWrap || hideLabel
-          ? toggleLabel
-          : undefined;
+          ? toggleTooltip
+            ? `${toggleLabel} — ${toggleTooltip}`
+            : toggleLabel
+          : toggleTooltip;
       if (tooltipText) {
         // Place the ToggleButton directly inside <Tooltip> (no <Tooltip.Trigger>
         // wrapper) so the tooltip attaches to the button itself. Wrapping a

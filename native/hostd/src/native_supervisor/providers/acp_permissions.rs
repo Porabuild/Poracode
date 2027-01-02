@@ -210,7 +210,7 @@ pub(super) fn approval(params: &Value, reported: Option<&Value>) -> (&'static st
         request_type(kind, title)
     };
     let mut summary = title.or(kind).unwrap_or("Approval requested").to_owned();
-    let details = match (&command, request_type) {
+    let mut details = match (&command, request_type) {
         (Some(command), _) => {
             summary = command_summary(title, command);
             let mut shown = json!({ "command": command });
@@ -249,6 +249,14 @@ pub(super) fn approval(params: &Value, reported: Option<&Value>) -> (&'static st
             path.map_or(Value::Null, |path| json!({ "path": path }))
         }
     };
+    if let Some(reason) = trimmed(&params["_meta"]["decisionReason"])
+        .or_else(|| trimmed(&call["_meta"]["decisionReason"]))
+        && let Some(object) = details.as_object_mut()
+    {
+        object
+            .entry("decisionReason".to_owned())
+            .or_insert_with(|| json!(reason));
+    }
     // Nothing on the card says what will run: fall back to the agent's words.
     let unexplained =
         command.is_none() && (input.is_null() || request_type == "command_execution_approval");

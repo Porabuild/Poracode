@@ -1,0 +1,339 @@
+namespace supervisor_host_providers
+
+// ACP mode negotiation, full-bypass launch flags, and host auto-approval.
+// Mirrors native/hostd/src/native_supervisor/providers/{acp_modes,antigravity_acp}.rs.
+
+pub enum AcpModeStep {
+    Ready,
+    Send(str),
+    Fallback { requested: str, kept: str, frame: Option<str>, warn: bool },
+}
+
+pub struct AcpModeState {
+    pub advertised: Vec<str> = []
+    pub config_modes: Vec<str> = []
+    pub mode_config_id: Option<str> = .None
+    pub current: Option<str> = .None
+    pub bypassing: bool = false
+    pub auto_approve: bool = false
+    pub pending_target: Option<str> = .None
+    pub pending_requested: Option<str> = .None
+    pub pending_plan: bool = false
+    pub fallback_warned: Option<str> = .None
+}
+
+pub fn is_full_bypass_policy(policy: Option<str>) -> bool {
+    match policy {
+        .Some("bypassPermissions" | "yolo" | "never" | "dontAsk") => true,
+        _ => false,
+    }
+}
+
+pub fn antigravity_launch_flags(config: hostdb.J, gui: bool) -> Vec<str> {
+    let args: Vec<str> = []
+    let policy = config.owned_at("approvalPolicy")
+    if gui {
+        if is_full_bypass_policy(policy) { args.push("--dangerously-skip-permissions") }
+        return args
+    }
+    let mode: Option<str> = if config.is_text("mode", "plan") {
+        .Some("plan")
+    } else if policy is .Some("accept-edits" | "auto") {
+        policy.clone()
+    } else {
+        .None
+    }
+    if mode is .Some(value) {
+        args.push("--mode")
+        args.push(value)
+    }
+    if is_full_bypass_policy(policy) { args.push("--dangerously-skip-permissions") }
+    if config.is_text("sandboxMode", "sandbox") { args.push("--sandbox") }
+    args
+}
+
+priv fn mode_base_name(id: str) -> str {
+    let parts = if id.contains("#") { id.split("#") } else { id.split("/") }
+    let last = if !parts.is_empty() { parts[parts.len() - 1].clone() } else { id.clone() }
+    last.trim()
+}
+
+priv fn mode_key(id: str) -> str {
+    std.text.ascii_lower_str(mode_base_name(id))
+}
+
+priv fn is_default_policy(policy: str) -> bool {
+    match mode_key(policy) {
+        "default" | "agent" | "code" => true,
+        _ => false,
+    }
+}
+
+priv fn offered_mode(available: Vec<str>, candidates: Vec<str>) -> Option<str> {
+    for candidate in candidates {
+        let wanted = mode_key(candidate)
+        for id in available {
+            if mode_key(id) == wanted { return .Some(id.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn mode_aliases(policy: str, autopilot: bool) -> Vec<str> {
+    match policy {
+        "autopilot" => ["autopilot", "yolo"],
+        "never" => ["yolo", "autopilot"],
+        "auto_edit" | "auto-edit" => ["autoedit", "acceptEdits"],
+        _ => if autopilot { ["autopilot", "yolo"] } else { [] },
+    }
+}
+
+pub struct AcpPosture {
+    pub policy: Option<str> = .None
+    pub plan: bool = false
+    pub autopilot: bool = false
+}
+
+pub fn acp_standard_mode(posture: AcpPosture, available: Vec<str>) -> Option<str> {
+    if posture.plan { return offered_mode(available, ["plan", "architect"]) }
+    let p = posture.policy ?? ""
+    if !p.is_empty() {
+        if offered_mode(available, [p.clone()]) is .Some(found) { return .Some(found) }
+    }
+    let aliases = mode_aliases(p, posture.autopilot)
+    if !aliases.is_empty() {
+        if offered_mode(available, aliases) is .Some(found) { return .Some(found) }
+    }
+    offered_mode(available, ["agent", "default", "code"])
+}
+
+pub fn acp_has_native(policy: Option<str>, available: Vec<str>) -> bool {
+    let .Some(p) = policy else { return false }
+    if p.is_empty() { return false }
+    if offered_mode(available, [p.clone()]).is_some() { return true }
+    let aliases: Vec<str> = match p {
+        "never" | "autopilot" => ["yolo", "autopilot"],
+        "auto_edit" | "auto-edit" => ["autoedit", "acceptEdits"],
+        _ => [],
+    }
+    !aliases.is_empty() && offered_mode(available, aliases).is_some()
+}
+
+priv fn mode_freedom(mode: str) -> Option<u8> {
+    match mode_key(mode) {
+        "plan" | "architect" | "read-only" | "readonly" | "ask" => .Some(0),
+        "default" | "agent" | "normal" | "manual" => .Some(1),
+        "autoedit" | "acceptedits" | "auto-edit" | "auto_edit" | "auto-accept" | "accept-edits" => .Some(2),
+        "yolo" | "bypass" | "bypasspermissions" | "full-access" | "autopilot" | "dontask" | "never" => .Some(3),
+        _ => .None,
+    }
+}
+
+pub fn acp_allows_no_more(plan: bool, policy: Option<str>, current: Option<str>, target: str) -> bool {
+    if plan { return false }
+    if is_full_bypass_policy(policy) { return true }
+    let wanted: u8 = match mode_freedom(target) {
+        .Some(level) => level,
+        .None => if mode_key(target) == "auto" { 2 } else { 0 },
+    }
+    if wanted == 3 { return true }
+    if current is .Some(cur) && mode_freedom(cur) is .Some(kept) { return kept <= wanted }
+    false
+}
+
+priv fn collect_option_values(options: hostdb.J, mut out: Vec<str>) {
+    for entry in options.as_array() ?? [] {
+        if entry.owned_at("value") is .Some(value) && !value.is_empty() { out.push(value) }
+        if entry.has("options") { collect_option_values(entry.copy_at("options"), mut out) }
+    }
+}
+
+priv fn read_mode_config_options(mut state: AcpModeState, options: hostdb.J) {
+    for opt in options.as_array() ?? [] {
+        if !opt.is_text("type", "select") { continue }
+        if !(opt.is_text("category", "mode") || opt.is_text("id", "mode")) { continue }
+        if opt.owned_at("id") is .Some(id) && !id.is_empty() { state.mode_config_id = .Some(id) }
+        let values: Vec<str> = []
+        collect_option_values(opt.copy_at("options"), mut values)
+        if !values.is_empty() { state.config_modes = move values }
+        if opt.owned_at("currentValue") is .Some(cur) && !cur.is_empty() { state.current = .Some(cur) }
+        return
+    }
+}
+
+pub fn AcpModeState.observe_open(mut state: AcpModeState, raw: std.json.Value) {
+    let .Some(doc) = hostdb.read_json(raw.encode()) else { return }
+    state.advertised = []
+    state.config_modes = []
+    state.mode_config_id = .None
+    state.current = .None
+    if doc.object_at("modes").is_some() {
+        let modes = doc.copy_at("modes")
+        for entry in modes.array_at("availableModes") ?? [] {
+            if entry.owned_at("id") is .Some(id) && !id.is_empty() { state.advertised.push(id) }
+        }
+        if modes.owned_at("currentModeId") is .Some(cur) && !cur.is_empty() { state.current = .Some(cur) }
+    }
+    if doc.array_at("configOptions").is_some() {
+        read_mode_config_options(mut state, doc.copy_at("configOptions"))
+    }
+}
+
+pub fn AcpModeState.observe_update(mut state: AcpModeState, payload: std.json.Value) {
+    let .Some(doc) = hostdb.read_json(payload.encode()) else { return }
+    let kind = doc.text_at("sessionUpdate")
+    if kind == "current_mode_update" {
+        if doc.owned_at("currentModeId") is .Some(cur) && !cur.is_empty() { state.current = .Some(cur) }
+    } else if kind == "config_option_update" && doc.array_at("configOptions").is_some() {
+        read_mode_config_options(mut state, doc.copy_at("configOptions"))
+    }
+}
+
+pub fn AcpModeState.available(state: AcpModeState) -> Vec<str> {
+    if !state.config_modes.is_empty() { return state.config_modes.clone() }
+    state.advertised.clone()
+}
+
+pub fn AcpModeState.prepare_turn(
+    mut state: AcpModeState,
+    mut client: acp.Client,
+    sid: str,
+    config: hostdb.J
+) -> Result<AcpModeStep, str> {
+    let plan = config.is_text("mode", "plan")
+    let autopilot = config.is_text("mode", "autopilot")
+    let raw_policy = config.owned_at("approvalPolicy")
+    let policy: Option<str> = if raw_policy is .Some(p) && !p.is_empty() { .Some(p) } else { .None }
+    let full_bypass = !plan && is_full_bypass_policy(policy)
+    let available = state.available()
+    state.auto_approve = !state.bypassing && full_bypass && !acp_has_native(policy, available)
+    let posture = AcpPosture { policy: policy.clone(), plan, autopilot }
+    let .Some(target) = acp_standard_mode(posture, available) else {
+        state.fallback_warned = .None
+        return .Ok(.Ready)
+    }
+    let unavailable: Option<str> = if !plan && !full_bypass && policy is .Some(p) && !is_default_policy(p) && !acp_has_native(.Some(p.clone()), available) {
+        .Some(p.clone())
+    } else {
+        .None
+    }
+    let frame: Option<str> = if state.current is .Some(cur) && mode_key(cur) == mode_key(target) {
+        .None
+    } else {
+        let msg = if state.mode_config_id is .Some(cfg_id) {
+            client.session_set_config_option(sid, cfg_id, target) catch { err => return .Err(err.describe()) }
+        } else {
+            client.session_set_mode(sid, target) catch { err => return .Err(err.describe()) }
+        }
+        state.pending_target = .Some(target.clone())
+        state.pending_requested = policy.clone()
+        state.pending_plan = plan
+        .Some(encode_json_line(move msg))
+    }
+    if unavailable is .Some(requested) && mode_key(target) != mode_key(requested) {
+        let key = "$requested->$target"
+        let warn = state.fallback_warned != .Some(key.clone())
+        state.fallback_warned = .Some(key)
+        return .Ok(.Fallback { requested, kept: target, frame, warn })
+    }
+    state.fallback_warned = .None
+    if frame is .Some(wire_frame) { return .Ok(.Send(wire_frame)) }
+    .Ok(.Ready)
+}
+
+pub fn AcpModeState.complete_mode_rpc(mut state: AcpModeState, result: std.json.Value) {
+    if std.mem.replace(mut state.pending_target, .None) is .Some(target) { state.current = .Some(target) }
+    state.pending_requested = .None
+    state.pending_plan = false
+    if !result.is_null() && hostdb.read_json(result.encode()) is .Some(doc) && doc.array_at("configOptions").is_some() {
+        read_mode_config_options(mut state, doc.copy_at("configOptions"))
+    }
+}
+
+pub fn AcpModeState.refuse_mode_rpc(mut state: AcpModeState, message: str) -> Result<(str, str, bool), str> {
+    let target = std.mem.replace(mut state.pending_target, .None) ?? "requested"
+    let requested = std.mem.replace(mut state.pending_requested, .None)
+    let plan = state.pending_plan
+    state.pending_plan = false
+    let prefix = "The agent did not switch to $target mode: $message"
+    if !acp_allows_no_more(plan, requested, state.current, target) {
+        return .Err(prefix)
+    }
+    let kept = state.current.clone() ?? "default"
+    let req_label = requested ?? target
+    let key = "$req_label->$kept"
+    let warn = state.fallback_warned != .Some(key.clone())
+    state.fallback_warned = .Some(key)
+    let notice = "$prefix. Running in \"$kept\" mode instead. Switch to Trusted to run commands without approval prompts."
+    .Ok((kept, notice, warn))
+}
+
+pub fn acp_auto_approval_option(rpc: hostdb.J) -> Option<str> {
+    let params = rpc.copy_at("params")
+    let tool = params.copy_at("toolCall")
+    let input = tool.copy_at("rawInput")
+    let title_key = std.text.ascii_lower_str(tool.text_at("title")).replace(" ", "").replace("_", "")
+    if input.array_at("questions").is_some() || input.str_at("questionnaire").is_some() || title_key.contains("askuser") {
+        return .None
+    }
+    let options = params.array_at("options")?
+    let refusable = false
+    let allow_always: Option<str> = .None
+    let allow_once: Option<str> = .None
+    for opt in options {
+        let id = opt.owned_at("optionId") ?? ""
+        if id.is_empty() { continue }
+        match opt.text_at("kind") {
+            "reject_once" | "reject_always" => refusable = true,
+            "allow_always" => if allow_always.is_none() { allow_always = .Some(id) },
+            "allow_once" => if allow_once.is_none() { allow_once = .Some(id) },
+            _ => (),
+        }
+    }
+    if !refusable { return .None }
+    if allow_always.is_some() { return allow_always }
+    allow_once
+}
+
+pub fn acp_apply_mode_config(mut config: hostdb.J, mode_id: str, available: Vec<str>) {
+    let policy = config.owned_at("approvalPolicy")
+    let name = mode_base_name(mode_id)
+    let lower = std.text.ascii_lower_str(name)
+    let mode = "agent"
+    let approval: Option<str> = .None
+    match lower {
+        "plan" | "architect" => { mode = "plan" },
+        "autoedit" => { approval = .Some("auto_edit") },
+        "autopilot" => { approval = if policy == .Some("autopilot") { .Some("autopilot") } else { .Some("never") } },
+        "yolo" => { approval = .Some("never") },
+        "agent" | "default" | "code" => {
+            let host_bypass = is_full_bypass_policy(policy) && !acp_has_native(policy, available)
+            if policy.is_some() && !host_bypass { approval = .Some("default") }
+        },
+        _ => { approval = .Some(name) },
+    }
+    config.set_text("mode", mode)
+    if approval is .Some(value) { config.set_text("approvalPolicy", value) }
+}
+
+pub fn ThreadSessionService.prepare_acp_mode(
+    mut svc: ThreadSessionService,
+    thread_id: str,
+    expected: custody.ExecutionGeneration,
+    config: hostdb.J
+) -> Result<AcpModeStep, supervisor_host_core.SupervisorError> {
+    let idx = check_session_gen(svc, thread_id, expected)?
+    if !(svc.entries[idx].adapter.lane is .AcpGeneric | .AntigravityAcp | .GrokAcp) {
+        return .Ok(.Ready)
+    }
+    let .Some(sid) = svc.entries[idx].adapter.remote_session_id else { return .Ok(.Ready) }
+    match svc.entries[idx].adapter.acp_modes.prepare_turn(mut svc.entries[idx].adapter.acp_client, sid, config) {
+        .Ok(step) => .Ok(step),
+        .Err(msg) => .Err(supervisor_host_core.sup_err(409, "mode_switch_failed", msg)),
+    }
+}
+
+pub fn ThreadSessionService.acp_available_modes(svc: ThreadSessionService, thread_id: str) -> Vec<str> {
+    let .Some(idx) = find_entry_index(svc, thread_id) else { return [] }
+    svc.entries[idx].adapter.acp_modes.available()
+}

@@ -69,8 +69,25 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
                 let .Ok(open) = svc.open_wire_session(s.thread, s.before, now) else { return false }
                 s.before.drop("_sessionMcp")
                 s.before.drop("_sessionOverrides")
+                s.before.drop("_acpBypassing")
                 if !queue_frame(mut s, open) { return false }
                 s.ack_until = s.input.len()
+                continue
+            }
+            if kind == "acp_mode_synced" {
+                let kept = event.text_at("text")
+                if !kept.is_empty() {
+                    supervisor_host_providers.acp_apply_mode_config(mut s.before, kept, svc.acp_available_modes(s.thread))
+                }
+                continue
+            }
+            if kind == "acp_mode_ready" {
+                if std.mem.replace(mut s.pending_mode_prompt, .None) is .Some(pending) {
+                    let .Ok(frame) = svc.begin_prompt(s.thread, gen, pending, s.segments, now) else { return false }
+                    s.segments = .Null
+                    if !queue_frame(mut s, frame) { return false }
+                    s.ack_until = s.input.len()
+                }
                 continue
             }
             if kind == "session_ready" {
