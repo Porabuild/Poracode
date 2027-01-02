@@ -13243,9 +13243,10 @@
       "subsystem": "execd_recovery",
       "source": "native/hostd/src/execd_recovery.rs:648",
       "name": "executor_reopens_the_same_binding_through_a_profile_ancestor_link",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/execd_recovery/recovery_tests.blood::configure recovers empty first-boot binding and rejects symlinked root or cleared established binding",
+      "mutationVerified": true,
+      "evidence": "M3_execd_zero_byte_recovery killed"
     },
     {
       "id": "test:unit:src/execd_recovery.rs:managed_binding_fences_owners_and_detects_loss",
@@ -20113,9 +20114,10 @@
       "subsystem": "native_supervisor",
       "source": "native/hostd/src/native_supervisor/detection/providers/claude.rs:984",
       "name": "profile_models_are_appended_once_with_their_labels",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/supervisor_host/providers/detection_instances.blood::claude profile applies models, efforts, defaultEffort, modelEfforts, workflowModels and long context",
+      "mutationVerified": true,
+      "evidence": "M1_claude_profile_caps killed"
     },
     {
       "id": "test:unit:src/native_supervisor/detection/providers/claude.rs:a_profile_effort_list_narrows_the_levels_and_moves_the_default",
@@ -20123,9 +20125,10 @@
       "subsystem": "native_supervisor",
       "source": "native/hostd/src/native_supervisor/detection/providers/claude.rs:1011",
       "name": "a_profile_effort_list_narrows_the_levels_and_moves_the_default",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/supervisor_host/providers/detection_instances.blood::claude profile applies models, efforts, defaultEffort, modelEfforts, workflowModels and long context",
+      "mutationVerified": true,
+      "evidence": "M1_claude_profile_caps killed"
     },
     {
       "id": "test:unit:src/native_supervisor/detection/providers/claude.rs:a_profile_sets_its_default_and_per_model_efforts",
@@ -20133,9 +20136,10 @@
       "subsystem": "native_supervisor",
       "source": "native/hostd/src/native_supervisor/detection/providers/claude.rs:1034",
       "name": "a_profile_sets_its_default_and_per_model_efforts",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/supervisor_host/providers/detection_instances.blood::claude profile applies models, efforts, defaultEffort, modelEfforts, workflowModels and long context",
+      "mutationVerified": true,
+      "evidence": "M1_claude_profile_caps killed"
     },
     {
       "id": "test:unit:src/native_supervisor/detection/providers/claude_context_windows.rs:saved_windows_replace_the_long_context_choices",
@@ -20653,9 +20657,10 @@
       "subsystem": "native_supervisor",
       "source": "native/hostd/src/native_supervisor/detection/providers/opencode.rs:1049",
       "name": "a_local_profile_offers_only_its_model_and_needs_no_account",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/supervisor_host/providers/detection_instances.blood::local opencode and claude profiles offer only their configured model and authenticate locally",
+      "mutationVerified": true,
+      "evidence": "M2_opencode_local_profile killed"
     },
     {
       "id": "test:unit:src/native_supervisor/detection/providers/opencode.rs:an_account_profile_keeps_the_base_catalog",
@@ -41636,9 +41641,10 @@
       "subsystem": "thread_transfer",
       "source": "native/hostd/src/thread_transfer/tests.rs:162",
       "name": "duplicate_attachment_references_are_refused_when_opening_the_package",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/http_v3/bridge_tests.blood::transfer manifests count each attachment once before extraction",
+      "mutationVerified": true,
+      "evidence": "M4_transfer_dup_source_path killed"
     },
     {
       "id": "test:unit:src/thread_transfer/tests.rs:chunked_upload_whole_package_sha_commit_idempotent_replay_and_rollback",

@@ -56,8 +56,7 @@ priv fn checkpoint_call(ctx: ServerContext, method: str, payload: hostdb.J)
     let writing = method != "listFileCheckpoints"
     if writing {
         while !(ctx.checkpoint_writers.with_mutex { mut active => active.insert(key.clone()) }) {
-            if ctx.shutdown.with_mutex({ mut stop => stop }) { return .Err(bridge_failure("Host is stopping.")) }
-            let _ = hostd_core.SignalNative.wait(4)
+            if ctx.wait_shutdown_ms(4) { return .Err(bridge_failure("Host is stopping.")) }
         }
     }
     defer {

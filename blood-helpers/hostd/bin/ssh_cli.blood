@@ -282,6 +282,7 @@ priv enum StagingOutcome {
 priv fn wait_staging_admission(
     handle: hostd_managed_ssh.HostControlHandle,
     shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
+    shutdown_wake: std.sync.Shared<std.sync.WaitFlag>,
     owner_gen: str,
     schema_ver: i64,
     exit_on_stdin_eof: bool
@@ -291,29 +292,30 @@ priv fn wait_staging_admission(
     loop {
         if (shutdown.with_mutex { mut s => s }) { return .Shutdown }
         let sig_or_eof = if exit_on_stdin_eof {
-            let st = hostd_core.SignalNative.stdin_poll_eof(50)
+            let st = hostd_core.SignalNative.stdin_poll_eof(0)
             st == 1 || st == 2
         } else {
-            hostd_core.SignalNative.wait(50) == 1
+            hostd_core.SignalNative.wait(0) == 1
         }
         if sig_or_eof {
-            shutdown.with_mutex { mut s => { s = true } }
+            hostd_core.signal_shutdown(shutdown, shutdown_wake)
             return .Shutdown
         }
         let (stopping, open) = handle.state.with_mutex { mut st => (st.state == "stopping", st.admission == "open") }
         if stopping {
-            shutdown.with_mutex { mut s => { s = true } }
+            hostd_core.signal_shutdown(shutdown, shutdown_wake)
             return .Shutdown
         }
         if open {
             let late_stop = (shutdown.with_mutex { mut s => s })
                 || (if exit_on_stdin_eof { hostd_core.SignalNative.stdin_poll_eof(0) != 0 } else { hostd_core.SignalNative.wait(0) == 1 })
             if late_stop {
-                shutdown.with_mutex { mut s => { s = true } }
+                hostd_core.signal_shutdown(shutdown, shutdown_wake)
                 return .Shutdown
             }
             return .Admitted
         }
         if hostd_core.now_unix_ms() >= deadline { return .TimedOut }
+        if hostd_core.wait_shutdown_ms(shutdown, shutdown_wake, 15) { return .Shutdown }
     }
 }

@@ -66,7 +66,7 @@ priv fn observe_run(mut job: ControlledRun, events: Vec<hostd_transport.BusEvent
 // Capture the cursor before launch, including a turn that finishes before
 // startThread returns. Eviction or a missing completion is never success.
 priv fn follow_turn(svc: HostAdminService, id: str, initial: u64, epoch: str)
-    -> str needs { std.sys.Clock, hostd_core.SignalNative } {
+    -> str needs { std.sys.Clock } {
     let after = initial
     loop {
         if !(svc.owner.with_mutex { mut owner => owner.supervisor.online }) { return "failed" }
@@ -81,7 +81,7 @@ priv fn follow_turn(svc: HostAdminService, id: str, initial: u64, epoch: str)
             observe_run(mut job, events)
         } }
         if !state.is_empty() { return state }
-        let _ = hostd_core.SignalNative.wait(12)
+        hostd_core.sleep_lending_ms(12)
     }
 }
 

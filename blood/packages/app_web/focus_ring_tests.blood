@@ -1,0 +1,67 @@
+namespace app_web
+
+test "canvas_button_focus_ring reports pressed_border buttons and keeps fallback focus rings on plain button_box and fields" {
+    let surface = ui.web.Surface.open<ui_app.Msg>(640.0, 480.0, true)
+    let win = surface.win
+    let ring_id = ui.Id.root().child("styled")
+    let plain_id = ui.Id.root().child("plain")
+    let clear_pb_id = ui.Id.root().child("clear_pb")
+    let same_pb_id = ui.Id.root().child("same_pb")
+    let zero_w_id = ui.Id.root().child("zero_w")
+    let field_id = ui.Id.root().child("edit")
+    let ring_color = ui.Color { r: 0.4, g: 0.4, b: 0.45, a: 1.0 }
+    let ring_style = win.slab.v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        border_w: 1.0
+        border: .Some(ui.Color.clear())
+        pressed_border: .Some(ring_color)
+    })
+    let plain_style = win.slab.v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        color: .Some(ui.Color.clear())
+    })
+    let clear_pb_style = win.slab.v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        border_w: 1.0
+        border: .Some(ring_color)
+        pressed_border: .Some(ui.Color.clear())
+    })
+    let same_pb_style = win.slab.v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        border_w: 1.0
+        border: .Some(ring_color)
+        pressed_border: .Some(ring_color)
+    })
+    let zero_w_style = win.slab.v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        border_w: 0.0
+        border: .Some(ui.Color.clear())
+        pressed_border: .Some(ring_color)
+    })
+    win.slab.v.button_box("styled", "Styled", .Fixed(80.0), .Fixed(32.0), ring_style, ui_app.Msg.Home)
+    win.slab.v.button_box("plain", "Plain", .Fixed(80.0), .Fixed(32.0), plain_style, ui_app.Msg.Home)
+    win.slab.v.button_box("clear_pb", "ClearPb", .Fixed(80.0), .Fixed(32.0), clear_pb_style, ui_app.Msg.Home)
+    win.slab.v.button_box("same_pb", "SamePb", .Fixed(80.0), .Fixed(32.0), same_pb_style, ui_app.Msg.Home)
+    win.slab.v.button_box("zero_w", "ZeroW", .Fixed(80.0), .Fixed(32.0), zero_w_style, ui_app.Msg.Home)
+    win.slab.v.field("edit", "Edit", "", ui.FieldSpec { w: .Fixed(120.0), h: .Fixed(32.0), style: ring_style }) { move _ => ui_app.Msg.Home }
+
+    // Keyboard focus on a button that paints its own pressed_border reports a canvas focus ring.
+    win.eph.pointer_focus = false
+    assert canvas_button_focus_ring(win, ring_id)
+
+    // Pointer focus suppresses the canvas focus ring flag.
+    win.eph.pointer_focus = true
+    assert !canvas_button_focus_ring(win, ring_id)
+
+    // Transparent button_box and non-distinct / invisible borders keep focus_ring false so ui.web paints :focus-visible.
+    win.eph.pointer_focus = false
+    assert !canvas_button_focus_ring(win, plain_id)
+    assert !canvas_button_focus_ring(win, clear_pb_id)
+    assert !canvas_button_focus_ring(win, same_pb_id)
+    assert !canvas_button_focus_ring(win, zero_w_id)
+
+    // Text fields, empty id, and unmounted ids are excluded from button focus-ring promotion.
+    assert !canvas_button_focus_ring(win, field_id)
+    assert !canvas_button_focus_ring(win, ui.Id.none())
+    assert !canvas_button_focus_ring(win, ui.Id.root().child("missing"))
+}

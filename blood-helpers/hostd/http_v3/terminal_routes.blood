@@ -376,8 +376,8 @@ priv fn serve_terminal_socket(ctx: ServerContext, conn: hostd_transport.Conn, re
     initial: [u8], sid: str, scopes: Vec<str>)
     needs { hostd_transport.NetNative, hostd_core.SignalNative, std.sys.Clock, oscrypto.Native } {
     let socket = TerminalSocket {}
-    hostd_ws.serve_ws_with_terminals(conn, req, initial, sid, scopes, ctx.bus, ctx.auth, ctx.cross_host_relay,
-        ctx.ws_active, ctx.shutdown) { command =>
+    hostd_ws.serve_ws_with_wake(conn, req, initial, sid, scopes, ctx.bus, ctx.auth, ctx.cross_host_relay,
+        ctx.ws_active, ctx.shutdown, ctx.shutdown_wake) { command =>
         match command {
             .Some(doc) => install_watch(ctx, conn, mut socket, doc),
             .None => drain_terminal_output(ctx, conn, mut socket),

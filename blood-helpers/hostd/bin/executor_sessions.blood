@@ -193,7 +193,7 @@ priv fn drive_executor(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx: h
 
 priv fn stop_executor(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx: hostd_http_v3.ServerContext,
     mut owner: Owner, mut svc: supervisor_host_providers.ThreadSessionService)
-    needs { std.sys.Fs, hostd_transport.NetNative, std.sys.Random, hostdb.Engine, hostdb.custody.Files, Endpoint, oscrypto.Native, std.sys.Clock, hostd_core.SignalNative } {
+    needs { std.sys.Fs, hostd_transport.NetNative, std.sys.Random, hostdb.Engine, hostdb.custody.Files, Endpoint, oscrypto.Native, std.sys.Clock } {
     defer Endpoint.close(ex.fd)
     let deadline = hostd_core.now_unix_ms().saturating_add(owner.options.drain_ms)
     for id in ex.operations.keys() {
@@ -204,7 +204,7 @@ priv fn stop_executor(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx: ho
     }
     while !ex.operations.is_empty() && hostd_core.now_unix_ms() < deadline {
         if drive_executor(mut ex, j, ctx, mut owner, mut svc) is .Err(_) { return }
-        let _ = hostd_core.SignalNative.wait(2)
+        hostd_core.sleep_lending_ms(2)
     }
     if !ex.operations.is_empty() || executor_enqueue(mut ex, "shutdown", hostdb.J.object()) is .Err(_) { return }
     while hostd_core.now_unix_ms() < deadline {
@@ -212,6 +212,6 @@ priv fn stop_executor(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx: ho
         for line in lines {
             if hostdb.read_json(line) is .Some(msg) && msg.str_at("type") == .Some("shutdown-complete") { return }
         }
-        let _ = hostd_core.SignalNative.wait(2)
+        hostd_core.sleep_lending_ms(2)
     }
 }

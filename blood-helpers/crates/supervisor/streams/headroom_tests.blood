@@ -69,7 +69,8 @@ test "the fields around a power-of-two payload take no extra block" {
     }
     let cap = b.tail.cap()
     let at = 0u64
-    assert b.read("\"}}\n", mut at, false)?.is_some() && b.tail.cap() == cap && cap < 5 * 1024 * 1024
+    let fields = std.text.repeat("f", 16384)
+    assert b.read("$fields\"}}\n", mut at, false)?.is_some() && b.tail.cap() == cap && cap < 5 * 1024 * 1024
 }
 
 test "a drained owner buffer returns only when it saves an allocation" {

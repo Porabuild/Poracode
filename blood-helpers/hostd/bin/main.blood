@@ -97,6 +97,8 @@ priv fn run_serve(options: hostd_core.ServeOptions, backend: Option<bool>) -> u8
     let bus_shared = std.sync.Shared.new_mutex(hostd_transport.EventBusData.new())
     let settings_shared = std.sync.Shared.new_mutex(hostd_db.SettingsAuthority.new(root))
     let shutdown = std.sync.Shared.new_mutex<bool>(false)
+    let shutdown_wake = hostd_core.new_shutdown_wake()
+    defer hostd_core.release_shutdown_wake(move shutdown_wake)
     let admin_svc = match hostd_admin.HostAdminService.new(
         root, .None, secret_storage_key, opts.host_mode == "desktop",
         auth_shared.share(), db_shared.share(), bus_shared.share(), settings_shared.share()
@@ -132,42 +134,41 @@ priv fn run_serve(options: hostd_core.ServeOptions, backend: Option<bool>) -> u8
         let ctrl_task: Option<std.tasks.Task<(), std.tasks.NoError>> = if ctrl_opt.is_some() {
             .Some(fork {
                 let c_stop = shutdown.share()
+                let c_wake = shutdown_wake.share()
                 let c_auth = auth_shared.share()
                 let c_admin = admin_svc.share()
                 defer std.sync.Shared.release_mutex(move c_stop)
+                defer hostd_core.release_shutdown_wake(move c_wake)
                 defer hostd_admin.HostAdminService.release(move c_admin)
                 defer std.sync.Shared.release_mutex(move c_auth)
                 if ctrl_opt is .Some(ch) {
                     let c_handle = ch.share()
                     defer hostd_managed_ssh.HostControlHandle.release(move c_handle)
-                    hostd_managed_ssh.serve_control_loop(c_handle, c_auth, c_admin, c_stop, pools.control)
+                    hostd_managed_ssh.serve_control_loop_with_wake(c_handle, c_auth, c_admin, c_stop, c_wake, pools.control)
                 }
             })
         } else { .None }
         let push_task = fork {
             let p_stop = shutdown.share()
+            let p_wake = shutdown_wake.share()
             let p_bus = bus_shared.share()
             let p_db = db_shared.share()
             let p_root = root.clone()
             let p_desktop = identity.desktop_id.clone()
             let p_gw = push_gateway_url.clone()
             defer std.sync.Shared.release_mutex(move p_stop)
+            defer hostd_core.release_shutdown_wake(move p_wake)
             defer std.sync.Shared.release_mutex(move p_bus)
             defer std.sync.Shared.release_mutex(move p_db)
-            push_events(p_stop, p_bus, p_db, p_root, p_desktop, p_gw)
+            push_events(p_stop, p_wake, p_bus, p_db, p_root, p_desktop, p_gw)
         }
-        let body_auth = auth_shared.share()
-        let body_db = db_shared.share()
-        let body_bus = bus_shared.share()
-        let body_settings = settings_shared.share()
-        let body_stop = shutdown.share()
         exit_code = run_serve_body(
             opts, pools, manifests, backend, admin_svc, mut lease, root, owner_gen, host_root_id, fencing_epoch, schema_ver, identity, log_file,
             move relay_cfg, move relay_binding, secret_storage_key, mut pairing_token,
-            move body_auth, move body_db, move body_bus, move body_settings, move body_stop, move body_ctrl
+            move auth_shared.share(), move db_shared.share(), move bus_shared.share(), move settings_shared.share(),
+            move shutdown.share(), move shutdown_wake.share(), move body_ctrl
         )
-        shutdown.with_mutex { mut s => { s = true } }
-        hostd_core.SignalNative.wake()
+        hostd_core.signal_shutdown(shutdown, shutdown_wake)
         std.tasks.Task.join_ok(move push_task)
         match move ctrl_task { .Some(t) => std.tasks.Task.join_ok(move t), .None => () }
     }
@@ -186,22 +187,16 @@ priv fn run_serve(options: hostd_core.ServeOptions, backend: Option<bool>) -> u8
 
 priv fn run_serve_body(
     opts: hostd_core.ServeOptions, pools: WorkerPools, manifests: Option<str>, backend: Option<bool>, admin: hostd_admin.HostAdminService, mut lease: hostd_db.OwnerLease,
-    root: str,
-    owner_gen: str,
-    host_root_id: str,
-    fencing_epoch: u64,
-    schema_ver: i64,
-    identity: hostd_core.RemoteIdentity,
-    log_file: hostd_core.LogFile,
-    move relay_cfg: Option<hostd_relay_client.RelayClientConfig>,
-    move relay_binding: Option<hostd_transport.RelayBinding>,
-    secret_storage_key: Option<str>,
-    mut pairing_token: Option<str>,
+    root: str, owner_gen: str, host_root_id: str, fencing_epoch: u64, schema_ver: i64,
+    identity: hostd_core.RemoteIdentity, log_file: hostd_core.LogFile,
+    move relay_cfg: Option<hostd_relay_client.RelayClientConfig>, move relay_binding: Option<hostd_transport.RelayBinding>,
+    secret_storage_key: Option<str>, mut pairing_token: Option<str>,
     move auth_shared: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
     move db_shared: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
     move bus_shared: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
     move settings_shared: std.sync.Shared<std.sync.Mutex<hostd_db.SettingsAuthority>>,
     move shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
+    move shutdown_wake: std.sync.Shared<std.sync.WaitFlag>,
     move ctrl_opt: Option<hostd_managed_ssh.HostControlHandle>
 ) -> u8 needs {
     supervisor_host_providers.StreamSocket, MdnsSocket, ProcessMemory, std.sys.Host, std.sys.ProcSys, std.tasks.Tasks,
@@ -210,10 +205,11 @@ priv fn run_serve_body(
     hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative,
     hostd_device_workspace.DeviceNative, ImagePath, Endpoint, hostdb.custody.Files, provider_child.Native, paths.Native, hello.Platform
 } {
+    defer hostd_core.release_shutdown_wake(move shutdown_wake)
     let now_ms = hostd_core.now_unix_ms()
     if opts.staging {
         let outcome = if ctrl_opt is .Some(ch) {
-            wait_staging_admission(ch, shutdown, owner_gen, schema_ver, opts.exit_on_stdin_eof)
+            wait_staging_admission(ch, shutdown, shutdown_wake, owner_gen, schema_ver, opts.exit_on_stdin_eof)
         } else { StagingOutcome.TimedOut }
         match outcome {
             .Admitted => (),
@@ -343,7 +339,7 @@ priv fn run_serve_body(
         endpoint: endpoint.clone(), ws_base, hook_secret, identity: identity.clone(), web_opt,
         relay_hop: relay_hop.clone(), relay_binding, secret_storage_key: secret_storage_key.clone(),
         experimental_runtime_json: .Some(experimental_runtime_json.clone()),
-    }, admin.owner.share(), move auth_shared, move db_shared, move bus_shared, move settings_shared, shutdown.share())
+    }, admin.owner.share(), move auth_shared, move db_shared, move bus_shared, move settings_shared, shutdown.share(), shutdown_wake.share())
     // Pin the catalog reader to this owner's database before starting
     // workers. It cannot observe partial imports or compete for write locks.
     let path = ctx.db.with_mutex { mut db => db.path.clone() }

@@ -1,0 +1,50 @@
+namespace hostd_core
+
+pub fn new_shutdown_wake() -> std.sync.Shared<std.sync.WaitFlag> {
+    std.sync.Shared.new(std.sync.WaitFlag.new())
+}
+
+pub fn release_shutdown_wake(move wake: std.sync.Shared<std.sync.WaitFlag>) {
+    std.sync.Shared.release_with(move wake) { move f => std.sync.WaitFlag.close(move f) }
+}
+
+// Marks the shared shutdown mutex and wakes every WaitFlag waiter immediately.
+pub fn mark_shutdown(
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
+    wake: std.sync.Shared<std.sync.WaitFlag>
+) {
+    shutdown.with_mutex { mut s => { s = true } }
+    wake.with { f => f.notify_all() }
+}
+
+// Marks shutdown, wakes all lending WaitFlag waiters, and wakes any native
+// SignalNative pollers.
+pub fn signal_shutdown(
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
+    wake: std.sync.Shared<std.sync.WaitFlag>
+) needs { SignalNative } {
+    mark_shutdown(shutdown, wake)
+    SignalNative.wake()
+}
+
+// Parks up to `timeout_ms` while lending the calling task's PoolTasks carrier
+// slot. Returns `true` immediately when shutdown is already set or signaled.
+pub fn wait_shutdown_ms(
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
+    wake: std.sync.Shared<std.sync.WaitFlag>,
+    timeout_ms: u64
+) -> bool {
+    if (shutdown.with_mutex { mut s => s }) { return true }
+    if timeout_ms == 0 { return wake.with { f => f.is_set() } }
+    wake.with { f => f.wait_timeout(timeout_ms.saturating_mul(1_000_000u64)) }
+}
+
+// Parks up to `timeout_ms` while lending the calling task's PoolTasks carrier
+// slot (zero heap bytes, zero FDs). Use instead of non-lending C FFI sleeps in
+// helpers that do not hold the shared shutdown WaitFlag.
+pub fn sleep_lending_ms(timeout_ms: u64) {
+    if timeout_ms == 0 { return }
+    let f = std.sync.WaitFlag.new()
+    let _ = f.wait_timeout(timeout_ms.saturating_mul(1_000_000u64))
+    std.sync.WaitFlag.close(move f)
+}

@@ -1,6 +1,38 @@
 """Version-checked ui.web patches for Poracode's typed input projection."""
 
 
+# UPSTREAM(blood/web-selection): preserve pending DOM caret/drag selection across unchanged Blood frames.
+def editor(source, replace):
+    source = replace(
+        source,
+        "  let composing = false, canceledComposition = false, reparenting = false, current = '', anchor = 0, caret = 0, rev = 0n",
+        "  let composing = false, canceledComposition = false, reparenting = false, wasFocused = false, current = '', anchor = 0, caret = 0, rev = 0n",
+    )
+    return replace(
+        source,
+        """  const applySync = (value, focused, nextRev, nextAnchor, nextCaret, updateSelection = true) => {
+    current = value
+    if (b.value !== current) b.value = current
+    rev = nextRev
+    if (!focused) return
+    anchor = nextAnchor
+    caret = nextCaret
+    if (!updateSelection || b.readOnly) return""",
+        """  const applySync = (value, focused, nextRev, nextAnchor, nextCaret, updateSelection = true) => {
+    const keepDomSelection =
+      wasFocused && focused && b.value === value && value === current &&
+      nextRev === rev && nextAnchor === anchor && nextCaret === caret
+    current = value
+    if (b.value !== current) b.value = current
+    rev = nextRev
+    wasFocused = focused
+    if (!focused) return
+    anchor = nextAnchor
+    caret = nextCaret
+    if (!updateSelection || b.readOnly || keepDomSelection) return""",
+    )
+
+
 # UPSTREAM(blood/web-multiline): window decodes typed editor, placeholder and private field bits.
 def window(source, replace):
     source = 'import { editMenuPort } from "./edit-context-menu.js";\n' + source

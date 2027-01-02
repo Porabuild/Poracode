@@ -7,6 +7,7 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <meta name="theme-color" content="__BOOT_COLOR__" />
+    <meta name="poracode-build-version" content="__HASH__" />
     <meta name="referrer" content="no-referrer" />
     <meta
       http-equiv="Content-Security-Policy"
@@ -26,5 +27,9 @@
       <div id="access"></div>
     </main>
     <p id="error" role="alert" hidden></p>
+    <div id="poracode-boot" hidden>
+      <span id="poracode-boot-status" role="status" aria-live="polite"></span>
+      <button id="poracode-boot-retry" type="button" hidden></button>
+    </div>
   </body>
 </html>

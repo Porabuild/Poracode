@@ -34,16 +34,18 @@ priv enum WorkerJob {
     Forward(ForwardTcpHandoff),
 }
 
-priv fn wait_keepalive_readable(conn: hostd_transport.Conn, shutdown: std.sync.Shared<std.sync.Mutex<bool>>) -> bool
-    needs { hostd_transport.NetNative, hostd_core.SignalNative } {
-    let wake_fd = hostd_core.SignalNative.fd()
-    let waited: u64 = 0
-    while waited < KEEP_ALIVE_IDLE_MS {
-        if (shutdown.with_mutex { mut s => s }) { return false }
-        let wr = if conn.has_pending() { 1 } else { conn.wait_readable_wake(wake_fd, 100) }
+priv fn wait_keepalive_readable(conn: hostd_transport.Conn, ctx: hostd_http_v3.ServerContext) -> bool
+    needs { hostd_transport.NetNative, std.sys.Clock } {
+    let deadline = std.sys.Clock.now().saturating_add(KEEP_ALIVE_IDLE_MS.saturating_mul(1_000_000u64))
+    while std.sys.Clock.now() < deadline {
+        if (ctx.shutdown.with_mutex { mut s => s }) { return false }
+        let wr = if conn.has_pending() { 1 } else { conn.wait_readable(0) }
         if wr == 1 { return true }
         if wr < 0 { return false }
-        waited += 100
+        let rem_ns = deadline.saturating_sub(std.sys.Clock.now())
+        if rem_ns == 0 { return false }
+        let step_ms = std.num.min(10u64, std.num.max(1u64, (rem_ns + 999_999u64) / 1_000_000u64))
+        if ctx.wait_shutdown_ms(step_ms) { return false }
     }
     false
 }
@@ -73,7 +75,7 @@ priv fn handle_http_conn(
     let held_idle = false
     while alive && count < hostd_transport.MAX_REQUESTS_PER_CONN {
         if count > 0 && leftover.is_empty() {
-            let readable = wait_keepalive_readable(conn, ctx.shutdown)
+            let readable = wait_keepalive_readable(conn, ctx)
             if held_idle {
                 idle_slots.with_mutex { mut s => s.release() }
                 held_idle = false
@@ -143,21 +145,20 @@ priv fn unified_worker(
 
 priv fn check_shutdown_signals(
     exit_on_stdin_eof: bool,
-    shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
+    wake: std.sync.Shared<std.sync.WaitFlag>
 ) -> bool needs { hostd_core.SignalNative } {
     if (shutdown.with_mutex { mut s => s }) { return true }
     if hostd_core.SignalNative.wait(0) == 1 {
-        shutdown.with_mutex { mut s => { s = true } }
+        hostd_core.signal_shutdown(shutdown, wake)
         return true
     }
     if exit_on_stdin_eof {
         let state = hostd_core.SignalNative.stdin_poll_eof(0)
-        if state == 1 {
-            shutdown.with_mutex { mut s => { s = true } }
-            hostd_core.SignalNative.wake()
+        if state == 1 || state == 2 {
+            hostd_core.signal_shutdown(shutdown, wake)
             return true
         }
-        if state == 2 { return true }
     }
     false
 }
@@ -190,15 +191,18 @@ priv fn drain_accept(
     listen_fd: i64,
     is_ipc: bool,
     job_ch: std.sync.Channel<WorkerJob>
-) needs { hostd_transport.NetNative } {
+) -> u64 needs { hostd_transport.NetNative } {
+    let accepted: u64 = 0
     for _ in 0..32 {
         let cfd = hostd_transport.NetNative.tcp_accept(listen_fd, 0)
         if cfd < 0 { break }
+        accepted += 1
         let job = if is_ipc { WorkerJob.Ipc(hostd_transport.Conn { fd: cfd }) } else { WorkerJob.Http(hostd_transport.Conn { fd: cfd }) }
         if job_ch.try_send(move job) is .Err(_) {
             hostd_transport.NetNative.tcp_close(cfd)
         }
     }
+    accepted
 }
 
 priv fn join_workers(move ws: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.tasks.Tasks } {
@@ -259,27 +263,31 @@ priv fn serve_with_supervisor(
         let relay_task: Option<std.tasks.Task<(), std.tasks.NoError>> = if params.relay_cfg.is_some() && params.relay_link.is_some() {
             .Some(fork {
                 let r_stop = shutdown.share()
+                let r_wake = ctx.shutdown_wake.share()
                 let r_fwd = ctx.forwards.share()
                 defer std.sync.Shared.release_mutex(move r_stop)
+                defer hostd_core.release_shutdown_wake(move r_wake)
                 defer std.sync.Shared.release_mutex(move r_fwd)
                 if params.relay_cfg is .Some(rcfg) && params.relay_link is .Some(link) {
                     let target = hostd_relay_client.RelayLocalTarget { port: params.bound_port, tls_fingerprint: params.local_tls_fp.clone(), hop: params.relay_hop.clone() }
                     let mlink = hostd_relay_client.RelayLink { conn: link.conn, registration: link.registration.clone(), reader: link.reader.clone() }
-                    hostd_relay_client.run_relay_loop(rcfg, mut mlink, target, r_fwd, r_stop, params.pools.relay)
+                    hostd_relay_client.run_relay_loop(rcfg, mut mlink, target, r_fwd, r_stop, r_wake, params.pools.relay)
                 }
             })
         } else { .None }
         let bg_accept: Option<std.tasks.Task<(), std.tasks.NoError>> = if params.desktop_ipc_mode {
             .Some(fork {
                 let bg_stop = shutdown.share()
+                let bg_wake = ctx.shutdown_wake.share()
                 let bg_fwd = ctx.forwards.share()
                 defer std.sync.Shared.release_mutex(move bg_stop)
+                defer hostd_core.release_shutdown_wake(move bg_wake)
                 defer std.sync.Shared.release_mutex(move bg_fwd)
-                let wake_fd = hostd_core.SignalNative.fd()
-                while !check_shutdown_signals(params.exit_on_stdin_eof, bg_stop) {
+                while !check_shutdown_signals(params.exit_on_stdin_eof, bg_stop, bg_wake) {
                     let has_fwd = poll_and_enqueue_forwards(job_ch, bg_fwd)
-                    let mask = hostd_transport.NetNative.tcp_poll2_wake(params.listen_fd, -1, wake_fd, if has_fwd { 15 } else { 25 })
-                    if (mask & 1) != 0 { drain_accept(params.listen_fd, false, job_ch) }
+                    let mask = hostd_transport.NetNative.tcp_poll2(params.listen_fd, -1, 0)
+                    if mask > 0 && (mask & 1) != 0 && drain_accept(params.listen_fd, false, job_ch) >= 32 { continue }
+                    if hostd_core.wait_shutdown_ms(bg_stop, bg_wake, if has_fwd { 15 } else { 25 }) { break }
                 }
             })
         } else if params.desktop_fd3 && !(std.os.target() is .Windows) {
@@ -289,8 +297,7 @@ priv fn serve_with_supervisor(
                 defer std.sync.Shared.release_mutex(move fd3_stop)
                 defer hostd_http_v3.ServerContext.release(move fd3_ctx)
                 hostd_desktop_ipc.serve_desktop_connection(hostd_transport.Conn { fd: 3, is_pipe: true }, params.ipc_token, fd3_ctx)
-                fd3_stop.with_mutex { mut s => { s = true } }
-                hostd_core.SignalNative.wake()
+                hostd_core.signal_shutdown(fd3_stop, fd3_ctx.shutdown_wake)
             })
         } else { .None }
 
@@ -313,22 +320,26 @@ priv fn serve_with_supervisor(
                     }
                 } else if params.ipc_fd >= 0 {
                     while !(shutdown.with_mutex { mut s => s }) && !router.disposed {
-                        let cfd = hostd_transport.NetNative.tcp_accept(params.ipc_fd, 50)
-                        if cfd < 0 { continue }
+                        let cfd = hostd_transport.NetNative.tcp_accept(params.ipc_fd, 0)
+                        if cfd < 0 {
+                            if hostd_core.wait_shutdown_ms(shutdown, ctx.shutdown_wake, 10) { break }
+                            continue
+                        }
                         hostd_desktop_ipc.serve_desktop_v19_connection(hostd_transport.Conn { fd: cfd }, .Some(params.ipc_token.clone()), ctx, mut router)
                     }
                 }
             } else {
                 let poll_ipc = if !params.desktop_fd3 && params.ipc_fd >= 0 { params.ipc_fd } else { -1 }
-                let wake_fd = hostd_core.SignalNative.fd()
-                while !check_shutdown_signals(params.exit_on_stdin_eof, shutdown) {
+                while !check_shutdown_signals(params.exit_on_stdin_eof, shutdown, ctx.shutdown_wake) {
                     let has_fwd = poll_and_enqueue_forwards(job_ch, ctx.forwards)
-                    let mask = hostd_transport.NetNative.tcp_poll2_wake(params.listen_fd, poll_ipc, wake_fd, if has_fwd { 15 } else { 25 })
-                    if (mask & 1) != 0 { drain_accept(params.listen_fd, false, job_ch) }
-                    if poll_ipc >= 0 && (mask & 2) != 0 { drain_accept(poll_ipc, true, job_ch) }
+                    let mask = hostd_transport.NetNative.tcp_poll2(params.listen_fd, poll_ipc, 0)
+                    let hit_cap = false
+                    if mask > 0 && (mask & 1) != 0 && drain_accept(params.listen_fd, false, job_ch) >= 32 { hit_cap = true }
+                    if poll_ipc >= 0 && mask > 0 && (mask & 2) != 0 && drain_accept(poll_ipc, true, job_ch) >= 32 { hit_cap = true }
+                    if !hit_cap && hostd_core.wait_shutdown_ms(shutdown, ctx.shutdown_wake, if has_fwd { 15 } else { 25 }) { break }
                 }
             }
-            shutdown.with_mutex { mut s => { s = true } }
+            hostd_core.signal_shutdown(shutdown, ctx.shutdown_wake)
         }
         let browser_task: Option<std.tasks.Task<(), std.tasks.NoError>> = if params.open_browser {
             .Some(fork {
@@ -345,8 +356,7 @@ priv fn serve_with_supervisor(
         run_supervisor(move ctx.share(), supervisor, cfg, mut mdns)
         mdns.close()
         if ctx.computer_use is .Some(h) { h.begin_shutdown(hostd_core.now_unix_ms()) }
-        shutdown.with_mutex { mut s => { s = true } }
-        hostd_core.SignalNative.wake()
+        hostd_core.signal_shutdown(shutdown, ctx.shutdown_wake)
         std.tasks.Task.join_ok(move controller)
         match move browser_task { .Some(t) => std.tasks.Task.join_ok(move t), .None => () }
         match move cu_task { .Some(t) => std.tasks.Task.join_ok(move t), .None => () }

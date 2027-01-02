@@ -162,7 +162,7 @@ def run(args, work, profile):
     if args.bench:
         run_comparison = runpy.run_path(str(CRATES / "bench/run.py"))["compare"]
         rust = driver(work, [], env, bench=True)
-        candidate = b.build("bench.main", work / ("bench-blood" + EXE))
+        candidate = b.build("bench_runner.main", work / ("bench-blood" + EXE))
         benchmarks = run_comparison(rust, candidate, args.runs, binary=b.binary)
         variants = b.build("bench_delivery.main", work / ("bench-delivery" + EXE))
         compare_modes = runpy.run_path(str(CRATES / "bench/delivery.py"))["compare"]

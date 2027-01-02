@@ -1,6 +1,7 @@
 namespace hostd_bin
 
 priv fn push_events(p_stop: std.sync.Shared<std.sync.Mutex<bool>>,
+    p_wake: std.sync.Shared<std.sync.WaitFlag>,
     p_bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
     p_db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>, p_root: str, p_desktop: str, p_gw: str)
     needs { hostdb.Zlib, hostdb.Engine, hostd_core.FsNative, hostd_core.SignalNative, hostd_core.CryptoNative,
@@ -21,7 +22,7 @@ priv fn push_events(p_stop: std.sync.Shared<std.sync.Mutex<bool>>,
                 }
             }
         } else {
-            let _ = hostd_core.SignalNative.wait(250)
+            if hostd_core.wait_shutdown_ms(p_stop, p_wake, 250) { break }
         }
     }
 }

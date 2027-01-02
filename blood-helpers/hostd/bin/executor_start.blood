@@ -7,7 +7,7 @@ priv fn executor_start(
     binary: str, base: Vec<(str, str)>, mut children: Vec<provider_child.StreamChild>
 ) -> Result<Executor, str> needs {
     hostdb.Engine, hostdb.custody.Files, oscrypto.Native, std.sys.Process, std.sys.Clock, provider_child.Native,
-    hostd_core.FsNative, hostd_core.SignalNative, Endpoint
+    hostd_core.FsNative, Endpoint
 } {
     let bad = hostd_execd_recovery.CONFLICT
     let .Some(id) = oscrypto.uuid() else { return .Err(bad) }
@@ -65,7 +65,7 @@ priv fn executor_start(
 }
 
 priv fn bootstrap(mut child: provider_child.StreamChild, offer: hostdb.J, deadline: u64, mut scratch: Vec<u8>)
-    -> Result<hostdb.J, str> needs { provider_child.Native, std.sys.Process, std.sys.Clock, hostd_core.SignalNative } {
+    -> Result<hostdb.J, str> needs { provider_child.Native, std.sys.Process, std.sys.Clock } {
     let raw = std.bytes.of_str("${offer.serde()}\n")
     let at: u64 = 0
     let buf = std.bytes.Bytes.new()
@@ -81,7 +81,7 @@ priv fn bootstrap(mut child: provider_child.StreamChild, offer: hostdb.J, deadli
             std.sys.IoError { kind: .WouldBlock | .TimedOut, .. } => 0u64,
             _ => return .Err("Executor readiness failed."),
         }
-        if n == 0 { let _ = hostd_core.SignalNative.wait(2); continue }
+        if n == 0 { hostd_core.sleep_lending_ms(2); continue }
         buf.push_bytes(scratch[0..n])
         if buf.len() > 65536 { return .Err("Invalid executor readiness.") }
         if scratch[n - 1] == 10 {
@@ -97,13 +97,13 @@ priv fn bootstrap(mut child: provider_child.StreamChild, offer: hostdb.J, deadli
 
 priv fn authenticate_executor(mut ex: Executor, cfg: hostd_execd_recovery.ExecdClientConfig,
     j: hostd_execd_recovery.Journal, ready: hostdb.J, key: Vec<u8>, deadline: u64, mut scratch: Vec<u8>)
-    -> Result<(), str> needs { hostdb.Engine, hostdb.custody.Files, Endpoint, oscrypto.Native, hostd_core.SignalNative, std.sys.Clock } {
+    -> Result<(), str> needs { hostdb.Engine, hostdb.custody.Files, Endpoint, oscrypto.Native, std.sys.Clock } {
     let bad = hostd_execd_recovery.CONFLICT
     let challenge = hostdb.J.object()
     let verified = false
     while hostd_core.now_unix_ms() < deadline {
         let lines = executor_pump(mut ex, mut scratch)?
-        if lines.is_empty() { let _ = hostd_core.SignalNative.wait(2); continue }
+        if lines.is_empty() { hostd_core.sleep_lending_ms(2); continue }
         for line in lines {
             let .Some(msg) = hostdb.read_json(line) else { return .Err(bad) }
             if ex.expected_proof.is_empty() {

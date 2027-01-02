@@ -65,12 +65,13 @@ pub fn wordmark(mut v: ui.View<Msg>, t: poraui.theme.Theme, size: f32) {
         }
         return
     }
+    let line = if size <= 14.0 { 20.0 } else { size * (24.0 / 18.0) }
     v.row("title", ui.Box { w: .Hug, align: .Center }) { mut v =>
-        poraui.text(mut v, "name", "Pora", t, poraui.Text { face: ui.FACE_BOLD, width: .Fixed(size * 2.25), align: .Right, size })
+        poraui.text(mut v, "name", "Pora", t, poraui.Text { face: ui.FACE_BOLD, width: .Fixed(size * 2.25), align: .Right, size, line_height: line })
         v.col("separator", ui.Box { w: .Fixed(size * 0.37), h: .Fixed(size), align: .Center, pad: ui.Insets { top: size * 0.68 } }) { mut v =>
             v.col("dot", ui.Box { w: .Fixed(diameter), h: .Fixed(diameter), style: dot }) { mut _v => }
         }
-        poraui.text(mut v, "suffix", "code", t, poraui.Text { face: ui.FACE_SEMIBOLD, width: .Fixed(size * 2.45), size })
+        poraui.text(mut v, "suffix", "code", t, poraui.Text { face: ui.FACE_SEMIBOLD, width: .Fixed(size * 2.45), size, line_height: line })
     }
     v.describe_heading()
 }

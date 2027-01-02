@@ -346,3 +346,38 @@ test "statement cache handles eviction past 256 slots, concurrent busy overflow,
         assert db.int("SELECT 222", [])? == 222
     }
 }
+
+test "cached statement evicts stale slot after external ALTER TABLE so subsequent calls report input fault" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, Sqlite } {
+        let tmp = std.r#test.TempDir.with_prefix("hostdb-cache-ddl-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(tmp.path(), "state.sqlite")
+        let a = Db.open(path, READ_WRITE)?
+        defer a.close()
+        let b = Db.open(path, READ_WRITE)?
+        defer b.close()
+        a.batch("CREATE TABLE threads(id TEXT);")?
+        // Populate the statement cache on connection `a`.
+        assert !a.exists("SELECT 1 FROM threads WHERE id = ?", [.Text("t1")])?
+        // External connection mutates schema without touching `a`'s batch DDL hook.
+        b.batch("ALTER TABLE threads RENAME COLUMN id TO gone;")?
+        // First step detects schema cookie drift inside sqlite3_step (SQLITE_ERROR) and evicts the slot.
+        let first = try {
+            let _ = a.exists("SELECT 1 FROM threads WHERE id = ?", [.Text("t1")])?
+            ""
+        } catch { Fault { code, message } => "$code|$message" }
+        assert first == "SQLITE_ERROR|no such column: id"
+        // Subsequent calls recompile against the refreshed schema and surface the prepare-time offset.
+        let expected = "error|no such column: id in SELECT 1 FROM threads WHERE id = ? at offset 28"
+        for _ in 0..2 {
+            let got = try {
+                let _ = a.exists("SELECT 1 FROM threads WHERE id = ?", [.Text("t1")])?
+                ""
+            } catch { Fault { code, message } => "$code|$message" }
+            assert got == expected
+        }
+        // Restoring the schema works cleanly because the stale cached slot was evicted.
+        b.batch("ALTER TABLE threads RENAME COLUMN gone TO id; INSERT INTO threads VALUES('t1');")?
+        assert a.exists("SELECT 1 FROM threads WHERE id = ?", [.Text("t1")])?
+    }
+}
