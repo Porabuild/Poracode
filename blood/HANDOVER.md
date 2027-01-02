@@ -24,7 +24,8 @@ The desktop app, web app and `blood/libs/*` pin Blood 0.0.30 and PoraUI v0.5.0. 
 - Known gap: AppKit resets the window controls when the window title or document-edited state changes, and Blood does not re-apply the inset then. Poracode changes neither after the window opens.
 - Local tests need `BLOOD_CC="$PWD/blood/scripts/blood-cc"`, or some packages are refused. Browser tests need `blood build live.main -o ../tmp/blood/live` and both `build.py` targets.
 - Passed: `blood check`, `blood lint` (84 advice, no warnings), 8,917 guarded tests, both builds, motion parity (0 of 39 failing) and responsive parity (0 of 216 failing).
-- Not checked: window-control hover glyphs, fullscreen exit, web field drag selection by hand, Linux and Windows.
+- Not checked: window-control hover glyphs and fullscreen exit by hand, web field drag selection by hand, the Stage 2 visual kit (`kit_gate.py`), Linux and Windows.
+- Read in Blood 0.0.30's `mac/shell_mac.m` only: the titlebar container grows around the moved window controls, which keeps hover tracking on them, and the inset is re-applied after full-screen exit.
 - The full Node run on the upgrade tree had failures that also reproduced on the 0.0.28 base, mostly locator timeouts. They remain open.
 - The `news.test.mjs` release-details check failed on both trees when the desktop-fonts prompt covered a short note. The test now starts with the prompt dismissed. The overlap in the app is unchanged.
 - The masked-input check in `runtime-requests.test.mjs` failed twice early with a lost `ArrowLeft`, then passed 24 times on the upgrade tree, including with browser CPU throttling. Its cause is still open.

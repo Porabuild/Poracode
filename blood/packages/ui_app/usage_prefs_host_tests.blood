@@ -82,7 +82,7 @@ test "selected host renders reported quota windows without an empty window statu
     assert h.speak("$card/body/windows/window-0/label/name").contains("Session (5h)")
     assert h.speak("$card/body/windows/window-0/label/percent").contains("42%")
     let bar = "$card/body/windows/window-0/bar"
-    assert up_value(h, bar) == "42%"
+    assert a11y_value(h, bar) == "42%"
     let .Some(flags) = h.flags(bar) else { assert false; return }
     assert (flags & ui.READ_ONLY) != 0u8
     assert h.find("$root/scopes/host/body/quotas/status/message").is_none()

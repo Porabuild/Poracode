@@ -89,7 +89,7 @@ test "usage host scopes follow connection identity while remote clients keep the
     assert wide.find("$root/scopes/host/body/selector").is_none()
     assert !wide.speak("$root/scopes/host/head/title-row/badge/label").contains("Parent")
     assert usage_ui_providers(wide.model).len() == 1u64 && usage_ui_providers(wide.model)[0].id == "alpha"
-    assert up_value(wide, "$root/scopes/device/display/group/visibility/control/action") == "1 / 1"
+    assert a11y_value(wide, "$root/scopes/device/display/group/visibility/control/action") == "1 / 1"
     assert wide.speak("$root/scopes/host/body/tracked/rows/#0/top/text/title-row/name").contains("alpha")
 
     let compact_model = provide { std.sys.Host } { up_model(.Browser)? }
@@ -106,7 +106,7 @@ test "usage host scopes follow connection identity while remote clients keep the
     assert compact.find("$root/scopes/host/body/refresh/group/interval/number/edit").is_some()
     assert !compact.speak("$root/scopes/host/head/title-row/badge/label").contains("Parent")
     assert usage_ui_providers(compact.model).is_empty()
-    assert up_value(compact, "$root/scopes/device/display/group/visibility/control/action") == "0 / 0"
+    assert a11y_value(compact, "$root/scopes/device/display/group/visibility/control/action") == "0 / 0"
     assert compact.find("$root/scopes/host/body/tracked/empty/text").is_some()
 
     let remote_native = provide { std.sys.Host } { up_model(.Desktop)? }
@@ -115,7 +115,7 @@ test "usage host scopes follow connection identity while remote clients keep the
     let native = up_open(remote_native, 1280.0, 1600.0)
     up_initial_read(mut native, "[{\"providerId\":\"beta\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1}]")
     assert usage_ui_providers(native.model).len() == 1u64 && usage_ui_providers(native.model)[0].id == "beta"
-    assert up_value(native, "$root/scopes/device/display/group/visibility/control/action") == "1 / 1"
+    assert a11y_value(native, "$root/scopes/device/display/group/visibility/control/action") == "1 / 1"
 }
 
 test "host picker model carries the current sentinel and encoded connection identities" {

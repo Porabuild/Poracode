@@ -63,7 +63,7 @@ test "selected host keeps visibility choices available before usage and read-les
     let visibility = "$root/scopes/device/display/group/visibility/control/action"
     assert h.find(visibility).is_some()
     assert h.speak(visibility).contains("Visible in sidebar")
-    assert up_value(h, visibility) == "17 / 17"
+    assert a11y_value(h, visibility) == "17 / 17"
     assert (h.flags(visibility) ?? 0u8) & ui.DISABLED == 0u8
     assert h.speak("$root/scopes/host/body/status/message").contains("Loading usage")
     let loading_read = up_host_request(mut h)
@@ -80,7 +80,7 @@ test "selected host keeps visibility choices available before usage and read-les
     assert readless.speak("$root/scopes/host/body/status/message").contains("This connection does not have permission to read usage.")
     assert readless.model.take_usage_host_request() is .None
     let vis = "$root/scopes/device/display/group/visibility/control/action"
-    assert up_value(readless, vis) == "2 / 2"
+    assert a11y_value(readless, vis) == "2 / 2"
     assert readless.click(vis)
     readless.redraw()
     let _ = readless.settle(80)
@@ -97,7 +97,7 @@ test "selected host keeps visibility choices available before usage and read-les
     readless.redraw()
     let _ = readless.settle(60)
     readless.redraw()
-    assert up_value(readless, vis) == "1 / 2"
+    assert a11y_value(readless, vis) == "1 / 2"
 }
 
 test "selected host orders cards by local provider order and toggles collapse all" {

@@ -205,15 +205,6 @@ priv fn up_choose_option(mut h: poraui.scene.Harness<Model, Msg>, trigger: str, 
     h.redraw()
 }
 
-priv fn up_value(h: poraui.scene.Harness<Model, Msg>, path: str) -> str {
-    let .Some(node) = h.scene.a11y.node(poraui.scene.id(path)) else { return "" }
-    let bytes = h.scene.a11y.curr.name_bytes()
-    let start = node.value_at.to_u64()
-    let end = start + node.value_len.to_u64()
-    if end > bytes.len() { return "" }
-    std.text.from_utf8_slice(bytes[start..end]) ?? ""
-}
-
 priv fn up_untracked_count(h: poraui.scene.Harness<Model, Msg>) -> u64 {
     let providers = usage_ui_providers(h.model)
     let policy = state.usage_policy(h.model.connection.settings)
@@ -289,7 +280,7 @@ test "usage display preferences persist device edits and manage visibility searc
     let display = "$root/scopes/device/display/group"
     let visibility = "$display/visibility/control/action"
     assert h.speak("$display/visibility/text/title").contains("Visible in sidebar")
-    assert up_value(h, visibility) == "17 / 17"
+    assert a11y_value(h, visibility) == "17 / 17"
     assert h.speak("$display/visibility/control/action").contains("Visible in sidebar")
     assert h.flags("$display/visibility/control/action") is .Some(_)
     assert h.speak("$display/show-sidebar/toggle/action").contains("Show circles in sidebar")
@@ -365,7 +356,7 @@ test "usage display preferences persist device edits and manage visibility searc
     let _ = h.settle(60)
     h.redraw()
     assert h.find(overlay).is_none()
-    assert up_value(h, visibility) == "17 / 17"
+    assert a11y_value(h, visibility) == "17 / 17"
     assert h.model.page == .Settings && h.model.directory.active == "usage"
 
     // A failed device commit reverts the pending choice and reports failure.

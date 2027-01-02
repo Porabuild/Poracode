@@ -2,7 +2,7 @@
 
 [anomalyco/blood](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46) · `UPSTREAM(blood/unicode-properties)`
 
-Version `0.0.30` · Platforms All targets · Status Partial in 0.0.28 ([#1128](https://github.com/anomalyco/blood/issues/1128), [#11029](https://github.com/anomalyco/blood/issues/11029); combining marks via std.text.mark_kind)
+Version `0.0.30` · Platforms All targets · Status Partial since 0.0.28 ([#1128](https://github.com/anomalyco/blood/issues/1128), [#11029](https://github.com/anomalyco/blood/issues/11029); combining marks via std.text.mark_kind)
 
 [`std/text/case.blood`](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/std/text/case.blood) · [`pkg/regex/ucd/unicode16_props.blood`](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/regex/ucd/unicode16_props.blood)
 
