@@ -83,10 +83,15 @@ pub fn context_indicator(mut v: ui.View<Msg>, key: str, data: ContextIndicatorDa
     let paint=css_swatch(t)
     let over=if data.disabled {clear} else {poraui.ink(css_over(base,poraui.core.rgba32(paint.row_hover)))}
     let down=if data.disabled {clear} else {poraui.ink(css_over(base,poraui.core.rgba32(paint.row_active)))}
-    let hit=v.style(ui.Style {
-        color:.Some(clear),bg:.Some(clear),hover_bg:.Some(over),pressed_bg:.Some(down),
-        pad:ui.Insets.zero(),radius:m.context_trigger_radius
-    })
+    let target=v.scope_id().child(key).child("action")
+    let hit=if data.disabled {
+        v.style(ui.Style {
+            color:.Some(clear),bg:.Some(clear),hover_bg:.Some(clear),pressed_bg:.Some(clear),
+            pad:ui.Insets.zero(),radius:m.context_trigger_radius
+        })
+    } else {
+        v.style(navigation_feedback(mut v,target,t,clear,over,down,m.context_trigger_radius))
+    }
     v.stack(key,ui.Box {w:.Fixed(m.context_trigger_width),h:.Fixed(m.context_trigger_height)}) {mut v=>
         v.button_box("action", label, .Fill, .Fill, hit, move toggle)
         v.describe(flags,description)

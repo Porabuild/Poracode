@@ -55,6 +55,9 @@ pub fn Model.desktop_font_prompt_open(s: Model, compact_layout: bool) -> bool {
     if !f.supported || f.permanently_declined || f.dismissed || f.deferred || s.push.visible {
         return false
     }
+    if s.context_window.expanded || s.news.view.card.is_some() || s.terminal_open || s.terminal_hub_open() {
+        return false
+    }
     if f.permission == .Unknown || f.permission == .Granted || f.permission == .Denied {
         return false
     }
@@ -134,8 +137,8 @@ pub fn desktop_font_prompt_view(s: Model, mut v: ui.View<Msg>) {
     let t = floating_theme(s, page_theme(s))
     let m = s.appearance_ui.css.view().metrics
     let f = s.desktop_font_prompt.view()
-    let has_composer = s.page == .Draft || s.page == .Conversation
-    let bottom_pad = if has_composer { 160.0 } else { 16.0 }
+    let has_bottom_composer = s.page == .Conversation
+    let bottom_pad = if has_bottom_composer { 160.0 } else { 16.0 }
     let width = std.f32.min(380.0, std.f32.max(220.0, v.width() - 32.0))
     let title = s.catalog.text("Use desktop fonts?")
     let desc = s.catalog.text("Poracode can list this computer's fonts in the terminal font picker.")

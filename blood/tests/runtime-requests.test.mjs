@@ -199,6 +199,41 @@ await test("private answers use masked grapheme positions, never the clipboard, 
   });
 });
 
+await test("private answers keep pending ArrowLeft caret across an unchanged Blood frame tick", async () => {
+  await withConversation(1280, async ({ page, deliver, resolve }) => {
+    const event = requestEvent("request-questions");
+    event.payload.details.userInputForm.questions = [
+      { id: "access", question: "Short code", isSecret: true },
+    ];
+    deliver(event);
+    const input = page.locator('input[data-request][type="password"]');
+    await input.waitFor();
+    await input.focus();
+    await page.keyboard.insertText("rose🌸");
+    await page.waitForFunction(
+      () => document.querySelector("input[data-request]")?.value === "•••••",
+    );
+    // Simulate a frame redraw (e.g. pointer move / transport tick) firing after
+    // ArrowLeft moves the DOM caret but before selectionchange commits to Blood.
+    await page.evaluate(() => {
+      const el = document.querySelector("input[data-request]");
+      el.setSelectionRange(4, 4);
+      document
+        .querySelector("#surface")
+        .dispatchEvent(
+          new PointerEvent("pointermove", { bubbles: true, clientX: 20, clientY: 20 }),
+        );
+    });
+    await page.keyboard.press("Backspace");
+    await page.waitForFunction(
+      () => document.querySelector("input[data-request]")?.value === "••••",
+    );
+    const result = await resolve(() => page.keyboard.press("Enter"));
+    assert.deepEqual(result.response, { answers: { access: "ros🌸" } });
+    await input.waitFor({ state: "detached" });
+  });
+});
+
 await test("plan feedback resolves before sending and appends exactly one failed reply to the existing draft", async () => {
   await withConversation(1280, async ({ page, named, tap, deliver, prompts, resolutions }) => {
     const composer = page.locator("textarea[data-composer]").first();

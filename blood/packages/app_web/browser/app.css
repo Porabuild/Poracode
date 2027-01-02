@@ -54,6 +54,25 @@ body {
   inset: 20%;
   white-space: pre-wrap;
 }
+#poracode-boot[hidden] {
+  display: none;
+}
+#poracode-boot {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: var(--blood-window, var(--content-background));
+  color: var(--blood-ink, var(--foreground));
+}
+#poracode-boot[data-state="loading"] {
+  pointer-events: none;
+  opacity: 0;
+}
 #surface textarea {
   position: absolute;
   top: 0;
@@ -87,6 +106,16 @@ body {
 #surface input[data-search-hint]::placeholder {
   color: var(--search-placeholder);
 }
+/* Blood renders focus rings directly on its GPU/Canvas surface (including
+   navigation_feedback buttons that do not populate focus_anchor). Suppress
+   the ui.web layered fallback outline in normal color modes while preserving
+   forced-colors and no-shapes accessibility fallbacks. */
+@media (forced-colors: none) {
+  #surface :is(#access, #access-overlay):not(.no-shapes) button:focus-visible {
+    outline: none;
+  }
+}
+
 .semantic-text {
   position: absolute;
   width: 1px;

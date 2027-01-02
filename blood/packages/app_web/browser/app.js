@@ -36,6 +36,9 @@ const { dark } = appearance();
 paintBoot(dark);
 const surface = document.querySelector("#surface");
 const optionsTarget = "__TARGET__";
+// Register the SW build-version responder before async font/Wasm startup so an
+// activating service worker does not force-reload a live tab mid-pairing.
+const bootRecovery = optionsTarget === "web" ? installPwaBootRecovery() : null;
 const disconnectViewport = observeViewport(
   surface,
   window,
@@ -62,6 +65,7 @@ try {
     resolveFont,
     fontGeneration,
   });
+  bootRecovery?.finish();
   window.addEventListener("pagehide", (event) => {
     if (!event.persisted) {
       links.close();
@@ -70,7 +74,6 @@ try {
     }
   });
   if (optionsTarget === "web") {
-    installPwaBootRecovery();
     registerCanonicalServiceWorker();
   }
 } catch (error) {

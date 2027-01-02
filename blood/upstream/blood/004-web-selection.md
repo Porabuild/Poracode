@@ -23,6 +23,7 @@ Capture the browser selection after synchronous focus events have unwound. Befor
 <!-- sites -->
 
 - [`scripts/web_controls.py`](../../scripts/web_controls.py) — host defers synchronization until the DOM has established the selection.
+- [`scripts/web_controls.py`](../../scripts/web_controls.py) — preserve pending DOM caret/drag selection across unchanged Blood frames.
 
 <!-- /sites -->
 
