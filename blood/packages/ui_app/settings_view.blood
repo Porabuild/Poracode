@@ -22,7 +22,8 @@ pub enum OptionsAction {
 }
 
 /// Only the visible section owns its pending reads and draft controls.
-priv fn Model.leave_section(mut s:Model) {
+fn Model.leave_section(mut s:Model) {
+    s.settings_held=false
     s.leave_services()
     if s.directory.active=="plugins" {s.plugins.leave(mut s.connection)}
     if s.directory.active=="appearance" {s.appearance_leave()}
@@ -46,11 +47,37 @@ priv fn Model.leave_section(mut s:Model) {
     if s.directory.active=="import" {s.session_import_leave()}
 }
 
+/// The closing page is drawn from live section data, so release it after the
+/// fade. Key capture stops at once.
+fn Model.close_section(mut s:Model) {
+    s.settings_closes+=1
+    if s.reduced_motion {s.settings_closing=false;s.leave_section();return}
+    s.shortcut_settings_stop_recording()
+    s.settings_closing=true
+}
+
+pub fn Model.finish_settings_close(mut s:Model) {
+    if !s.settings_closing {return}
+    s.settings_closing=false
+    s.leave_section()
+}
+
+/// Hosts call this after stepping. Paths that bypass `Model.on` get no release
+/// timer, and some leave Settings without closing it.
+pub fn Model.settle_settings_close(mut s:Model,scene:ui.Scene<Msg>) -> bool {
+    if s.quick_drawing || s.page==.Settings {return false}
+    if s.settings_held && !s.settings_closing {s.close_section();return true}
+    if !s.settings_closing || scene.rect_of(ui.Id.root().child("surface").child("settings")).is_some() {return false}
+    s.finish_settings_close()
+    true
+}
+
 fn Model.populate_options(mut s:Model) {
     s.form.populate(s.connection,s.prefs,s.directory.active,s.local_runtime(),s.settings_windows_host())
 }
 
 priv fn Model.enter_section(mut s:Model) {
+    s.settings_held=true
     s.populate_options()
     s.enter_services()
     match s.directory.active {
@@ -108,6 +135,8 @@ pub fn Model.refresh_settings_directory(mut s:Model) {
 pub fn Model.open_options(mut s:Model,section:str,direct:bool) {
     s.close_navigation()
     if s.workflow.open { s.workflow_action(.Close) }
+    s.finish_settings_close()
+    if s.page!=.Settings && s.settings_held {s.leave_section()}
     if s.page!=.Settings {s.return_page=s.page}
     s.refresh_settings_directory()
     s.links.refresh(s.directory,s.prefs,s.catalog)
@@ -172,12 +201,11 @@ pub fn Model.options_action(mut s:Model, action:OptionsAction) {
             else if s.directory.active=="plugins" && s.plugins.market.review.is_some() {s.plugin_action(.CancelReview)}
             else if s.directory.active=="plugins" && s.plugins.expanded.is_some() {s.plugins.expanded=.None}
             else {
-                s.leave_section()
-                if !s.directory.back() {s.page=s.return_page}
-                else {s.directory.suspended=true}
+                if !s.directory.back() {s.close_section();s.page=s.return_page}
+                else {s.leave_section();s.directory.suspended=true}
             }
         }
-        .Close=>{if s.pref_owner.view().pending() {let _=s.pref_owner_flush(false)};s.leave_section();s.page=s.return_page;s.form.pick=.None}
+        .Close=>{if s.pref_owner.view().pending() {let _=s.pref_owner_flush(false)};s.close_section();s.page=s.return_page;s.form.pick=.None}
         .Pick {index,revision}=>{
             if revision==s.form.revision && index<s.form.rows.len() && !s.form.rows[index].read_only {s.form.pick=.Some(index)}
         }
@@ -307,7 +335,11 @@ priv fn options_header(s:Model,mut v:ui.View<Msg>,small:bool,root:bool) {
     }
 }
 
-pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
+/// `exit` is set while a closed page fades out over the workspace. That layer
+/// is paint only: no input, focus, semantics, shortcuts or dialogs. It uses its
+/// own keys for the parts the workspace also has.
+pub fn settings_view(s:Model,mut v:ui.View<Msg>,exit:Option<f32> = .None) {
+    let exiting=exit is .Some(_)
     let small=compact(s.surface,v.width())
     let t=if small {phone_theme(s)} else {page_theme(s)}
     let root=!s.directory.detail
@@ -316,11 +348,16 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     let sidebar=if small {v.width()} else if !s.directory.expanded || (s.surface==.Desktop && v.width()<890.0) {RAIL_WIDTH} else {SIDE_WIDTH}
     let view_width=std.f32.max(1.0,if small {v.width()} else {v.width()-sidebar})
     let glass=glass_enabled(s)
-    if glass {sidebar_backdrop(mut v,sidebar,t)}
-    v.row("settings",ui.Box { h:.Fill,style:v.style(ui.Style {bg:if glass {.None} else {.Some(poraui.ink(t.background))}}) }) { mut v =>
+    // The workspace underneath already draws the window material.
+    if glass && !exiting {sidebar_backdrop(mut v,sidebar,t)}
+    let page=ui.Style {bg:if glass {.None} else {.Some(poraui.ink(t.background))}}
+    if exit is .Some(fade) {page.overlay=true;page.blocks_input=false;page.opacity=fade;page.group_opacity=true}
+    let keys_before=v.decl.keys.len()
+    v.row("settings",ui.Box { h:.Fill,style:v.style(page) }) { mut v =>
+        if exiting {v.decorative();v.describe(ui.DISABLED,"")}
         let terminal_picker_open=terminal_picker_active(s)
         let recording_shortcut=s.directory.active=="shortcuts" && s.shortcut_settings.recording.is_some()
-        if !s.plugins.market.choosing && !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) && !thread_prefs_dialog_open(s) && !terminal_picker_open && !helper_models_overlay(s) && !archive_prefs_dialog_open(s) && !usage_prefs_overlay_open(s) && !notification_prefs_overlay_open(s) && !crew_overlay(s) && !s.tree_prefs.browser.open && !s.tree_ui.mode_picker.overlay.open && !workspaces_page_overlay_open(s) && !recording_shortcut && !s.speech_setup_overlay_open() && !session_import_overlay_open(s) {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
+        if !exiting && !s.plugins.market.choosing && !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) && !thread_prefs_dialog_open(s) && !terminal_picker_open && !helper_models_overlay(s) && !archive_prefs_dialog_open(s) && !usage_prefs_overlay_open(s) && !notification_prefs_overlay_open(s) && !crew_overlay(s) && !s.tree_prefs.browser.open && !s.tree_ui.mode_picker.overlay.open && !workspaces_page_overlay_open(s) && !recording_shortcut && !s.speech_setup_overlay_open() && !session_import_overlay_open(s) {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
         if !small || root {
             v.col("sidebar",ui.Box { h:.Fill,w:if small {.Fill} else {.Fixed(sidebar)},gap:0.0,
                 style:if small {ui.StyleId.none()} else {v.style(sidebar_style(s))},
@@ -381,7 +418,9 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
             }
         }
     }
-    if !small {sidebar_divider(s,mut v,sidebar)}
+    if exiting {v.decl.keys.truncate(keys_before)}
+    if !small {sidebar_divider(s,mut v,sidebar,exit)}
+    if exiting {return}
     if s.directory.active=="plugins" && s.plugins.market.choosing {plugin_source_picker(s,mut v)}
     else if s.form.pick is .Some(index) { choice_dialog(s,mut v,index) }
     else if s.pin_selector.open {sidebar_selector(s,mut v)}

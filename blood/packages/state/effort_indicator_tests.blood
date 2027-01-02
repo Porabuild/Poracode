@@ -20,3 +20,16 @@ test "effort bars match every scale from a single level through more than five a
         }
     }
 }
+
+test "effort bars light the same stroke however the provider spells the level" {
+    // Claude Code lists "xHigh"; a stored choice may be lower case, and the reverse.
+    for choices in [["low","medium","high","xHigh","max"],["low","medium","high","xhigh","max"]] {
+        for value in ["xhigh","xHigh"] {
+            let shown=effort_indicator(choices,value)
+            assert shown.bars==5 && shown.lit==4
+        }
+    }
+    assert effort_indicator(["NONE","none","high"],"none").lit==0
+    assert effort_indicator(["none","low","high"],"NONE").lit==0
+    assert effort_indicator(["NONE","high"],"high")==EffortIndicator {bars:1,lit:1}
+}

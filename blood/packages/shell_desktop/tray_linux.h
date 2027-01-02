@@ -166,7 +166,7 @@ uint32_t pc_tray_hotkey(uint32_t id,uint32_t code,uint32_t mods,uint32_t add) {
     return result;
 }
 uint32_t pc_tray_poll(void) {
-    if (!watcher.started || atomic_load(&watcher.failed)) return theme|8u;
+    if (!watcher.started || atomic_load(&watcher.failed)) return theme|motion_flag()|8u;
     if (atomic_exchange(&watcher.pending,0)) {
         int more=0;
         if (session) {
@@ -182,7 +182,7 @@ uint32_t pc_tray_poll(void) {
         // itself stops being readable.
         if (more) {atomic_store(&watcher.pending,1);theme_changed();}
     }
-    return theme | (connected ? 4u : 0u) | (shortcut.id && !shortcut.active ? 8u : 0u);
+    return theme | motion_flag() | (connected ? 4u : 0u) | (shortcut.id && !shortcut.active ? 8u : 0u);
 }
 static void platform_stop(void) {
     watcher_stop();

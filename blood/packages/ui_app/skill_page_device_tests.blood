@@ -17,6 +17,7 @@ test "switching the Skills destination or leaving the page fences private sugges
     m.skill_page_action(.PickDestination {id:"user"})
     let .Some(stale)=m.take_skill_device() else {assert false;return}
     m.options_action(.Close)
+    m.finish_settings_close()
     assert !m.skill_device_result(stale.epoch,stale.id,true,"[]")
     assert !m.skill_page.active && m.skill_page.suggestions.is_empty()
     m.open_options("skills",true)

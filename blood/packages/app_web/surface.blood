@@ -20,8 +20,11 @@ priv fn relayout(mut s: State, now_ns:u64) -> ui.web.FrameHeader {
 pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
     let surface = ui.web.Surface.open<ui_app.Msg>(width, height, reduced)
     surface.win.escape_keeps_pointer_focus=true
+    // ui.web maps the browser preference to .Reduced on its own.
+    surface.win.prefer(ui_app.motion_pref(reduced))
     poraui.scene.reserve_motion(mut surface.win)
     let model=ui_app.new(.Browser,true)
+    model.set_reduced_motion(reduced)
     model.mount_browser()
     let _=model.theme_viewport(width)
     model.mobile_history_activate(ui_app.compact(model.surface,width))
@@ -52,6 +55,12 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     let expanding = !s.model.composer.expanded
     let drafting = s.model.page != .Draft
     let (h, changed) = step_web_surface(mut s, now_ns, kind, mods, a, b)
+    // Browser Back, resize and shortcuts close Settings without a timer.
+    if s.model.settle_settings_close(s.surface.win) {
+        invalidate_frame(mut s)
+        h=relayout(mut s,now_ns)
+        changed=true
+    }
     // An unchanged header already contains the application labels. Never
     // append them twice, and still forward the revised wakeup deadline.
     if !changed || h.quit {return ui.web.write_header(h, mut header)}

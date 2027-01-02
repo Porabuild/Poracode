@@ -1,16 +1,9 @@
 namespace ui_app
 
 pub fn effort_name(s: Model, value: str) -> view str from { s, value } {
-    match value {
-        "low" => s.catalog.text("Low")
-        "medium" => s.catalog.text("Medium")
-        "high" => s.catalog.text("High")
-        "xhigh" => s.catalog.text("Extra High")
-        "minimal" => s.catalog.text("Minimal")
-        "auto" => s.catalog.text("Auto")
-        "" => s.catalog.text("Default")
-        _ => value
-    }
+    let label = state.known_effort_label(s.catalog, value)
+    if !label.is_empty() {return label}
+    if value.trim_view().is_empty() {s.catalog.text("Default")} else {value}
 }
 
 pub fn mode_name(s: Model, value: str) -> view str from { s, value } {

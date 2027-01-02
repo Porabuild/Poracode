@@ -25,6 +25,8 @@ test "an Electron-sized native window narrows its rail independently and the sid
         for width in [1440.0f32, 890.0, 889.0, 768.0, 767.0, 390.0, 1280.0] {
             h.input(.Resize { width, height: 844.0 })
             h.redraw()
+            let _ = h.settle(60)
+            h.redraw()
             let .Some(box) = h.find("surface/workspace/sidebar") else { assert false; return }
             assert box.w == (if width < 890.0 { 48.0 } else { 350.0 })
             assert h.find("surface/workspace/body/dock").is_none()

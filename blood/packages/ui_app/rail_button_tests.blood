@@ -143,6 +143,8 @@ test "remote access button tracks local backend and shortcut pin across expanded
     // Collapsed rail places Remote Access in middle items without Add Project.
     h.input(.Resize {width:820.0,height:800.0})
     h.redraw()
+    let _=h.settle(60)
+    h.redraw()
     assert h.find("surface/workspace/sidebar/remote-access/action").is_some()
     assert h.find("surface/workspace/sidebar/add/action").is_none()
     assert h.click("surface/workspace/sidebar/remote-access/action")

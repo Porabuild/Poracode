@@ -32,6 +32,8 @@ test "Plan toggles in either direction and closes the add menu on compact and de
         for on in [false,true] {
             h.model.media_action(.Show)
             h.redraw()
+            // A reopened menu is spoken once its entrance has begun.
+            assert h.settle(60)
             let .Some(flags)=h.flags(path) else {assert false;return}
             assert (flags & ui.SELECTABLE)!=0 && ((flags & ui.SELECTED)!=0)==on
             assert h.click(path)

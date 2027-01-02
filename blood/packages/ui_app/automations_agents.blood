@@ -10,19 +10,10 @@ fn automation_selected_agent(s: Model, kind: str) -> Option<protocol.GuiAgent> {
 }
 
 fn automation_effort_label(s: Model, value: str) -> str {
-    let canonical = protocol.effort_canonical(value)
-    match canonical {
-        "auto" => s.catalog.text("Auto").to_owned()
-        "none" => s.catalog.text("None").to_owned()
-        "minimal" => s.catalog.text("Minimal").to_owned()
-        "low" => s.catalog.text("Low").to_owned()
-        "medium" => s.catalog.text("Medium").to_owned()
-        "high" => s.catalog.text("High").to_owned()
-        "xhigh" => s.catalog.text("Extra High").to_owned()
-        "max" => s.catalog.text("Max").to_owned()
-        "ultracode" => "Ultracode"
-        _ => if value.is_empty() { s.catalog.text("Default").to_owned() } else { value.clone() }
-    }
+    let label = state.known_effort_label(s.catalog, value)
+    if !label.is_empty() { return label.to_owned() }
+    if std.text.eq_ignore_ascii_case(value.trim_view(), "ultracode") { return "Ultracode" }
+    if value.is_empty() { s.catalog.text("Default").to_owned() } else { value.clone() }
 }
 
 fn automation_model_label(s: Model, task: protocol.ScheduledTask) -> str {

@@ -148,7 +148,8 @@ priv fn tray_menu_reveal(mut t:Tray,flags:u32,linux:bool,now:u64,
 priv fn tray_tick(mut t:Tray,mut m:ui_app.Model,mut sh:ui.Window,key:str,now:u64) -> bool
     needs {Installation,ui.WindowHost} {
     let flags=Installation.tray_poll()
-    let changed=desktop_theme(mut m,flags&3)
+    let themed=desktop_theme(mut m,flags&3)
+    let changed=desktop_motion(mut m,flags) || themed
     if !t.owned {return changed}
     let reveal=tray_menu_reveal(mut t,flags,m.platform=="linux",now,
         {mut tray=>tray_rebuild(mut tray,m,if (flags&8)!=0 {""} else {key},now)},

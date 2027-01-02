@@ -188,18 +188,9 @@ pub fn Connection.model_config_label(s: Connection, catalog: Catalog, agent_kind
 }
 
 pub fn exp_effort_label(catalog: Catalog, effort: str) -> str {
-    match effort {
-        "low" => catalog.text("Low").to_owned()
-        "medium" => catalog.text("Medium").to_owned()
-        "high" => catalog.text("High").to_owned()
-        "xhigh" => catalog.text("Extra High").to_owned()
-        "minimal" => catalog.text("Minimal").to_owned()
-        "auto" => catalog.text("Auto").to_owned()
-        "none" => catalog.text("None").to_owned()
-        "max" => catalog.text("Max").to_owned()
-        "" => catalog.text("Default").to_owned()
-        _ => effort
-    }
+    let label = known_effort_label(catalog, effort)
+    if !label.is_empty() {return label.to_owned()}
+    if effort.trim_view().is_empty() {catalog.text("Default").to_owned()} else {effort.clone()}
 }
 
 pub fn candidate_config_label(catalog: Catalog, s: Connection, candidate: protocol.ExperimentCandidate) -> str {

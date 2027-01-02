@@ -357,6 +357,10 @@ pub fn Model.reconcile(mut s: Model) {
         s.reset_handoff()
         s.reset_pref_owner()
         s.reset_host_remote_ops()
+        // Release the old host's section, and void a timer still queued for it.
+        if s.settings_held {s.leave_section()}
+        s.settings_closing=false
+        s.settings_closes+=1
         s.directory=state.Directory {}
         s.pin_selector.open=false
         s.workflow = state.Workflow.new()

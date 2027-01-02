@@ -1,0 +1,18 @@
+namespace state
+
+/// The localized name of a reasoning level every picker knows, or "" so each
+/// caller keeps its own fallback.
+@budget(max_heap_allocs:0)
+pub fn known_effort_label(catalog: Catalog, value: str) -> view str from { catalog } {
+    let .Some(level)=protocol.effort_level(value) else {return ""}
+    match level {
+        .Auto=>catalog.text("Auto")
+        .Off=>catalog.text("None")
+        .Minimal=>catalog.text("Minimal")
+        .Low=>catalog.text("Low")
+        .Medium=>catalog.text("Medium")
+        .High=>catalog.text("High")
+        .ExtraHigh=>catalog.text("Extra High")
+        .Max=>catalog.text("Max")
+    }
+}
