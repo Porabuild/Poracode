@@ -229,7 +229,7 @@ pub fn owner_oauth_loop(move ctx: ServerContext)
             else { worker.grants.insert(id.clone(), move grant) }
         }
         complete_sign_ins(ctx, mut worker, now)
-        if next.is_none() { let _ = hostd_core.SignalNative.wait(50) }
+        if next.is_none() && ctx.wait_shutdown_ms(50) { break }
     }
     for id in worker.grants.keys() {
         if worker.grants.get_view(id) is .Some(g) && g.socket >= 0 { hostd_transport.NetNative.tcp_close(g.socket) }

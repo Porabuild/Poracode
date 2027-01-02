@@ -14,7 +14,10 @@ priv fn plugin_loop(move ctx: hostd_http_v3.ServerContext, bundled: str)
             }
             .None
         } }
-        let .Some(job) = next else { let _ = hostd_core.SignalNative.wait(40); continue }
+        let .Some(job) = next else {
+            if ctx.wait_shutdown_ms(40) { break }
+            continue
+        }
         if hostd_core.now_unix_ms() >= job.deadline { reply(ctx, job.id, .Err(failed("Request expired."))); continue }
         if job.procedure == "pluginAccounts" || job.procedure == "controlMcpAuthentication" {
             if bind_plugin_auth(ctx, bundled, job) is .Err(msg) { reply(ctx, job.id, .Err(invalid(msg))) }

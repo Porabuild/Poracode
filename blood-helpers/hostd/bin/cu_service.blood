@@ -85,7 +85,8 @@ priv fn serve_cu(ctx: hostd_http_v3.ServerContext, runtime: Option<CuRuntime>)
         cu.service.process_desktop(now)
         cu.service.maintain(now, !ready)
         if ready { cu.service.capture_next(now) }
-        let fd = hostd_transport.NetNative.tcp_accept(cu.listener.listen_fd, if incoming.is_empty() { 40 } else { 5 })
+        let fd = hostd_transport.NetNative.tcp_accept(cu.listener.listen_fd, 0)
+        let progressed = fd >= 0
         if fd >= 0 {
             let conn = hostd_transport.Conn { fd }
             if incoming.len() >= 8 || !conn.is_loopback() { conn.close() }
@@ -109,10 +110,12 @@ priv fn serve_cu(ctx: hostd_http_v3.ServerContext, runtime: Option<CuRuntime>)
                     }
                 },
             }
+            progressed = true
             let _ = hostd_transport.write_response(peer.conn, resp)
             peer.conn.close()
         }
         incoming = move pending
+        if !progressed && ctx.wait_shutdown_ms(if incoming.is_empty() { 40 } else { 5 }) { break }
     }
     for peer in incoming { peer.conn.close() }
     h.mcp.with_mutex { mut m => { m.stopping = true; m.revoke_all_scopes() } }

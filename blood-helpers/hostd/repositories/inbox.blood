@@ -105,7 +105,7 @@ pub fn disconnected_browser() -> DomainError {
 pub fn call_owner(
     shared: std.sync.Shared<std.sync.Mutex<RemovalsState>>,
     procedure: str, payload: hostdb.J
-) -> Result<hostdb.J, DomainError> needs { std.sys.Clock, hostd_core.SignalNative } {
+) -> Result<hostdb.J, DomainError> needs { std.sys.Clock } {
     let deadline = request_deadline(procedure, hostd_core.now_unix_ms())
     let browser = procedure == "browser-command" || procedure == "browser-state"
     let ticket = enqueue_owner(shared, procedure, payload, deadline)
@@ -125,6 +125,6 @@ pub fn call_owner(
         if hostd_core.now_unix_ms() >= deadline {
             return .Err(domain_err(504, "command_outcome_uncertain", "Supervisor did not confirm the command."))
         }
-        let _ = hostd_core.SignalNative.wait(4)
+        hostd_core.sleep_lending_ms(4)
     }
 }

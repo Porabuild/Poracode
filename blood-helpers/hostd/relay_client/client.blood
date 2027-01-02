@@ -170,6 +170,19 @@ pub fn pump_until_disconnect(
     shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
     worker_count: u64 = MAX_RELAY_WORKERS
 ) needs { std.tasks.Tasks, hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
+    let wake = hostd_core.new_shutdown_wake()
+    defer hostd_core.release_shutdown_wake(move wake)
+    pump_until_disconnect_with_wake(mut link, target, forwards, shutdown, wake, worker_count)
+}
+
+pub fn pump_until_disconnect_with_wake(
+    mut link: RelayLink,
+    target: RelayLocalTarget,
+    forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>,
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
+    shutdown_wake: std.sync.Shared<std.sync.WaitFlag>,
+    worker_count: u64 = MAX_RELAY_WORKERS
+) needs { std.tasks.Tasks, hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
     let _ = hostd_transport.NetNative.tcp_set_write_timeout(link.conn.fd, 15000)
     let _ = hostd_transport.NetNative.tcp_set_read_timeout(link.conn.fd, 50)
     let req_ch: std.sync.Channel<RelayReqJob> = std.sync.Channel.new(32)
@@ -200,14 +213,20 @@ pub fn pump_until_disconnect(
                 awaiting_pong = true
                 next_ping = now + CONTROL_HEARTBEAT_MS
             }
-            let poll_ms: i32 = if in_flight_reqs > 0 || !channels.is_empty() { 5 } else { 50 }
+            let poll_ms: u64 = if in_flight_reqs > 0 || !channels.is_empty() { 5 } else { 25 }
             let readable = if link.reader.pos < link.reader.buf.len() || link.conn.has_pending() {
                 1
             } else {
-                link.conn.wait_readable(poll_ms)
+                link.conn.wait_readable(0)
             }
             if readable < 0 { break }
-            if readable == 0 { continue }
+            if readable == 0 {
+                if hostd_core.wait_shutdown_ms(shutdown, shutdown_wake, poll_ms) {
+                    let _ = write_close_frame(link.conn, CLOSE_NORMAL, "client closed")
+                    break
+                }
+                continue
+            }
             match link.reader.read_frame(link.conn) {
                 .Timeout => continue,
                 .Closed => break,
@@ -274,24 +293,20 @@ pub fn run_relay_loop(
     target: RelayLocalTarget,
     forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>,
     shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
+    shutdown_wake: std.sync.Shared<std.sync.WaitFlag>,
     worker_count: u64 = MAX_RELAY_WORKERS
 ) needs { std.tasks.Tasks, hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
-    pump_until_disconnect(mut initial, target, forwards, shutdown, worker_count)
+    pump_until_disconnect_with_wake(mut initial, target, forwards, shutdown, shutdown_wake, worker_count)
     let delay_ms: u64 = 1000
     while !(shutdown.with_mutex { mut s => s }) {
-        let waited: u64 = 0
-        while waited < delay_ms && !(shutdown.with_mutex { mut s => s }) {
-            let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, 200)
-            waited += 200
-        }
-        if (shutdown.with_mutex { mut s => s }) { break }
+        if hostd_core.wait_shutdown_ms(shutdown, shutdown_wake, delay_ms) { break }
         match connect_and_register(cfg) {
             .Ok(next_link) => {
                 if verified_forward_origin(cfg, next_link.registration) is .Ok(orig) {
                     forwards.with_mutex { mut f => { f.origin = orig } }
                     delay_ms = 1000
                     let next_m = next_link
-                    pump_until_disconnect(mut next_m, target, forwards, shutdown, worker_count)
+                    pump_until_disconnect_with_wake(mut next_m, target, forwards, shutdown, shutdown_wake, worker_count)
                 } else {
                     next_link.conn.close()
                     delay_ms = std.num.min(delay_ms * 2, 30000u64)

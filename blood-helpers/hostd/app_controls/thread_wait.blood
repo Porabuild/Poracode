@@ -88,9 +88,10 @@ priv fn poll_threads(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIde
             if elapsed { result.set_text("note", "The wait window elapsed. Work continues. Call wait_for_thread again with the same threadIds to keep waiting.") }
             return .Ok(result)
         }
-        let delay = std.num.min(500u64, (remaining + 999999) / 1000000)
+        let delay = std.num.min(100u64, (remaining + 999999) / 1000000)
         if (env.owner is .Some(owner) && !(owner.with_mutex { mut state => state.supervisor.online }))
-            || hostd_core.SignalNative.wait(delay.to_i32()) == 1 { return .Err("The host is shutting down.") }
+            || hostd_core.SignalNative.wait(0) == 1 { return .Err("The host is shutting down.") }
+        hostd_core.sleep_lending_ms(delay)
     }
 }
 

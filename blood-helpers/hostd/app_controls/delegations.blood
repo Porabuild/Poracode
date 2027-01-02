@@ -139,7 +139,8 @@ priv fn run_action(env: AppControlsEnv, identity: McpThreadIdentity, name: str, 
             if name != "list_runs" && results.len() == 1 { return .Ok(results.lift_item(0)) }
             return .Ok(results)
         }
-        if hostd_core.SignalNative.wait(200) == 1 { return .Err("Host stopping.") }
+        if hostd_core.SignalNative.wait(0) == 1 { return .Err("Host stopping.") }
+        hostd_core.sleep_lending_ms(50)
     }
 }
 
