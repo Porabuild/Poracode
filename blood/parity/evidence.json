@@ -14257,7 +14257,7 @@
     ],
     "suites": {
       "src/renderer/components/providers/permissionModeControls.test.ts": {
-        "digest": "e4ffeca33a316399c06209af8f6fa57b9e11a3165da745ecf0a08ae9d9771e54",
+        "digest": "04363eb2b180d1284f514b581100f41ee79dcd0f01ecf33e410f7a7c8b945f09",
         "cases": [1, 2, 3, 4, 5, 7, 8, 9, 11]
       }
     }

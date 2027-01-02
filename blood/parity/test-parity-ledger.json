@@ -11949,7 +11949,7 @@
     {
       "source": "src/renderer/components/providers/permissionModeControls.test.ts",
       "domain": "src/renderer/components/providers",
-      "digest": "e4ffeca33a316399c06209af8f6fa57b9e11a3165da745ecf0a08ae9d9771e54",
+      "digest": "04363eb2b180d1284f514b581100f41ee79dcd0f01ecf33e410f7a7c8b945f09",
       "cases": [
         "switches between Auto and Trusted with a toggle by default",
         "keeps the thread's current hidden policy with its native label",
