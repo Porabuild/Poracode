@@ -37,8 +37,8 @@
     "upstream.forwarder.binary_retries_and_survives_failures": 1
   },
   "source": "852b9a9b50216d088fcb1b92b80c78f4be181424aff9685718ffcda4395fb708",
-  "reference": "eb12d8a6397f8da5130c471167f452d7431aedc5d1c1137a590e3ac0a3678f22",
-  "rust": "46347c8e7c708426d3e322648bb92bc6e2f5bdfc218e97acac7c693f960ca44a",
+  "reference": "addc4a73cf3a35a8ee030a4a2884de01c2cabc10046c4beb54c9ec5782d2fc6b",
+  "rust": "8b21fa032bfe2781d50fbf3d3abefef9931821e1ecc70b6953077c8fdc7f71b5",
   "blood": "ca80f0d9d023ff7a7ee4ef4922ce061ccc52fa7789c3988be812bad337adb277",
-  "hostd": "b094877e5d09e9d22ba45422e694f9c8a1689f44cae31994b76a498ec9dad392"
+  "hostd": "29a71c47f7c568bc3af829d3d7fb56e04a0c7a1b995fae8035e7290d2dc7f5b5"
 }

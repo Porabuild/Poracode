@@ -289,7 +289,7 @@ int32_t pc_ex_empty(pc_child *p) {
         if (!p->job_drop_at) return -1;
         int32_t absent = pc_job_absent(p->job_name);
         if (absent == 1) return joined(p->process) == 1 ? 1 : -1;
-        if (absent < 0 || GetTickCount64() >= p->job_drop_at + 500) return -1;
+        if (absent < 0 || GetTickCount64() >= p->job_drop_at + 5000) return -1;
         return 0;
     }
     int32_t ended = pc_all_ended(p->capture);

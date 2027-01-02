@@ -21,26 +21,37 @@ priv struct Snapshot {
     at: u64 = 0
 }
 
-priv fn can_retire(s: Store, item: Record) -> bool needs { Platform } {
+priv const CLASSIFY_WAIT_BUDGET_MS: u64 = 15000
+priv const CLASSIFY_RECORD_CAP_MS: u64 = 5000
+
+priv fn classify_wait_ms(now: u64, budget: u64) -> u32 {
+    if now >= budget { return 0 }
+    let remaining = budget - now
+    std.num.min(remaining, CLASSIFY_RECORD_CAP_MS).to_u32()
+}
+
+priv fn can_retire(s: Store, item: Record, wait_ms: u32) -> bool needs { Platform } {
     if rebooted(item.session, s.session) { return true }
     if !(std.os.target() is .Windows) || item.session != s.session
         || item.job != windows_job(s.root, item.exec.generation) { return false }
     provide { std.mem.Arena } {
         let job = std.ffi.CStr.from_str(item.job) catch { std.Malformed { .. } => return false }
-        Platform.reconcile(job, item.pid, std.num.parse_u64(item.ticks) ?? 0) == 1
+        Platform.reconcile(job, item.pid, std.num.parse_u64(item.ticks) ?? 0, wait_ms) == 1
     }
 }
 
 // Never signal an old PID merely because the store says it belonged to a
 // previous executor. Keep the scope unresolved until there is kernel evidence.
-priv fn classify(s: Store, streams: Streams) needs { Sqlite, Platform } fails { StoreError } {
+priv fn classify(s: Store, streams: Streams, started: u64) needs { Sqlite, Platform, std.sys.Clock } fails { StoreError } {
+    let budget = started + CLASSIFY_WAIT_BUDGET_MS
     let after: u64 = 0
     loop {
         let rows = page(s, after, 128, true)?
         for item in rows {
             after = item.exec.seq
             if streams.active.contains(lower(item.exec.generation)) || streams.unresolved.contains(lower(item.exec.generation)) { continue }
-            if can_retire(s, item) { transition(s, item.exec.generation, "retired", -1, "")? }
+            let wait_ms = classify_wait_ms(wire.milliseconds(), budget)
+            if can_retire(s, item, wait_ms) { transition(s, item.exec.generation, "retired", -1, "")? }
             else if item.state != "unresolved" { transition(s, item.exec.generation, "unresolved", -1, "kernel identity unresolved")? }
         }
         if rows.len() < 128 { break }
@@ -243,7 +254,7 @@ priv fn handle_reconcile_scope(mut d: Daemon, c: Command, now: u64)
     }
     if rec.state == "starting" || rec.state == "running" || rec.state == "exited"
         || rec.state == "retiring" || rec.state == "unresolved" {
-        if can_retire(d.store, rec) {
+        if can_retire(d.store, rec, CLASSIFY_RECORD_CAP_MS.to_u32()) {
             transition(d.store, rec.exec.generation, "retired", -1, "")?
             emit_orphan_retired_record(mut d, c.execution)
             return

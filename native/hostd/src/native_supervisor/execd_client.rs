@@ -2675,12 +2675,13 @@ impl ExecdClient {
         matches!(self.backend, ClientBackend::Execd(_))
     }
 
-    const THREAD_SCOPE_PREFIXES: [&'static str; 8] = [
+    const THREAD_SCOPE_PREFIXES: [&'static str; 9] = [
         "",
         "acp:",
         "codex:",
         "devin:",
         "muse:",
+        "muse-view:",
         "pi:",
         "claude-stream:",
         "opencode:",

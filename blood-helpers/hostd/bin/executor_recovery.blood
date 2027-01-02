@@ -67,6 +67,115 @@ priv fn recover_terminals(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx
         ex.operations.insert(id, "session:$tid")
         owner.sessions.insert("session:$tid", move s)
     }
+    retire_non_terminal_orphans(mut ex)
+}
+
+priv fn retire_non_terminal_orphans(mut ex: Executor) -> Result<(), str> {
+    if !ex.orphan_reconcile { return .Ok(()) }
+    for gid in ex.orphans.keys() {
+        let .Some(item) = ex.orphans.get_view(gid) else { continue }
+        let state = item.str_at("state") ?? ""
+        let scope = item.str_at("scopeKey") ?? ""
+        if (state == "orphaned" || state == "starting" || state == "exited" || state == "retiring")
+            && scope.contains(":") {
+            let req = hostdb.record([
+                ("operationId", item.copy_at("operationId")),
+                ("operationSeq", item.copy_at("operationSeq")),
+                ("executionGenerationId", item.copy_at("executionGenerationId")),
+                ("leaseId", item.copy_at("leaseId")),
+            ])
+            executor_enqueue(mut ex, "retire-orphan", move req)?
+        }
+    }
+    .Ok(())
+}
+
+priv fn orphan_matches_frame(item: hostdb.J, msg: hostdb.J) -> bool {
+    for field in ["operationId", "operationSeq", "leaseId"] {
+        if msg.copy_at(field).serde() != item.copy_at(field).serde() { return false }
+    }
+    true
+}
+
+priv fn orphan_proof_valid(proof: hostdb.J) -> bool {
+    if !proof.is_object() || proof.keys().len() != 4 { return false }
+    for flag in ["executorConfirmed", "kernelEmpty", "resourcesJoined", "launchEffectsFenced"] {
+        if !proof.is_true(flag) { return false }
+    }
+    true
+}
+
+priv fn orphan_thread_scopes(tid: str) -> Vec<str> {
+    [tid.clone(), "acp:$tid", "codex:$tid", "devin:$tid", "muse:$tid", "muse-view:$tid", "pi:$tid", "claude-stream:$tid", "opencode:$tid"]
+}
+
+priv fn orphan_thread_ids(scope: str) -> Vec<str> {
+    let ids = [scope.clone()]
+    for prefix in ["acp:", "codex:", "devin:", "muse:", "muse-view:", "pi:", "claude-stream:", "opencode:"] {
+        if scope.starts_with(prefix) { ids.push(scope[prefix.len()..scope.len()].clone()) }
+    }
+    ids
+}
+
+priv fn orphan_retired(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx: hostd_http_v3.ServerContext, msg: hostdb.J)
+    -> Result<(), str> needs { hostd_transport.NetNative, hostdb.Engine, hostdb.custody.Files } {
+    let bad = hostd_execd_recovery.CONFLICT
+    let id = msg.owned_at("executionGenerationId") ?? ""
+    if id.is_empty() { return .Err(bad) }
+    let proof = msg.copy_at("proof")
+    if !orphan_proof_valid(proof) { return .Err(bad) }
+    let .Some(item_view) = ex.orphans.get_view(id) else {
+        if ex.retired_orphans.get_view(id) is .Some(prev) {
+            if !orphan_matches_frame(prev.0, msg) || proof.serde() != prev.1 { return .Err(bad) }
+            return .Ok(())
+        }
+        return .Err(bad)
+    }
+    let item = item_view.to_owned()
+    if !orphan_matches_frame(item, msg) { return .Err(bad) }
+    let evidence = proof.clone()
+    evidence.set_text("executorInstanceId", ex.id)
+    evidence.set("leaseId", item.copy_at("leaseId"))
+    evidence.set("operationSeq", item.copy_at("operationSeq"))
+    let payload = hostdb.record([
+        ("operationId", item.copy_at("operationId")),
+        ("executionGenerationId", item.copy_at("executionGenerationId")),
+        ("snapshotId", ex.binding.copy_at("snapshotId")),
+        ("currentExecutorInstanceId", .Str(ex.id.clone())),
+        ("currentExecutorOpenedEpoch", ex.authority.copy_at("rootEpoch")),
+        ("currentExecutorOpenedIncarnation", .Int(ex.incarnation)),
+        ("orphan", item.clone()),
+        ("evidence", move evidence),
+    ])
+    let receipt = custody(j, "recordOrphanRetirement", move payload)?
+    if !receipt.is_true("blocked") {
+        let scope = item.owned_at("scopeKey") ?? ""
+        if ex.orphans.remove(id.clone()) is .Some(retired) {
+            ex.retired_orphans.insert(id, (move retired, proof.serde()))
+        }
+        if !scope.is_empty() {
+            let released: Vec<str> = []
+            for tid in orphan_thread_ids(scope) {
+                let query = hostdb.record([("authority", j.authority.clone()), ("scopeKeys", .strings(orphan_thread_scopes(tid)))])
+                if j.read("recoveryScopesClear", move query) is .Ok(.Bool(true)) { released.push(tid.clone()) }
+            }
+            if !released.is_empty() {
+                let _ = hostd_execd_recovery.project_retired_threads(ctx.db, ctx.bus, released)
+            }
+        }
+    }
+    .Ok(())
+}
+
+priv fn orphan_reconcile_unresolved(ex: Executor, msg: hostdb.J) -> Result<(), str> {
+    let bad = hostd_execd_recovery.CONFLICT
+    let id = msg.owned_at("executionGenerationId") ?? ""
+    if id.is_empty() || msg.str_at("state").is_none() { return .Err(bad) }
+    if ex.orphans.get_view(id) is .Some(item) {
+        if !orphan_matches_frame(item, msg) { return .Err(bad) }
+    } else if ex.retired_orphans.get_view(id) is .Some(prev) {
+        if !orphan_matches_frame(prev.0, msg) { return .Err(bad) }
+    }
     .Ok(())
 }
 

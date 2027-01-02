@@ -9,8 +9,8 @@
   },
   "summary": {
     "rustSourceFiles": 987,
-    "rustSourceLoc": 506622,
-    "rustUnitTests": 3700,
+    "rustSourceLoc": 506750,
+    "rustUnitTests": 3701,
     "rustIntegrationTests": 89,
     "cliFlags": 116,
     "helloCapabilities": 39,
@@ -20,12 +20,12 @@
     "desktopIpcNativeOps": 18,
     "desktopIpcRpcIdentifiers": 90,
     "invariants": 13,
-    "totalObligations": 4446
+    "totalObligations": 4447
   },
   "subsystems": {
     "native_supervisor": {
       "files": 542,
-      "loc": 261788
+      "loc": 261916
     },
     "app_controls": {
       "files": 91,
@@ -473,7 +473,7 @@
     }
   },
   "testsBySubsystem": {
-    "native_supervisor": 1964,
+    "native_supervisor": 1965,
     "app_controls": 186,
     "durable": 169,
     "http_v3": 105,
@@ -21616,7 +21616,7 @@
       "id": "test:unit:src/native_supervisor/execd_client/reconnect.rs:a_failed_attempt_is_shared_by_its_waiters_and_retried_later",
       "kind": "unit",
       "subsystem": "native_supervisor",
-      "source": "native/hostd/src/native_supervisor/execd_client/reconnect.rs:247",
+      "source": "native/hostd/src/native_supervisor/execd_client/reconnect.rs:248",
       "name": "a_failed_attempt_is_shared_by_its_waiters_and_retried_later",
       "status": "pending",
       "mappedTest": null,
@@ -21626,7 +21626,7 @@
       "id": "test:unit:src/native_supervisor/execd_client/reconnect.rs:attempts_never_overlap",
       "kind": "unit",
       "subsystem": "native_supervisor",
-      "source": "native/hostd/src/native_supervisor/execd_client/reconnect.rs:274",
+      "source": "native/hostd/src/native_supervisor/execd_client/reconnect.rs:275",
       "name": "attempts_never_overlap",
       "status": "pending",
       "mappedTest": null,
@@ -21636,7 +21636,7 @@
       "id": "test:unit:src/native_supervisor/execd_client/reconnect.rs:shutdown_waits_for_an_attempt_and_no_other_starts",
       "kind": "unit",
       "subsystem": "native_supervisor",
-      "source": "native/hostd/src/native_supervisor/execd_client/reconnect.rs:297",
+      "source": "native/hostd/src/native_supervisor/execd_client/reconnect.rs:298",
       "name": "shutdown_waits_for_an_attempt_and_no_other_starts",
       "status": "pending",
       "mappedTest": null,
@@ -21646,7 +21646,7 @@
       "id": "test:unit:src/native_supervisor/execd_client/reconnect.rs:a_reader_thread_never_waits_for_a_replacement",
       "kind": "unit",
       "subsystem": "native_supervisor",
-      "source": "native/hostd/src/native_supervisor/execd_client/reconnect.rs:329",
+      "source": "native/hostd/src/native_supervisor/execd_client/reconnect.rs:330",
       "name": "a_reader_thread_never_waits_for_a_replacement",
       "status": "pending",
       "mappedTest": null,
@@ -21656,7 +21656,7 @@
       "id": "test:unit:src/native_supervisor/execd_client/reconnect.rs:a_loss_is_recorded_before_the_exit_and_released_only_by_custody",
       "kind": "unit",
       "subsystem": "native_supervisor",
-      "source": "native/hostd/src/native_supervisor/execd_client/reconnect.rs:350",
+      "source": "native/hostd/src/native_supervisor/execd_client/reconnect.rs:351",
       "name": "a_loss_is_recorded_before_the_exit_and_released_only_by_custody",
       "status": "pending",
       "mappedTest": null,
@@ -21666,7 +21666,7 @@
       "id": "test:unit:src/native_supervisor/execd_client/recovery.rs:recovery_json_rejects_duplicate_nested_fields",
       "kind": "unit",
       "subsystem": "native_supervisor",
-      "source": "native/hostd/src/native_supervisor/execd_client/recovery.rs:849",
+      "source": "native/hostd/src/native_supervisor/execd_client/recovery.rs:851",
       "name": "recovery_json_rejects_duplicate_nested_fields",
       "status": "pending",
       "mappedTest": null,
@@ -21676,7 +21676,7 @@
       "id": "test:unit:src/native_supervisor/execd_client/recovery.rs:reconnect_binding_rejects_mismatches_and_redacts_key",
       "kind": "unit",
       "subsystem": "native_supervisor",
-      "source": "native/hostd/src/native_supervisor/execd_client/recovery.rs:859",
+      "source": "native/hostd/src/native_supervisor/execd_client/recovery.rs:861",
       "name": "reconnect_binding_rejects_mismatches_and_redacts_key",
       "status": "pending",
       "mappedTest": null,
@@ -21988,6 +21988,16 @@
       "subsystem": "native_supervisor",
       "source": "native/hostd/src/native_supervisor/execd_client/tests.rs:2018",
       "name": "duplicate_orphan_retired_is_idempotent_and_rejects_mismatched_proof",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "test:unit:src/native_supervisor/execd_client/tests.rs:non_terminal_orphan_retirement_covers_starting_exited_retiring_and_muse_view",
+      "kind": "unit",
+      "subsystem": "native_supervisor",
+      "source": "native/hostd/src/native_supervisor/execd_client/tests.rs:2074",
+      "name": "non_terminal_orphan_retirement_covers_starting_exited_retiring_and_muse_view",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false

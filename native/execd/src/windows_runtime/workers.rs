@@ -157,6 +157,7 @@ pub(super) fn output_thread(
                     },
                     Err(_) => Output::Error,
                 },
+                Err(_) if stop.load(Ordering::Acquire) => Output::Eof,
                 Err(e) if matches!(e.raw_os_error(), Some(109 | 232)) => Output::Eof,
                 Err(_) => Output::Error,
             };

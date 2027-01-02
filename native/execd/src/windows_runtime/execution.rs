@@ -559,6 +559,17 @@ fn run(
                     }));
                 }
             }
+            // On a forced stop (explicit close, retire-orphan, lease expiry, or
+            // shutdown), output is already discarded. Unblock `output_worker`
+            // even when retention hit its unacknowledged limit so the worker
+            // joins cleanly instead of timing out as `unresolved`.
+            if stop.load(Ordering::Acquire) {
+                output_stop.store(true, Ordering::Release);
+                notify_output_workers();
+                if let Some(t) = &output_worker {
+                    cancel(t);
+                }
+            }
         }
         let mut output_count = 0;
         if !output_eof && blocked_output.is_none() {
@@ -619,6 +630,12 @@ fn run(
                         }
                     }
                     Ok(Output::Eof) => {
+                        output_eof = true;
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected)
+                        if output_stop.load(Ordering::Acquire) =>
+                    {
                         output_eof = true;
                         break;
                     }

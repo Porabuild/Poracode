@@ -106,9 +106,47 @@ test "scheduled PowerShell scripts are data and preserve exit status" {
 test "retirement checks exact identities and prefixed scopes and fails closed" {
     assert retirement_scopes_clear(.strings(["other:t2", "prefix-t1"]), "t1")
     assert !retirement_scopes_clear(.strings(["t1"]), "t1")
+    assert !retirement_scopes_clear(.strings(["muse-view:t1"]), "t1")
     assert !retirement_scopes_clear(.strings(["worker:mode:t1"]), "t1")
     assert !retirement_scopes_clear(.Null, "t1")
     assert !retirement_scopes_clear(.Arr([.Null]), "t1")
+}
+
+test "retire_non_terminal_orphans sends retire-orphan for structured starting/exited/retiring/orphaned scopes" {
+    let auth = hostdb.record([("rootEpoch", .Int(2)), ("authorityInstanceId", .Str("a1"))])
+    let ex = Executor { root: "r1", id: "e1", migration: "m1", endpoint: "ep", authority: auth, incarnation: 1, orphan_reconcile: true }
+    let cases: [(str, i64, str, str); 6] = [
+        ("g1", 1, "pi:t-start", "starting"),
+        ("g2", 2, "muse:t-exit", "exited"),
+        ("g3", 3, "muse-view:t-retire", "retiring"),
+        ("g4", 4, "pi:t-orphan", "orphaned"),
+        ("g5", 5, "raw-terminal", "orphaned"),
+        ("g6", 6, "pi:t-unres", "unresolved"),
+    ]
+    for c in cases {
+        ex.orphans.insert(c.0.clone(), hostdb.record([
+            ("operationId", .Str(c.0.clone())),
+            ("operationSeq", .Int(c.1)),
+            ("executionGenerationId", .Str(c.0.clone())),
+            ("leaseId", .Str("lease-1")),
+            ("scopeKey", .Str(c.2.clone())),
+            ("state", .Str(c.3.clone())),
+        ]))
+    }
+    assert retire_non_terminal_orphans(mut ex).is_ok()
+    let raw = std.text.from_utf8_lossy(ex.output)
+    let count: u64 = 0
+    for line in raw.split("\n") {
+        if line.is_empty() { continue }
+        let .Some(frame) = hostdb.read_json(line) else { assert false; return }
+        assert frame.is_text("type", "retire-orphan") && frame.int_at("rootEpoch") == .Some(2) && frame.is_text("authorityInstanceId", "a1")
+        let gid = frame.str_at("executionGenerationId") ?? ""
+        assert gid == "g1" || gid == "g2" || gid == "g3" || gid == "g4"
+        count += 1
+    }
+    assert count == 4
+    let ids = orphan_thread_ids("muse-view:t-retire")
+    assert ids.len() == 2 && ids[1] == "t-retire"
 }
 
 test "executor start timeout releases only the awaited launch and keeps late retirement fenced" {

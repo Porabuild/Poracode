@@ -29,6 +29,7 @@ use uuid::Uuid;
 use workers::{Control, WriteItem, join_finished, pipe_writer_thread};
 
 const DRAIN_LIMIT: Duration = Duration::from_secs(5);
+const CLASSIFY_WAIT_BUDGET: Duration = Duration::from_secs(15);
 const IDLE_RECONNECT_GRACE: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(5);
 const MAX_DEFERRED_ACTIONS: usize = 4096;
@@ -360,7 +361,7 @@ fn queue_recovery(
 }
 
 fn classify(store: &Store, local_unresolved: &HashSet<String>) -> Result<(), ()> {
-    let deadline = Instant::now() + DRAIN_LIMIT;
+    let wait_budget = Instant::now() + CLASSIFY_WAIT_BUDGET;
     let paged = crate::protocol::protocol_version() == crate::protocol::INVENTORY_PROTOCOL_VERSION;
     let mut after = 0;
     loop {
@@ -379,7 +380,12 @@ fn classify(store: &Store, local_unresolved: &HashSet<String>) -> Result<(), ()>
             {
                 continue;
             }
-            if pty::reconcile(&record, &store.session, deadline).is_ok() {
+            let wait_deadline = crate::reconcile_decision::classify_record_wait_deadline(
+                Instant::now(),
+                wait_budget,
+                DRAIN_LIMIT,
+            );
+            if pty::reconcile_for_classify(&record, &store.session, wait_deadline).is_ok() {
                 store.transition(&record.execution.generation_id, "retired", None, true, None)?;
             } else if record.state != "unresolved" {
                 store.transition(
@@ -2454,6 +2460,13 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
             .map(|(id, _)| id.clone())
             .collect();
         for id in done {
+            // `finish_execution` queues one `retired`/`orphan-retired`/error
+            // frame when a controller completes while connected. Stop draining
+            // `done` once `pending` is full so bursts of >16 retiring orphans
+            // flush cleanly instead of overflowing `queue()` and killing execd.
+            if !ending && active.is_some() && pending.len() >= 16 {
+                break;
+            }
             let Some(mut controller) = controllers.remove(&id) else {
                 continue;
             };

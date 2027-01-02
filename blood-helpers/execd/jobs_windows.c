@@ -13,7 +13,7 @@ struct pc_job {
     // separately prevents a late completion packet from settling it twice.
     HANDLE root;
     DWORD root_pid, live, settled;
-    int terminating;
+    int terminating, capture_incomplete;
     member members[JOB_LIMIT];
 };
 
@@ -44,8 +44,14 @@ static void record(pc_job *s, DWORD pid) {
         } else {
             pc_close_handle(&process);
             InterlockedDecrement(&handle_count);
+            if (s->terminating) s->capture_incomplete = 1;
         }
-    } else if (s->live < JOB_LIMIT - 1) InterlockedDecrement(&handle_count);
+    } else if (s->live < JOB_LIMIT - 1) {
+        InterlockedDecrement(&handle_count);
+        if (s->terminating) s->capture_incomplete = 1;
+    } else if (s->terminating) {
+        s->capture_incomplete = 1;
+    }
     LeaveCriticalSection(&s->mutex);
 }
 
@@ -101,7 +107,12 @@ void pc_capture_current(pc_job *s) {
     LeaveCriticalSection(&s->mutex);
     struct { DWORD assigned, returned; ULONG_PTR ids[JOB_LIMIT]; } list;
     if (!QueryInformationJobObject(s->job, JobObjectBasicProcessIdList, &list, sizeof(list), NULL) ||
-        list.returned != list.assigned || list.returned > JOB_LIMIT) return;
+        list.returned != list.assigned || list.returned > JOB_LIMIT) {
+        EnterCriticalSection(&s->mutex);
+        s->capture_incomplete = 1;
+        LeaveCriticalSection(&s->mutex);
+        return;
+    }
     for (DWORD i = 0; i < list.returned; ++i) record(s, (DWORD)list.ids[i]);
 }
 
@@ -130,7 +141,7 @@ int32_t pc_all_ended(pc_job *s) {
     }
     if (ok == 1) {
         uint64_t captured = (uint64_t)s->settled + s->live + 1;
-        if (captured != info.TotalProcesses) ok = -2;
+        if (s->capture_incomplete || captured != info.TotalProcesses) ok = -2;
     }
     LeaveCriticalSection(&s->mutex);
     return ok;
@@ -261,7 +272,7 @@ static int pc_query_job_pids(HANDLE object, DWORD **out_pids, DWORD *out_count) 
 // job, wait for active members + ActiveProcesses == 0, and if TotalProcesses
 // exceeds pinned members due to historic exited children, close our job handle
 // and prove kernel absence (OpenJobObjectW == ERROR_FILE_NOT_FOUND) + root exit.
-int32_t pc_ex_reconcile(const char *job, uint32_t pid, uint64_t ticks) {
+int32_t pc_ex_reconcile(const char *job, uint32_t pid, uint64_t ticks, uint32_t wait_ms) {
     wchar_t *name = pc_wide(job);
     if (!name) return 0;
     HANDLE root = NULL, foreign = NULL, object = NULL;
@@ -318,9 +329,11 @@ int32_t pc_ex_reconcile(const char *job, uint32_t pid, uint64_t ticks) {
     if (!object) {
         if (GetLastError() != ERROR_FILE_NOT_FOUND || !pid || !ticks) goto done;
         if (reused || !live) { ok = 1; goto done; }
-        ok = root && WaitForSingleObject(root, 1000) == WAIT_OBJECT_0;
+        DWORD root_wait = wait_ms < 1000 ? wait_ms : 1000;
+        ok = root && WaitForSingleObject(root, root_wait) == WAIT_OBJECT_0;
         goto done;
     }
+    if (!wait_ms) goto done;
     // If reused == true, verify the foreign process is NOT inside our named job
     // before terminating the job (contradictory claim -> fail closed).
     if (reused && foreign) {
@@ -333,7 +346,13 @@ int32_t pc_ex_reconcile(const char *job, uint32_t pid, uint64_t ticks) {
         if (inside) root_in_job = 1;
         else if (live) goto done;
     }
-    if (!pc_query_job_pids(object, &job_pids, &job_pid_count)) goto done;
+    int capture_incomplete = 0;
+    if (!pc_query_job_pids(object, &job_pids, &job_pid_count)) {
+        if (reused && !foreign) goto done;
+        capture_incomplete = 1;
+        job_pids = NULL;
+        job_pid_count = 0;
+    }
     if (reused) {
         for (DWORD i = 0; i < job_pid_count; ++i) {
             if (job_pids[i] == pid) goto done;
@@ -344,24 +363,26 @@ int32_t pc_ex_reconcile(const char *job, uint32_t pid, uint64_t ticks) {
         retained = calloc(max_handles, sizeof(HANDLE));
         if (!retained) goto done;
     }
-    int root_added = 0;
-    for (DWORD i = 0; i < job_pid_count; ++i) {
-        if (root_in_job && job_pids[i] == pid) root_added = 1;
-        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, job_pids[i]);
-        BOOL member = FALSE;
-        if (!h || !IsProcessInJob(h, object, &member) || !member) {
-            pc_close_handle(&h);
-            goto done;
-        }
-        retained[used++] = h;
-    }
-    if (root_in_job && !root_added) {
+    if (root_in_job) {
         HANDLE dup = NULL;
         if (!DuplicateHandle(GetCurrentProcess(), root, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS)) goto done;
         retained[used++] = dup;
     }
+    for (DWORD i = 0; i < job_pid_count; ++i) {
+        if (root_in_job && job_pids[i] == pid) continue;
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, job_pids[i]);
+        BOOL member = FALSE;
+        if (!h || !IsProcessInJob(h, object, &member) || !member) {
+            pc_close_handle(&h);
+            // A short-lived child can exit or be reused between querying job
+            // PIDs and OpenProcess. Keep terminating and prove kernel absence.
+            capture_incomplete = 1;
+            continue;
+        }
+        retained[used++] = h;
+    }
     if (!TerminateJobObject(object, 1)) goto done;
-    ULONGLONG deadline = GetTickCount64() + 5000;
+    ULONGLONG deadline = GetTickCount64() + (ULONGLONG)wait_ms;
     for (DWORD i = 0; i < used; ++i) {
         ULONGLONG now = GetTickCount64();
         DWORD remaining = now < deadline ? (DWORD)(deadline - now) : 0;
@@ -374,7 +395,7 @@ int32_t pc_ex_reconcile(const char *job, uint32_t pid, uint64_t ticks) {
         if (GetTickCount64() >= deadline) goto done;
         Sleep(5);
     }
-    if (info.TotalProcesses == used) {
+    if (!capture_incomplete && info.TotalProcesses == used) {
         ok = 1;
         goto done;
     }

@@ -76,9 +76,9 @@ priv fn reject_request(mut d: Daemon, now: u64, recovery_error: bool) needs { Pl
     }
 }
 
-priv fn barrier(mut d: Daemon, now: u64) needs { Platform, Sqlite, oscrypto.Native } fails { StoreError } {
+priv fn barrier(mut d: Daemon, now: u64) needs { Platform, Sqlite, oscrypto.Native, std.sys.Clock } fails { StoreError } {
     if d.store.recovery { open_epoch(mut d.store, d.offered, d.incarnation)? }
-    classify(d.store, d.streams)?
+    classify(d.store, d.streams, now)?
     if d.store.recovery {
         d.snapshot = snapshot_begin(d.store, d.cfg, d.offered, d.incarnation, now)?
         let fields = "\"binding\":${d.snapshot.binding},${authority_fields(d.offered)}"
@@ -91,7 +91,7 @@ priv fn barrier(mut d: Daemon, now: u64) needs { Platform, Sqlite, oscrypto.Nati
 }
 
 priv fn connections(mut d: Daemon, mut l: Listener, now: u64) -> bool
-    needs { Channel, Sqlite, Platform, oscrypto.Native } {
+    needs { Channel, Sqlite, Platform, oscrypto.Native, std.sys.Clock } {
     let any = accept_clients(mut l, d.cfg, d.store.evidence, d.current.handle != 0, now) catch {
         Invalid.Rejected => { d.fatal = true; retire_all(mut d, now); return true }
     }

@@ -18,7 +18,7 @@ priv extern service Platform {
     fn wait(handle: i64, stdin: i32, writing: i32, timeout: i32) = "pc_ex_wait"
     fn stop(handle: i64, signal_number: i32) -> i32 = "pc_ex_stop"
     fn empty(handle: i64) -> i32 = "pc_ex_empty"
-    fn reconcile(job: std.ffi.CStr, pid: u32, ticks: u64) -> i32 = "pc_ex_reconcile"
+    fn reconcile(job: std.ffi.CStr, pid: u32, ticks: u64, wait_ms: u32) -> i32 = "pc_ex_reconcile"
     fn close(handle: i64) = "pc_ex_close"
 }
 

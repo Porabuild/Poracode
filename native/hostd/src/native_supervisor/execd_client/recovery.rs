@@ -666,10 +666,12 @@ pub(super) fn retire_non_terminal_orphans(conn: &ExecdConnection) {
             .orphans
             .values()
             .filter(|item| {
-                item["state"].as_str() == Some("orphaned")
-                    && item["scopeKey"]
-                        .as_str()
-                        .is_some_and(|scope| scope.contains(':'))
+                matches!(
+                    item["state"].as_str(),
+                    Some("orphaned" | "starting" | "exited" | "retiring")
+                ) && item["scopeKey"]
+                    .as_str()
+                    .is_some_and(|scope| scope.contains(':'))
             })
             .filter_map(|item| orphan_control_frame(conn, "retire-orphan", item))
             .collect()
@@ -711,8 +713,8 @@ pub(super) fn reconcile_scopes(
                 continue;
             }
             let kind = match item["state"].as_str() {
-                Some("orphaned") => "retire-orphan",
-                Some("unresolved" | "exited" | "retiring" | "starting") => "reconcile-scope",
+                Some("orphaned" | "starting" | "exited" | "retiring") => "retire-orphan",
+                Some("unresolved") => "reconcile-scope",
                 _ => continue,
             };
             let Some(frame) = orphan_control_frame(conn, kind, item) else {
