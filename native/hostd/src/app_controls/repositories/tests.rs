@@ -9,10 +9,11 @@ use crate::native_supervisor::NativeSupervisor;
 use crate::repositories::tests::{git, make_repository, seed_project};
 
 struct Host {
-    dir: tempfile::TempDir,
     server: AppControlsMcpServer,
     native: Arc<NativeSupervisor>,
     calls: Calls,
+    // Dropped last: Windows cannot delete a folder with open files in it.
+    dir: tempfile::TempDir,
 }
 
 impl Host {

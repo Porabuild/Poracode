@@ -6,8 +6,9 @@ use super::*;
 const NOW: &str = "2026-01-01T00:00:00.000Z";
 
 struct Host {
-    dir: tempfile::TempDir,
     db: EmbeddedDb,
+    // Dropped last: Windows cannot delete a folder with open files in it.
+    dir: tempfile::TempDir,
 }
 
 impl Host {

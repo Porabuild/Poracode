@@ -8,10 +8,11 @@ use crate::native_supervisor::mcp::native_setup::service::HostEnvironment;
 use crate::settings_authority::{SettingsAuthority, SettingsWriteOptions};
 
 struct Host {
-    _temp: tempfile::TempDir,
     root: PathBuf,
     settings: Arc<SettingsAuthority>,
     service: McpService,
+    // Dropped last: Windows cannot delete a folder with open files in it.
+    _temp: tempfile::TempDir,
 }
 
 impl Host {

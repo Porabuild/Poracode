@@ -1785,12 +1785,13 @@ mod tests {
     }
 
     struct TestHarness {
-        _temp: tempfile::TempDir,
         state_dir: PathBuf,
         driver: Arc<FakeDriver>,
         probe: Arc<FakeProbe>,
         now_ms: Arc<AtomicU64>,
         coordinator: LockedUseCoordinator,
+        // Dropped last: Windows cannot delete a folder with open files in it.
+        _temp: tempfile::TempDir,
     }
 
     impl TestHarness {

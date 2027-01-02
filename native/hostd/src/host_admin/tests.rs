@@ -259,10 +259,11 @@ fn stopping_a_session_requires_confirmed_retirement() {
 }
 
 struct TestFixture {
-    _dir: TempDir,
     service: HostAdminService,
     auth: Arc<AuthStore>,
     db: Arc<EmbeddedDb>,
+    // Dropped last: Windows cannot delete a folder with open files in it.
+    _dir: TempDir,
 }
 
 fn seal_mcp(service: &HostAdminService, server: &Map<String, Value>) -> Result<Value, String> {

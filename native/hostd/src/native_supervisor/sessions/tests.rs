@@ -1250,7 +1250,6 @@ impl ProviderBackend for MockBackend {
 
 #[allow(dead_code)]
 struct Harness {
-    _dir: TempDir,
     db: Arc<EmbeddedDb>,
     events: Arc<EventBus>,
     scrollback: Arc<TerminalScrollbackPersistence<EmbeddedDb>>,
@@ -1258,6 +1257,8 @@ struct Harness {
     backend: Arc<MockBackend>,
     service: ThreadSessionService,
     rx: Receiver<BusMessage>,
+    // Dropped last: Windows cannot delete a folder with open files in it.
+    _dir: TempDir,
 }
 
 #[test]

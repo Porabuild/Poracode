@@ -7,8 +7,9 @@ use crate::db::EmbeddedDb;
 use crate::events::EventBus;
 
 struct Fixture {
-    dir: tempfile::TempDir,
     plugins: SkillsPluginsService,
+    // Dropped last: Windows cannot delete a folder with open files in it.
+    dir: tempfile::TempDir,
 }
 
 /// A user plugin whose one server is a closed loopback port: no request leaves

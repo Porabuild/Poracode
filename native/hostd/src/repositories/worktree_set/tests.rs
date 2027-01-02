@@ -10,11 +10,12 @@ use super::*;
 const PROJECT: &str = "acme-workspace";
 
 struct Host {
-    dir: tempfile::TempDir,
     db: Arc<EmbeddedDb>,
     repositories: Arc<Repositories>,
     git: Arc<GitWorkspaceService>,
     set: WorktreeSet,
+    // Dropped last: Windows cannot delete a folder with open files in it.
+    dir: tempfile::TempDir,
 }
 
 impl Host {

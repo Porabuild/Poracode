@@ -77,7 +77,8 @@ fn project_notes_storage_failures_are_sanitized() {
     assert_eq!(state.events.current_seq(), 0);
 }
 
-fn state_with_auth() -> (ServerState, Arc<AuthStore>, String) {
+/// Bind the folder first, so it is deleted after the state has closed its files.
+fn state_with_auth() -> (tempfile::TempDir, ServerState, Arc<AuthStore>, String) {
     let dir = tempfile::tempdir().expect("tempdir");
     let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
     let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
@@ -86,9 +87,7 @@ fn state_with_auth() -> (ServerState, Arc<AuthStore>, String) {
         .expect("exchange");
     let access = grant["accessToken"].as_str().expect("access").to_owned();
     let state = ServerState::new("owner-gen".to_owned(), json!({})).with_auth(Arc::clone(&auth));
-    // Leak the tempdir so the auth file stays valid for the test.
-    std::mem::forget(dir);
-    (state, auth, access)
+    (dir, state, auth, access)
 }
 
 fn v1_request(method: &str, path: &str, access: &str) -> Request {
@@ -224,7 +223,7 @@ fn v1_project_writes_require_the_project_scope() {
 fn v1_schedules_need_terminal_access_for_any_spelling_of_a_shell_action() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
-    let (state, auth, access) = state_with_auth();
+    let (_dir, state, auth, access) = state_with_auth();
     let state = state.with_db(Arc::clone(&db));
     let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
     let scopes = ["session:read".to_owned(), "session:operate".to_owned()];
@@ -987,7 +986,7 @@ fn unauthenticated_api_is_401() {
 
 #[test]
 fn supervisor_rpc_requires_operate_auth_and_a_configured_bridge() {
-    let (state, _auth, access) = state_with_auth();
+    let (_dir, state, _auth, access) = state_with_auth();
     let authorized = |body: &str| {
         let head = format!(
             "POST /api/v1/supervisor/rpc HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {access}\r\nContent-Length: {}\r\n\r\n",
@@ -1020,7 +1019,7 @@ fn supervisor_rpc_requires_operate_auth_and_a_configured_bridge() {
 
 #[test]
 fn supervisor_rpc_refuses_a_token_without_every_operator_scope() {
-    let (state, auth, _access) = state_with_auth();
+    let (_dir, state, auth, _access) = state_with_auth();
     let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
     let scopes = ["session:read".to_owned(), "session:operate".to_owned()];
     let grant = auth
@@ -1082,7 +1081,7 @@ fn percent_decoding_handles_traversal_segments() {
 
 #[test]
 fn plain_loopback_sockets_use_the_public_snapshot_stream_even_for_operators() {
-    let (state, auth, access) = state_with_auth();
+    let (_dir, state, auth, access) = state_with_auth();
     for (local, origin, expected) in [
         (false, false, false),
         (true, false, true),
@@ -1111,7 +1110,7 @@ fn plain_loopback_sockets_use_the_public_snapshot_stream_even_for_operators() {
 
 #[test]
 fn relay_upgrade_accepts_only_the_declared_version_and_uuid_v4() {
-    let (state, auth, access) = state_with_auth();
+    let (_dir, state, auth, access) = state_with_auth();
     let nonce = "00000000-0000-4000-8000-000000000001";
     for (param, expected) in [
         (format!("v1.{nonce}"), Some(nonce)),
@@ -1134,7 +1133,7 @@ fn relay_upgrade_accepts_only_the_declared_version_and_uuid_v4() {
 
 #[test]
 fn relayed_upgrade_requires_the_host_hop_and_a_single_use_remote_ticket() {
-    let (state, auth, access) = state_with_auth();
+    let (_dir, state, auth, access) = state_with_auth();
     let (ticket, _) = auth.issue_ws_ticket(&access).expect("ticket");
     let mut request = ws_request(&ticket, &[]);
     request.query.push(("desktopInternal".into(), "1".into()));
@@ -1159,7 +1158,7 @@ fn relayed_upgrade_requires_the_host_hop_and_a_single_use_remote_ticket() {
 
 #[test]
 fn ws_validation_precedes_ticket_consumption() {
-    let (state, auth, access) = state_with_auth();
+    let (_dir, state, auth, access) = state_with_auth();
     let (ticket, _) = auth.issue_ws_ticket(&access).expect("ticket");
 
     // Missing Sec-WebSocket-Key: 400, and the ticket must survive.
@@ -1194,7 +1193,7 @@ fn ws_validation_precedes_ticket_consumption() {
 
 #[test]
 fn ws_missing_upgrade_headers_are_400() {
-    let (state, _, access) = state_with_auth();
+    let (_dir, state, _, access) = state_with_auth();
     let ticket = {
         let auth = state.auth.clone().expect("auth attached");
         auth.issue_ws_ticket(&access).expect("ticket").0
@@ -1214,7 +1213,7 @@ fn ws_missing_upgrade_headers_are_400() {
 
 #[test]
 fn ws_at_capacity_refuses_503_without_consuming_ticket() {
-    let (state, auth, access) = state_with_auth();
+    let (_dir, state, auth, access) = state_with_auth();
     let (ticket, _) = auth.issue_ws_ticket(&access).expect("ticket");
     state.ws_active.store(MAX_WS_HANDLERS, Ordering::SeqCst);
     let full = ws_request(&ticket, &[]);
@@ -1242,7 +1241,7 @@ fn ws_at_capacity_refuses_503_without_consuming_ticket() {
 
 #[test]
 fn ws_capacity_is_reserved_atomically_and_released_on_drop() {
-    let (state, auth, access) = state_with_auth();
+    let (_dir, state, auth, access) = state_with_auth();
     let mut upgrades = Vec::new();
     for _ in 0..MAX_WS_HANDLERS {
         let (ticket, _) = auth.issue_ws_ticket(&access).expect("ticket");
@@ -1288,7 +1287,7 @@ fn ws_capacity_is_reserved_atomically_and_released_on_drop() {
 
 #[test]
 fn ws_bearer_without_ticket_is_rejected() {
-    let (state, _, access) = state_with_auth();
+    let (_dir, state, _, access) = state_with_auth();
     let head = format!(
         "GET /ws HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {access}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
     );
@@ -1304,7 +1303,7 @@ fn ws_bearer_without_ticket_is_rejected() {
 
 #[test]
 fn ws_revoked_session_invalidates_ticket_and_sets_ws_revocation_latch() {
-    let (state, auth, access) = state_with_auth();
+    let (_dir, state, auth, access) = state_with_auth();
     let session_id = auth
         .authenticate(&access, &["session:read"])
         .expect("session")
@@ -1743,7 +1742,7 @@ fn a_proxied_upload_gets_the_childs_cap_after_the_parent_is_authenticated() {
     assert_eq!(limit(&format!("{proxy}/api/git/call")), None);
     assert_eq!(limit(&format!("{proxy}/../api/files/attachment")), None);
 
-    let (state, auth, access) = state_with_auth();
+    let (_dir, state, auth, access) = state_with_auth();
     let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
     let reader = auth
         .exchange_pairing(&pairing, Some(&["session:read".to_owned()]), None)
@@ -1778,7 +1777,7 @@ fn a_proxied_upload_gets_the_childs_cap_after_the_parent_is_authenticated() {
 
 #[test]
 fn a_large_body_is_not_read_before_its_sender_is_authenticated() {
-    let (state, auth, access) = state_with_auth();
+    let (_dir, state, auth, access) = state_with_auth();
     let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
     let reader = auth
         .exchange_pairing(&pairing, Some(&["session:read".to_owned()]), None)
@@ -2054,7 +2053,7 @@ fn oauth_token_validates_pairing_client_metadata_before_burning_the_credential()
 
 #[test]
 fn supervisor_sessions_route_lists_live_sessions_and_requires_auth() {
-    let (state, _auth, access) = state_with_auth();
+    let (_dir, state, _auth, access) = state_with_auth();
     let sessions = Arc::new(SupervisorSessionRegistry::new());
     sessions
         .register(poracode_supervisor::SupervisorSessionRegistration {
@@ -2103,7 +2102,7 @@ fn supervisor_sessions_route_lists_live_sessions_and_requires_auth() {
     assert_eq!(body["sessions"][0]["startedAtMs"], json!(1_000), "{body}");
 
     // Without an attached registry the route is unavailable, not empty.
-    let (bare, _bare_auth, bare_access) = state_with_auth();
+    let (_bare_dir, bare, _bare_auth, bare_access) = state_with_auth();
     let response = api_dispatch(
         &v1_request("GET", "/api/v1/supervisor/sessions", &bare_access),
         &bare,
@@ -2126,7 +2125,7 @@ fn supervisor_plan_route_resolves_class1_class2_and_class3_providers() {
     }]);
     let dispatcher =
         ProviderRuntimeDispatcher::from_manifests_json(&manifests.to_string()).expect("dispatch");
-    let (state, _auth, access) = state_with_auth();
+    let (_dir, state, _auth, access) = state_with_auth();
     let state = state.with_provider_dispatcher(Arc::new(dispatcher));
     let plan_for = |provider_id: &str| {
         api_dispatch(
@@ -3328,7 +3327,7 @@ fn a_media_stream_ends_with_its_grant() {
 
 #[test]
 fn one_client_cannot_hold_every_socket_or_request_slot() {
-    let (state, auth, access) = state_with_auth();
+    let (_dir, state, auth, access) = state_with_auth();
     let upgrade = || {
         let (ticket, _) = auth.issue_ws_ticket(&access).expect("ticket");
         dispatch_ws(&state, &ws_request(&ticket, &[]))

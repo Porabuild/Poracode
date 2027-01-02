@@ -26,6 +26,7 @@ import { basename, delimiter, dirname, join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { localCargoEnv, withHeavyGate } from "./heavy-run-gate.mjs";
 import { pruneStaleNativeBuild, seedNativeBuild } from "./lib/native-build-seed.mjs";
+import { withTestTemp } from "./lib/test-temp.mjs";
 import { changeBase, collectChanges, gitRoot, runCommand, UsageError } from "./test-local.mjs";
 
 const VITEST_ENTRY = ["node_modules", "vitest", "vitest.mjs"];
@@ -965,7 +966,9 @@ export async function executePlan(root, plan, bunBin) {
         if (clippyCode !== 0) return clippyCode;
 
         const testCode = await runStep(`cargo test (${plan.rust.packages.join(", ")})`, () =>
-          runCommand("cargo", ["test", "--locked", ...pkgArgs], { cwd: nativeDir, env: cargoEnv }),
+          withTestTemp(cargoEnv, (env) =>
+            runCommand("cargo", ["test", "--locked", ...pkgArgs], { cwd: nativeDir, env }),
+          ),
         );
         if (testCode !== 0) return testCode;
       } else if (plan.rust.checkFallbackPackage) {
@@ -978,10 +981,12 @@ export async function executePlan(root, plan, bunBin) {
 
       if (plan.rust.qualityTests) {
         const qualityCode = await runStep("cargo test (native/quality)", () =>
-          runCommand("cargo", ["test", "--locked", "--manifest-path", "quality/Cargo.toml"], {
-            cwd: nativeDir,
-            env: cargoEnv,
-          }),
+          withTestTemp(cargoEnv, (env) =>
+            runCommand("cargo", ["test", "--locked", "--manifest-path", "quality/Cargo.toml"], {
+              cwd: nativeDir,
+              env,
+            }),
+          ),
         );
         if (qualityCode !== 0) return qualityCode;
       }
