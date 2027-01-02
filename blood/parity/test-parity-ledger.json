@@ -867,9 +867,17 @@
         "does not let a stalled restore evaluation delay the captured result",
         "adds and removes the persistent session visibility style"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-cdp-and-vision-pure"],
+        "2": ["desktop-browser-cdp-and-vision-pure"],
+        "3": ["desktop-browser-cdp-and-vision-pure"],
+        "4": ["desktop-browser-cdp-and-vision-pure"],
+        "5": ["desktop-browser-cdp-and-vision-pure"],
+        "6": ["desktop-browser-cdp-and-vision-pure"],
+        "7": ["desktop-browser-cdp-and-vision-pure"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser-host/external/ChromeBridgeServer.shutdown.test.ts",
@@ -905,9 +913,24 @@
         "returns null bootstrap when getChatBootstrap declines (e.g. non-plain-http listener)",
         "keeps the pairing file and native-host entry private and removes the entry on shutdown"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-chrome-external-bridge-partial"],
+        "2": ["desktop-chrome-external-bridge-partial"],
+        "3": ["desktop-chrome-external-bridge-partial"],
+        "4": ["desktop-chrome-external-bridge-partial"],
+        "5": ["desktop-chrome-external-bridge-partial"],
+        "6": ["desktop-chrome-external-bridge-partial"],
+        "7": ["desktop-chrome-external-bridge-partial"],
+        "8": ["desktop-chrome-external-bridge-partial"],
+        "9": ["desktop-chrome-external-bridge-partial"],
+        "10": ["desktop-chrome-external-bridge-partial"],
+        "11": ["desktop-chrome-external-bridge-partial"],
+        "12": ["desktop-chrome-external-bridge-partial"],
+        "13": ["desktop-chrome-external-bridge-partial"],
+        "14": ["desktop-chrome-external-bridge-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser-host/external/ChromeMcpIngress.test.ts",
@@ -925,9 +948,20 @@
         "binds Chrome calls to the granted identity and revokes the token on close",
         "does not activate or show a tab after the grant closes during attachment"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-chrome-external-bridge-partial"],
+        "2": ["desktop-chrome-external-bridge-partial"],
+        "3": ["desktop-chrome-external-bridge-partial"],
+        "4": ["desktop-chrome-external-bridge-partial"],
+        "5": ["desktop-chrome-external-bridge-partial"],
+        "6": ["desktop-chrome-external-bridge-partial"],
+        "7": ["desktop-chrome-external-bridge-partial"],
+        "8": ["desktop-chrome-external-bridge-partial"],
+        "9": ["desktop-chrome-external-bridge-partial"],
+        "10": ["desktop-chrome-external-bridge-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser-host/external/ExternalChromeConnection.test.ts",
@@ -956,9 +990,31 @@
         "exposes a CdpSession that routes send() through the connection",
         "parses each frame once and forwards only frames the CDP relay does not consume"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-chrome-external-bridge-partial"],
+        "2": ["desktop-chrome-external-bridge-partial"],
+        "3": ["desktop-chrome-external-bridge-partial"],
+        "4": ["desktop-chrome-external-bridge-partial"],
+        "5": ["desktop-chrome-external-bridge-partial"],
+        "6": ["desktop-chrome-external-bridge-partial"],
+        "7": ["desktop-chrome-external-bridge-partial"],
+        "8": ["desktop-chrome-external-bridge-partial"],
+        "9": ["desktop-chrome-external-bridge-partial"],
+        "10": ["desktop-chrome-external-bridge-partial"],
+        "11": ["desktop-chrome-external-bridge-partial"],
+        "12": ["desktop-chrome-external-bridge-partial"],
+        "13": ["desktop-chrome-external-bridge-partial"],
+        "14": ["desktop-chrome-external-bridge-partial"],
+        "15": ["desktop-chrome-external-bridge-partial"],
+        "16": ["desktop-chrome-external-bridge-partial"],
+        "17": ["desktop-chrome-external-bridge-partial"],
+        "18": ["desktop-chrome-external-bridge-partial"],
+        "19": ["desktop-chrome-external-bridge-partial"],
+        "20": ["desktop-chrome-external-bridge-partial"],
+        "21": ["desktop-chrome-external-bridge-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser-host/external/chromeBridgeHandshake.test.ts",
@@ -969,9 +1025,13 @@
         "gives an impostor that holds the real bridge's port entry nothing to act on",
         "leaves an older app on the preferred port for the bridge the native host knows"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-chrome-external-bridge-partial"],
+        "2": ["desktop-chrome-external-bridge-partial"],
+        "3": ["desktop-chrome-external-bridge-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser-host/external/chromeTools.test.ts",
@@ -987,9 +1047,18 @@
         "hides prior thread cursor across threads, does not leak active session on failed enable(tabId), and skips cursor eval when already detached",
         "does not detach if another session activates or attachment switches while disable hides the cursor"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-chrome-external-bridge-partial"],
+        "2": ["desktop-chrome-external-bridge-partial"],
+        "3": ["desktop-chrome-external-bridge-partial"],
+        "4": ["desktop-chrome-external-bridge-partial"],
+        "5": ["desktop-chrome-external-bridge-partial"],
+        "6": ["desktop-chrome-external-bridge-partial"],
+        "7": ["desktop-chrome-external-bridge-partial"],
+        "8": ["desktop-chrome-external-bridge-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser-host/pageDriver.test.ts",
@@ -999,9 +1068,12 @@
         "replaces the previous unversioned driver and executes in one browser round trip",
         "rejects a detached target even when its id can be reused by a replacement"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-cdp-and-vision-pure"],
+        "2": ["desktop-browser-cdp-and-vision-pure"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser-host/tabScreencast.test.ts",
@@ -1015,9 +1087,16 @@
         "restarts for every watcher when the debugger reattached unnoticed",
         "tells the other watchers when a restart fails"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-cdp-and-vision-pure"],
+        "2": ["desktop-browser-cdp-and-vision-pure"],
+        "3": ["desktop-browser-cdp-and-vision-pure"],
+        "4": ["desktop-browser-cdp-and-vision-pure"],
+        "5": ["desktop-browser-cdp-and-vision-pure"],
+        "6": ["desktop-browser-cdp-and-vision-pure"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/BrowserCredentialStore.test.ts",
@@ -1041,9 +1120,26 @@
         "serializes concurrent saves without exposing uncommitted metadata or losing entries",
         "refuses invalid persisted credentials without replacing their bytes"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-credentials-downloads-partial"],
+        "2": ["desktop-browser-credentials-downloads-partial"],
+        "3": ["desktop-browser-credentials-downloads-partial"],
+        "4": ["desktop-browser-credentials-downloads-partial"],
+        "5": ["desktop-browser-credentials-downloads-partial"],
+        "6": ["desktop-browser-credentials-downloads-partial"],
+        "7": ["desktop-browser-credentials-downloads-partial"],
+        "8": ["desktop-browser-credentials-downloads-partial"],
+        "9": ["desktop-browser-credentials-downloads-partial"],
+        "10": ["desktop-browser-credentials-downloads-partial"],
+        "11": ["desktop-browser-credentials-downloads-partial"],
+        "12": ["desktop-browser-credentials-downloads-partial"],
+        "13": ["desktop-browser-credentials-downloads-partial"],
+        "14": ["desktop-browser-credentials-downloads-partial"],
+        "15": ["desktop-browser-credentials-downloads-partial"],
+        "16": ["desktop-browser-credentials-downloads-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/BrowserDownloadManager.test.ts",
@@ -1059,9 +1155,18 @@
         "never rewrites malformed persisted history",
         "removes terminal history without deleting the file"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-credentials-downloads-partial"],
+        "2": ["desktop-browser-credentials-downloads-partial"],
+        "3": ["desktop-browser-credentials-downloads-partial"],
+        "4": ["desktop-browser-credentials-downloads-partial"],
+        "5": ["desktop-browser-credentials-downloads-partial"],
+        "6": ["desktop-browser-credentials-downloads-partial"],
+        "7": ["desktop-browser-credentials-downloads-partial"],
+        "8": ["desktop-browser-credentials-downloads-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/BrowserLoginCaptureCoordinator.test.ts",
@@ -1081,9 +1186,22 @@
         "keeps a confirmed tab only on accepted handoff (%s)",
         "requires the same account and amounts after confirmation"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-usage-login-partial"],
+        "2": ["desktop-usage-login-partial"],
+        "3": ["desktop-usage-login-partial"],
+        "4": ["desktop-usage-login-partial"],
+        "5": ["desktop-usage-login-partial"],
+        "6": ["desktop-usage-login-partial"],
+        "7": ["desktop-usage-login-partial"],
+        "8": ["desktop-usage-login-partial"],
+        "9": ["desktop-usage-login-partial"],
+        "10": ["desktop-usage-login-partial"],
+        "11": ["desktop-usage-login-partial"],
+        "12": ["desktop-usage-login-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/BrowserMcpIngress.test.ts",
@@ -1097,9 +1215,16 @@
         "cancels admitted work and rejects partial requests when a grant closes or the ingress stops",
         "does not navigate after %s while a tab is becoming ready"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-mcp-ingress-partial"],
+        "2": ["desktop-browser-mcp-ingress-partial"],
+        "3": ["desktop-browser-mcp-ingress-partial"],
+        "4": ["desktop-browser-mcp-ingress-partial"],
+        "5": ["desktop-browser-mcp-ingress-partial"],
+        "6": ["desktop-browser-mcp-ingress-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/BrowserPanelManager.test.ts",
@@ -1131,9 +1256,34 @@
         "moves ungrouped tabs into the target tab's group",
         "removes a tab from its group when moved beside an ungrouped tab"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-tabs-panel-partial"],
+        "2": ["desktop-browser-tabs-panel-partial"],
+        "3": ["desktop-browser-tabs-panel-partial"],
+        "4": ["desktop-browser-tabs-panel-partial"],
+        "5": ["desktop-browser-tabs-panel-partial"],
+        "6": ["desktop-browser-tabs-panel-partial"],
+        "7": ["desktop-browser-tabs-panel-partial"],
+        "8": ["desktop-browser-tabs-panel-partial"],
+        "9": ["desktop-browser-tabs-panel-partial"],
+        "10": ["desktop-browser-tabs-panel-partial"],
+        "11": ["desktop-browser-tabs-panel-partial"],
+        "12": ["desktop-browser-tabs-panel-partial"],
+        "13": ["desktop-browser-tabs-panel-partial"],
+        "14": ["desktop-browser-tabs-panel-partial"],
+        "15": ["desktop-browser-tabs-panel-partial"],
+        "16": ["desktop-browser-tabs-panel-partial"],
+        "17": ["desktop-browser-tabs-panel-partial"],
+        "18": ["desktop-browser-tabs-panel-partial"],
+        "19": ["desktop-browser-tabs-panel-partial"],
+        "20": ["desktop-browser-tabs-panel-partial"],
+        "21": ["desktop-browser-tabs-panel-partial"],
+        "22": ["desktop-browser-tabs-panel-partial"],
+        "23": ["desktop-browser-tabs-panel-partial"],
+        "24": ["desktop-browser-tabs-panel-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/BrowserTab.test.ts",
@@ -1156,9 +1306,25 @@
         "does not navigate when the bracket key is pressed without a modifier",
         "does not navigate on shifted bracket chords"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-tabs-panel-partial"],
+        "2": ["desktop-browser-tabs-panel-partial"],
+        "3": ["desktop-browser-tabs-panel-partial"],
+        "4": ["desktop-browser-tabs-panel-partial"],
+        "5": ["desktop-browser-tabs-panel-partial"],
+        "6": ["desktop-browser-tabs-panel-partial"],
+        "7": ["desktop-browser-tabs-panel-partial"],
+        "8": ["desktop-browser-tabs-panel-partial"],
+        "9": ["desktop-browser-tabs-panel-partial"],
+        "10": ["desktop-browser-tabs-panel-partial"],
+        "11": ["desktop-browser-tabs-panel-partial"],
+        "12": ["desktop-browser-tabs-panel-partial"],
+        "13": ["desktop-browser-tabs-panel-partial"],
+        "14": ["desktop-browser-tabs-panel-partial"],
+        "15": ["desktop-browser-tabs-panel-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/ChromiumImportService.native.test.ts",
@@ -1192,9 +1358,21 @@
         "rejects path-like source IDs instead of resolving caller-controlled paths",
         "reports database errors cleanly when the native hostdb-writer binary fails"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-chromium-import-service-partial"],
+        "2": ["desktop-browser-chromium-import-service-partial"],
+        "3": ["desktop-browser-chromium-import-service-partial"],
+        "4": ["desktop-browser-chromium-import-service-partial"],
+        "5": ["desktop-browser-chromium-import-service-partial"],
+        "6": ["desktop-browser-chromium-import-service-partial"],
+        "7": ["desktop-browser-chromium-import-service-partial"],
+        "8": ["desktop-browser-chromium-import-service-partial"],
+        "9": ["desktop-browser-chromium-import-service-partial"],
+        "10": ["desktop-browser-chromium-import-service-partial"],
+        "11": ["desktop-browser-chromium-import-service-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/agentVisionFeed.test.ts",
@@ -1208,9 +1386,16 @@
         "resumes the screencast after the debugger detached between reads",
         "never answers a failed capture with a picture from an earlier activity"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-cdp-and-vision-pure"],
+        "2": ["desktop-browser-cdp-and-vision-pure"],
+        "3": ["desktop-browser-cdp-and-vision-pure"],
+        "4": ["desktop-browser-cdp-and-vision-pure"],
+        "5": ["desktop-browser-cdp-and-vision-pure"],
+        "6": ["desktop-browser-cdp-and-vision-pure"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/browserBookmarks.test.ts",
@@ -1223,9 +1408,15 @@
         "persists across instances",
         "toggles and persists bar visibility"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-bookmarks"],
+        "2": ["desktop-browser-bookmarks"],
+        "3": ["desktop-browser-bookmarks"],
+        "4": ["desktop-browser-bookmarks"],
+        "5": ["desktop-browser-bookmarks"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/browserCaptureGeometry.test.ts",
@@ -1236,9 +1427,13 @@
         "composes page zoom with a panned and scaled mobile viewport",
         "keeps fractional edges and crops offscreen parts"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-pure-policy-and-preview"],
+        "2": ["desktop-browser-pure-policy-and-preview"],
+        "3": ["desktop-browser-pure-policy-and-preview"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/browserHistory.test.ts",
@@ -1255,9 +1450,18 @@
         "returns [] on network failure",
         "returns [] for an empty query without fetching"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-history-partial"],
+        "2": ["desktop-browser-history-partial"],
+        "3": ["desktop-browser-history-partial"],
+        "4": ["desktop-browser-history-partial"],
+        "5": ["desktop-browser-history-partial"],
+        "6": ["desktop-browser-history-partial"],
+        "7": ["desktop-browser-history-partial"],
+        "9": ["desktop-browser-history-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/browserWorkflow.perf.test.ts",
@@ -1273,9 +1477,11 @@
       "domain": "src/main/browser",
       "digest": "c835aa6ae1427aa85814aa026bd6f7267e9520e4ab0ef92da4d0641dbf8f4333",
       "cases": ["reports a detach that the next command hides by reattaching"],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-tabs-panel-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/chromiumImportCrypto.test.ts",
@@ -1294,9 +1500,21 @@
         "rejects an empty payload",
         "rejects a payload that is not a whole number of AES blocks"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-chromium-import-pure"],
+        "2": ["desktop-browser-chromium-import-pure"],
+        "3": ["desktop-browser-chromium-import-pure"],
+        "4": ["desktop-browser-chromium-import-pure"],
+        "5": ["desktop-browser-chromium-import-pure"],
+        "6": ["desktop-browser-chromium-import-pure"],
+        "7": ["desktop-browser-chromium-import-pure"],
+        "8": ["desktop-browser-chromium-import-pure"],
+        "9": ["desktop-browser-chromium-import-pure"],
+        "10": ["desktop-browser-chromium-import-pure"],
+        "11": ["desktop-browser-chromium-import-pure"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/clientPdfPreview.test.ts",
@@ -1307,9 +1525,13 @@
         "cleans up after a failed viewer open",
         "refuses non-PDF bytes before opening anything"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-pure-policy-and-preview"],
+        "2": ["desktop-browser-pure-policy-and-preview"],
+        "3": ["desktop-browser-pure-policy-and-preview"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/localFontPermissions.test.ts",
@@ -1319,9 +1541,12 @@
         "allows only the registered main frame at %s",
         "denies other local files, changed origins, navigation, destroyed renderers and null owners"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-policy-partial"],
+        "2": ["desktop-browser-policy-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/mcp/toolRegistry.test.ts",
@@ -1349,9 +1574,30 @@
         "passes compact snapshot options through to the page snapshot",
         "passes ranked find options through to accessibility search"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-mcp-tools-pure"],
+        "2": ["desktop-browser-mcp-tools-pure"],
+        "3": ["desktop-browser-mcp-tools-pure"],
+        "4": ["desktop-browser-mcp-tools-pure"],
+        "5": ["desktop-browser-mcp-tools-pure"],
+        "6": ["desktop-browser-mcp-tools-pure"],
+        "7": ["desktop-browser-mcp-tools-pure"],
+        "8": ["desktop-browser-mcp-tools-pure"],
+        "9": ["desktop-browser-mcp-tools-pure"],
+        "10": ["desktop-browser-mcp-tools-pure"],
+        "11": ["desktop-browser-mcp-tools-pure"],
+        "12": ["desktop-browser-mcp-tools-pure"],
+        "13": ["desktop-browser-mcp-tools-pure"],
+        "14": ["desktop-browser-mcp-tools-pure"],
+        "15": ["desktop-browser-mcp-tools-pure"],
+        "16": ["desktop-browser-mcp-tools-pure"],
+        "17": ["desktop-browser-mcp-tools-pure"],
+        "18": ["desktop-browser-mcp-tools-pure"],
+        "19": ["desktop-browser-mcp-tools-pure"],
+        "20": ["desktop-browser-mcp-tools-pure"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/mcp/tools/perform.test.ts",
@@ -1370,9 +1616,21 @@
         "omits observation when requested",
         "publishes one canonical shared command schema and retains previous Chrome names"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-mcp-tools-pure"],
+        "2": ["desktop-browser-mcp-tools-pure"],
+        "3": ["desktop-browser-mcp-tools-pure"],
+        "4": ["desktop-browser-mcp-tools-pure"],
+        "5": ["desktop-browser-mcp-tools-pure"],
+        "6": ["desktop-browser-mcp-tools-pure"],
+        "7": ["desktop-browser-mcp-tools-pure"],
+        "8": ["desktop-browser-mcp-tools-pure"],
+        "9": ["desktop-browser-mcp-tools-pure"],
+        "10": ["desktop-browser-mcp-tools-pure"],
+        "11": ["desktop-browser-mcp-tools-pure"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/permissions.test.ts",
@@ -1403,9 +1661,32 @@
         "denies permissions outside the allow-list",
         "enforces main-app identity and main-frame URL on both checks and requests"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-policy-partial"],
+        "2": ["desktop-browser-policy-partial"],
+        "3": ["desktop-browser-policy-partial"],
+        "4": ["desktop-browser-policy-partial"],
+        "5": ["desktop-browser-policy-partial"],
+        "6": ["desktop-browser-policy-partial"],
+        "7": ["desktop-browser-policy-partial"],
+        "8": ["desktop-browser-policy-partial"],
+        "9": ["desktop-browser-policy-partial"],
+        "10": ["desktop-browser-policy-partial"],
+        "11": ["desktop-browser-policy-partial"],
+        "12": ["desktop-browser-policy-partial"],
+        "13": ["desktop-browser-policy-partial"],
+        "14": ["desktop-browser-policy-partial"],
+        "15": ["desktop-browser-policy-partial"],
+        "16": ["desktop-browser-policy-partial"],
+        "17": ["desktop-browser-policy-partial"],
+        "18": ["desktop-browser-policy-partial"],
+        "19": ["desktop-browser-policy-partial"],
+        "21": ["desktop-browser-policy-partial"],
+        "22": ["desktop-browser-policy-partial"],
+        "23": ["desktop-browser-policy-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/browser/picker/pickerScript.test.ts",
@@ -1430,9 +1711,13 @@
         "keeps the app product token before Chrome (Google rejects a bare Chrome UA from an embedded browser)",
         "preserves a channel-suffixed app token such as Poracode Nightly"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-browser-pure-policy-and-preview"],
+        "2": ["desktop-browser-pure-policy-and-preview"],
+        "3": ["desktop-browser-pure-policy-and-preview"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/computer-use/ComputerUseActivityTracker.test.ts",
@@ -2680,9 +2965,16 @@
         "keeps the stored snapshot when no auth cookie applies to the provider URL",
         "stops mirroring after the returned stop function runs"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-usage-login-partial"],
+        "2": ["desktop-usage-login-partial"],
+        "3": ["desktop-usage-login-partial"],
+        "4": ["desktop-usage-login-partial"],
+        "5": ["desktop-usage-login-partial"],
+        "6": ["desktop-usage-login-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/usageLogin/UsageLoginManager.test.ts",
@@ -2708,9 +3000,22 @@
         "keeps an approved page off-screen for the configured interval and releases it on sign-out",
         "requires a linked matching account, focus and enabled usage, and stops on unlink"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-usage-login-partial"],
+        "4": ["desktop-usage-login-partial"],
+        "6": ["desktop-usage-login-partial"],
+        "7": ["desktop-usage-login-partial"],
+        "8": ["desktop-usage-login-partial"],
+        "9": ["desktop-usage-login-partial"],
+        "10": ["desktop-usage-login-partial"],
+        "11": ["desktop-usage-login-partial"],
+        "12": ["desktop-usage-login-partial"],
+        "13": ["desktop-usage-login-partial"],
+        "14": ["desktop-usage-login-partial"],
+        "15": ["desktop-usage-login-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/usageLogin/aiStudioBalance.test.ts",
@@ -2721,9 +3026,13 @@
         "parses only eligible GCP credit amounts",
         "rejects other origins, missing accounts, and destroyed pages"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-usage-login-partial"],
+        "2": ["desktop-usage-login-partial"],
+        "3": ["desktop-usage-login-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/usageLogin/reloadBalance.test.ts",
@@ -2733,9 +3042,12 @@
         "waits for a new document and its delayed payment widget",
         "stops on %s without reading the old document"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-usage-login-partial"],
+        "2": ["desktop-usage-login-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/userDataPath.test.ts",

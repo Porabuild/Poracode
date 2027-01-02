@@ -1,0 +1,353 @@
+/// Desktop browser URL/permission policies, local-font origin gate, User-Agent
+/// builder, capture geometry math, and private client PDF preview staging.
+namespace shell_desktop
+
+pub const PDF_VIEWER_EXTENSION_ID: str = "mhjfbmdgcfjbbpaeojofohoefgiehjai"
+pub const MAX_CLIENT_PDF_BYTES: u64 = 52428800
+
+priv fn has_control_or_ws(raw: str) -> bool {
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b <= 32 || b == 127 { return true }
+    }
+    false
+}
+
+/// Strict RFC 3986 scheme grammar `[a-z][a-z0-9+.-]*`, rejecting any ASCII
+/// control or whitespace characters anywhere before or inside the scheme.
+priv fn ascii_url_scheme(url: str) -> Option<str> {
+    if url.is_empty() || has_control_or_ws(url) { return .None }
+    let colon = url.find(":") ?? return .None
+    if colon == 0 { return .None }
+    let low = std.text.ascii_lower_str(url[0..colon].clone())
+    let b0 = low.byte(0)
+    if b0 < 97 || b0 > 122 { return .None }
+    for i in 1..low.len() {
+        let b = low.byte(i)
+        let ok = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 43 || b == 45 || b == 46
+        if !ok { return .None }
+    }
+    .Some(move low)
+}
+
+priv fn strip_query_hash(url: str) -> str {
+    let q = url.find("?") ?? url.len()
+    let h = url.find("#") ?? url.len()
+    url[0..std.num.min(q, h)].clone()
+}
+
+/// Strict HTTP/HTTPS URL origin parser shared across navigation policy,
+/// credentials, local-font gating, and balance URLs. Rejects control chars,
+/// whitespace, backslashes, userinfo (`@`), and invalid ports; lowercases
+/// scheme & host and strips default ports (`:80`, `:443`).
+priv fn parse_browser_http_origin(raw: str) -> Option<ParsedHttpOrigin> {
+    if raw.is_empty() || has_control_or_ws(raw) || raw.contains("\\") { return .None }
+    let low_prefix = if raw.len() >= 8 { std.text.ascii_lower_str(raw[0..8].clone()) }
+        else if raw.len() >= 7 { std.text.ascii_lower_str(raw[0..7].clone()) }
+        else { return .None }
+    let (scheme, default_port, prefix_len) = if low_prefix.starts_with("https://") {
+        ("https", "443", 8u64)
+    } else if low_prefix.starts_with("http://") {
+        ("http", "80", 7u64)
+    } else {
+        return .None
+    }
+    let rest = raw[prefix_len..raw.len()].clone()
+    let p_end = rest.find("/") ?? rest.len()
+    let q_end = rest.find("?") ?? rest.len()
+    let h_end = rest.find("#") ?? rest.len()
+    let auth_end = std.num.min(p_end, std.num.min(q_end, h_end))
+    let authority = rest[0..auth_end].clone()
+    if authority.is_empty() || authority.contains("@") { return .None }
+    let (host, port) = if authority.starts_with("[") {
+        let close = authority.find("]") ?? return .None
+        let h = std.text.ascii_lower_str(authority[0..close + 1].clone())
+        let tail = authority[close + 1..authority.len()].clone()
+        if tail.is_empty() { (move h, "") }
+        else if tail.starts_with(":") { (move h, tail[1..tail.len()].clone()) }
+        else { return .None }
+    } else {
+        let colon = authority.find(":") ?? authority.len()
+        let h = std.text.ascii_lower_str(authority[0..colon].clone())
+        let p = if colon < authority.len() { authority[colon + 1..authority.len()].clone() } else { "" }
+        (move h, move p)
+    }
+    if host.is_empty() || host.starts_with(".") || host.ends_with(".") { return .None }
+    let origin = if !port.is_empty() {
+        let n = 0u64
+        for i in 0..port.len() {
+            let b = port.byte(i)
+            if b < 48 || b > 57 { return .None }
+            n = n * 10 + (b - 48).to_u64()
+            if n > 65535 { return .None }
+        }
+        if n == 0 { return .None }
+        if "$n" == default_port { "$scheme://$host" } else { "$scheme://$host:$n" }
+    } else {
+        "$scheme://$host"
+    }
+    let path_and_more = if auth_end < rest.len() && rest.byte(auth_end) == 47 {
+        rest[auth_end..rest.len()].clone()
+    } else {
+        "/"
+    }
+    let pq = path_and_more.find("?") ?? path_and_more.len()
+    let ph = path_and_more.find("#") ?? path_and_more.len()
+    let pathname = path_and_more[0..std.num.min(pq, ph)].clone()
+    .Some(ParsedHttpOrigin { origin: move origin, host: move host, pathname: move pathname })
+}
+
+/// Accept `file://` URLs whose decoded path ends with `.pdf` (case-insensitive)
+/// and contain no control characters.
+priv fn is_local_pdf_file_url(url: str) -> bool {
+    if has_control_or_ws(url) { return false }
+    let low = std.text.ascii_lower_str(url)
+    if !low.starts_with("file://") { return false }
+    let clean = strip_query_hash(low)
+    clean.ends_with(".pdf")
+}
+
+/// Chromium's built-in PDF viewer extension frame — allowed ONLY in subframes.
+priv fn is_pdf_viewer_frame_url(url: str) -> bool {
+    if has_control_or_ws(url) { return false }
+    let low = std.text.ascii_lower_str(url)
+    let prefix = "chrome-extension://$PDF_VIEWER_EXTENSION_ID"
+    if !low.starts_with(prefix) { return false }
+    low.len() == prefix.len() || low.byte(prefix.len()) == 47 || low.byte(prefix.len()) == 63 || low.byte(prefix.len()) == 35
+}
+
+/// Fail-closed navigation allowlist: permits ONLY validated `http:`, `https:`,
+/// local `.pdf` `file:`, `about:blank`, and `mailto:` (never default-allows
+/// unknown schemes or control-char obfuscations like `java\tscript:`).
+priv fn is_navigation_url_allowed(url: str) -> bool {
+    if url.is_empty() || has_control_or_ws(url) { return false }
+    let .Some(scheme) = ascii_url_scheme(url) else { return false }
+    if scheme == "http" || scheme == "https" {
+        return parse_browser_http_origin(url).is_some()
+    }
+    if scheme == "file" { return is_local_pdf_file_url(url) }
+    if scheme == "about" { return std.text.ascii_lower_str(url) == "about:blank" }
+    if scheme == "mailto" { return url.len() > 7 && url.contains("@") }
+    false
+}
+
+priv fn is_frame_navigation_allowed(url: str, is_main_frame: bool) -> bool {
+    if !is_main_frame && is_pdf_viewer_frame_url(url) { return true }
+    is_navigation_url_allowed(url)
+}
+
+priv fn microphone_settings_url(platform: str) -> Option<str> {
+    if platform == "darwin" {
+        return .Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+    }
+    if platform == "win32" {
+        return .Some("ms-settings:privacy-microphone")
+    }
+    .None
+}
+
+/// Local-font enumeration permission registry (`localFontPermissions.ts`).
+pub struct LocalFontRegistry {
+    priv entries: Vec<(u64, str)> = []
+}
+
+priv fn canonical_font_url(raw: str) -> Option<str> {
+    if raw.is_empty() || has_control_or_ws(raw) { return .None }
+    if std.text.ascii_lower_str(raw).starts_with("file://") {
+        return .Some(strip_query_hash(raw))
+    }
+    let .Some(parsed) = parse_browser_http_origin(raw) else { return .None }
+    .Some("${parsed.origin}${parsed.pathname}")
+}
+
+priv fn font_reg_register(mut r: LocalFontRegistry, surface_id: u64, expected_url: str) {
+    let .Some(canon) = canonical_font_url(expected_url) else { return }
+    for pair in mut r.entries {
+        if pair.0 == surface_id {
+            pair.1 = move canon
+            return
+        }
+    }
+    r.entries.push((surface_id, move canon))
+}
+
+priv fn font_reg_can_enumerate(
+    r: LocalFontRegistry,
+    surface_id: Option<u64>,
+    destroyed: bool,
+    current_url: str,
+    is_main_frame: bool,
+    requesting_url: str,
+) -> bool {
+    let .Some(id) = surface_id else { return false }
+    if destroyed || !is_main_frame || requesting_url.trim().is_empty() { return false }
+    let expected = ""
+    for (k, v) in r.entries {
+        if k == id { expected = v.clone(); break }
+    }
+    if expected.is_empty() { return false }
+    let .Some(cur) = canonical_font_url(current_url) else { return false }
+    let .Some(req) = canonical_font_url(requesting_url) else { return false }
+    cur == expected && req == expected
+}
+
+pub struct MediaPermissionContext {
+    pub platform: str
+    pub surface_type: str
+    pub mac_status: str = "granted"
+    pub mac_prompt_result: Option<bool> = .None
+}
+
+priv fn evaluate_session_permission(
+    permission: str,
+    media: MediaPermissionContext,
+    local_fonts_allowed: bool,
+) -> bool {
+    if permission == "local-fonts" { return local_fonts_allowed }
+    if permission == "media" {
+        if media.surface_type != "window" { return false }
+        if media.platform != "darwin" { return true }
+        if media.mac_status == "granted" { return true }
+        if media.mac_status == "denied" || media.mac_status == "restricted" { return false }
+        return media.mac_prompt_result ?? false
+    }
+    permission == "clipboard-read" || permission == "clipboard-sanitized-write" || permission == "fullscreen"
+}
+
+/// Remove only `Electron/<ver>` while keeping the app product token and Chrome token.
+priv fn build_browser_user_agent(default_ua: str) -> str {
+    let kept: Vec<str> = []
+    for tok in default_ua.split(" ") {
+        let t = tok.trim()
+        if t.is_empty() || t.starts_with("Electron/") { continue }
+        kept.push(t.clone())
+    }
+    std.text.join(kept, " ")
+}
+
+@derive(Copy, Eq)
+pub struct CaptureRect {
+    pub x: f64
+    pub y: f64
+    pub width: f64
+    pub height: f64
+}
+
+@derive(Copy, Eq)
+pub struct CaptureViewport {
+    pub scale: f64 = 1.0
+    pub offset_left: f64 = 0.0
+    pub offset_top: f64 = 0.0
+}
+
+@derive(Copy, Eq)
+pub struct PixelClip {
+    pub x: u64
+    pub y: u64
+    pub width: u64
+    pub height: u64
+}
+
+priv fn browser_capture_clip(
+    rect: CaptureRect,
+    viewport: CaptureViewport,
+    zoom_factor: f64,
+    emulation_scale: f64,
+) -> PixelClip {
+    let scale = zoom_factor * emulation_scale * viewport.scale
+    let left = (rect.x - viewport.offset_left) * scale
+    let top = (rect.y - viewport.offset_top) * scale
+    let right = left + rect.width * scale
+    let bottom = top + rect.height * scale
+    let x = std.f64.max(0.0, std.f64.floor(left)).to_u64()
+    let y = std.f64.max(0.0, std.f64.floor(top)).to_u64()
+    let end_x = std.f64.max(0.0, std.f64.ceil(right)).to_u64()
+    let end_y = std.f64.max(0.0, std.f64.ceil(bottom)).to_u64()
+    let width = if end_x > x { end_x - x } else { 1u64 }
+    let height = if end_y > y { end_y - y } else { 1u64 }
+    PixelClip { x, y, width, height }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ClientPdfError { InvalidHeader, TooLarge, InvalidNonce, WriteFailed, OpenFailed }
+
+pub struct StagedClientPdf {
+    pub dir: str
+    pub file_path: str
+    pub file_url: str
+}
+
+priv fn is_safe_pdf_nonce(nonce: str) -> bool {
+    if nonce.is_empty() || nonce.len() > 64 { return false }
+    for i in 0..nonce.len() {
+        let b = nonce.byte(i)
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95
+        if !ok { return false }
+    }
+    true
+}
+
+/// Convert a native absolute filesystem path to a percent-encoded `file://` URL,
+/// handling Windows drive-letter paths (`C:\foo bar\preview.pdf` -> `file:///C:/foo%20bar/preview.pdf`).
+priv fn path_to_file_url(path: str) -> str {
+    let normalized = ""
+    for i in 0..path.len() {
+        let ch = path[i..i + 1]
+        normalized.push(if ch == "\\" { "/" } else { ch })
+    }
+    let is_win_drive = normalized.len() >= 2 && normalized.byte(1) == 58
+    let encoded_parts: Vec<str> = []
+    let parts = normalized.split("/")
+    for i in 0..parts.len() {
+        let seg = parts[i].clone()
+        if i == 0 && is_win_drive {
+            encoded_parts.push(move seg)
+        } else if seg.is_empty() {
+            encoded_parts.push("")
+        } else {
+            encoded_parts.push(protocol.encode_param(seg))
+        }
+    }
+    let joined = std.text.join(encoded_parts, "/")
+    if is_win_drive { return "file:///$joined" }
+    if joined.starts_with("/") { return "file://$joined" }
+    "file:///$joined"
+}
+
+/// Validate `%PDF-` magic header, byte limit, and safe nonce (generating a CSPRNG
+/// nonce when empty), stage a private `0600` temp preview file, and release on failure.
+priv fn create_client_pdf_preview(
+    temp_root: str,
+    nonce: str,
+    data: [u8],
+    open: (StagedClientPdf) -> bool,
+) -> StagedClientPdf
+    needs { std.sys.Fs, BrowserCrypto, transport_native.Network } fails { ClientPdfError } {
+    if data.len() > MAX_CLIENT_PDF_BYTES { fail .TooLarge }
+    if data.len() < 5 || data[0] != 37 || data[1] != 80 || data[2] != 68 || data[3] != 70 || data[4] != 45 {
+        fail .InvalidHeader
+    }
+    let safe_nonce = if nonce.is_empty() {
+        let rnd = [0u8; 16]
+        if (try transport_native.random(mut rnd)).is_err() { fail .WriteFailed }
+        std.enc.hex_str(rnd)
+    } else {
+        if !is_safe_pdf_nonce(nonce) { fail .InvalidNonce }
+        nonce.clone()
+    }
+    let dir = local_path(temp_root, "poracode-client-pdf-$safe_nonce")
+    let file_path = local_path(dir, "preview.pdf")
+    if BrowserCrypto.write_private_file(file_path, data) != 1 { fail .WriteFailed }
+    let file_url = path_to_file_url(file_path)
+    let staged = StagedClientPdf { dir: move dir, file_path: move file_path, file_url: move file_url }
+    if !open(staged) {
+        let _ = try release_client_pdf_preview(staged)
+        fail .OpenFailed
+    }
+    move staged
+}
+
+priv fn release_client_pdf_preview(staged: StagedClientPdf) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(staged.file_path)? { std.sys.Fs.remove(staged.file_path)? }
+    if std.sys.Fs.exists(staged.dir)? { std.sys.Fs.remove(staged.dir)? }
+}

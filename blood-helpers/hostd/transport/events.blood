@@ -187,8 +187,10 @@ priv fn plan_replay_opt(
     if after + 1 < oldest_ev.seq {
         return .ResyncRequired { current_seq: current, epoch: expected_epoch.clone(), reason: "seq_evicted" }
     }
-    let out: Vec<BusEvent> = []
-    for i in 0..entries.len() {
+    let start_idx = (after + 1) - oldest_ev.seq
+    let count = entries.len().saturating_sub(start_idx)
+    let out = Vec.with_capacity<BusEvent>(count)
+    for i in start_idx..entries.len() {
         if entries.get(i) is .Some(entry) {
             if entry.seq > after { out.push(entry.to_owned()) }
         }

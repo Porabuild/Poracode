@@ -8,10 +8,11 @@ pub struct Document { pub thread: str, pub item: str, pub revision: i64, pub tex
 
 // The next items for the search index, the newest first.
 pub fn pending_documents(conn: hostdb.Db) -> Vec<Document> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if !conn.exists("SELECT 1 FROM conversation_search_pending LIMIT 1", [])? { return [] }
     conn.begin_deferred()?
     defer conn.finish()
     let waiting: Vec<Document> = []
-    let rows = conn.query("SELECT thread_id, item_id, revision FROM conversation_search_pending ORDER BY rowid DESC LIMIT ?", [.Int(BATCH_ITEMS)])?
+    let rows = conn.cached("SELECT thread_id, item_id, revision FROM conversation_search_pending ORDER BY rowid DESC LIMIT ?", [.Int(BATCH_ITEMS)])?
     defer rows.end()
     while rows.next()? { waiting.push(Document { thread: rows.text(0)?, item: rows.text(1)?, revision: rows.int(2)?, text: "" }) }
     let found: Vec<Document> = []

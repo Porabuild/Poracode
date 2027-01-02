@@ -122,7 +122,7 @@ pub fn emit_credit_gated(
     while off < bytes.len() {
         let want = std.num.min(bytes.len() - off, STREAM_CHUNK_EMIT_CAP)
         let .Some(allowed) = take_credit(signals, worker_id, credit_wake, desc.request_id, desc.generation, want) else { return .Ok(()) }
-        let line = fmt_chunk(desc.request_id, desc.generation, bytes[off..off + allowed])
+        let line = fmt_chunk_line(desc.request_id, desc.generation, bytes[off..off + allowed])
         let _ = out_ch.send(.OutLine(line))
         off += allowed
     }

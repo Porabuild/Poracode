@@ -243,3 +243,32 @@ test "whole replacement coverage ignores token boundaries but preserves shared t
     spans[1].start=9
     assert !whole_highlight(spans.view_of(),13)
 }
+
+test "code_line measures NFD, keycap emoji and control bytes accurately across horizontal scroll and clip" {
+    let source="ae\u{0301}1\u{fe0f}\u{20e3}\r\u{001b}z"
+    assert std.text.grapheme_width("e\u{0301}")==1
+    assert std.text.grapheme_width("1\u{fe0f}\u{20e3}")==2
+    assert std.text.grapheme_width("\r")==0
+    assert std.text.grapheme_width("\u{001b}")==0
+    let file=poradiff.FileDiff.code("grapheme.txt",source)?
+    file.lines[0].tokens=[]
+    let docs=poradiff.CodeView.new([poradiff.CodeItem {key:"g",version:1,file:move file,plain:true}])?
+    let pitch=Metrics {}.font*0.60
+    // Wide viewport at column 0: a(1) + é(1) + 1️⃣(2) + \r(0) + \x1b(0) + z(1) = 5 cells.
+    let h=poraui.scene.Harness.open<Reader,Action>(Reader {docs:move docs,column:0},400.0,200.0,true)
+    h.redraw()
+    let .Some(run0)=h.find("review/code/#1/single/line/source/runs/#0/text") else {assert false;return}
+    assert std.f32.abs(run0.w-(5.0*pitch+0.5))<0.2
+    // Horizontal scroll past 'a' and 'e\u{0301}' (column 2) must land on byte 4 (the keycap), never splitting '\u{0301}'.
+    h.model.column=2
+    h.redraw()
+    let .Some(run_scrolled)=h.find("review/code/#1/single/line/source/runs/#4/text") else {assert false;return}
+    assert std.f32.abs(run_scrolled.w-(3.0*pitch+0.5))<0.2
+    // Tight viewport clip: must render cleanly without splitting any grapheme cluster.
+    let file2=poradiff.FileDiff.code("grapheme.txt",std.text.repeat("e\u{0301}1\u{fe0f}\u{20e3}\r",20))?
+    file2.lines[0].tokens=[]
+    let docs2=poradiff.CodeView.new([poradiff.CodeItem {key:"g2",version:1,file:move file2,plain:true}])?
+    let h2=poraui.scene.Harness.open<Reader,Action>(Reader {docs:move docs2,column:0},140.0,200.0,true)
+    h2.redraw()
+    assert h2.find("review/code/#1/single/line/source/runs/#0/text").is_some()
+}

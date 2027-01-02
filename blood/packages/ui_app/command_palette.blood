@@ -85,18 +85,26 @@ fn palette_results(s:Model) -> Vec<PaletteResult> {
     let query=s.navigation.query
     let preview=s.search_ui.category=="All"
     if wants(s,"Threads") {
-        let projects:Vec<str> = []
+        let projects = Vec.with_capacity<str>(s.connection.workspace.projects.len())
         for p in s.connection.workspace.projects {projects.push(p.id.clone())}
-        let threads:Vec<state.SearchThreadEntry> = []
+        let threads = Vec.with_capacity<state.SearchThreadEntry>(s.connection.workspace.threads.len())
         for th in s.connection.workspace.threads {
             threads.push(state.SearchThreadEntry {id:th.id.clone(),title:th.title.clone(),project_id:th.project.clone(),
                 project_name:th.project_name.clone(),worktree_branch:th.worktree_branch.clone(),
                 worktree_path:th.worktree.clone(),agent_kind:th.provider.clone(),archived:th.archived,starred:th.starred})
         }
         let hits=state.filter_threads_for_search(threads,projects,query)
+        let thread_index: Option<Map<str, u64>> = if !preview && hits.len() > 8 {
+            let map = Map.new<str, u64>()
+            for idx in 0..s.connection.workspace.threads.len() {
+                map.insert(s.connection.workspace.threads[idx].id.clone(), idx)
+            }
+            .Some(move map)
+        } else { .None }
         for hit in hits {
             if preview && rows.len()>=5 {rows.push(expand_category(s,"Threads"));break}
-            let .Some(i)=s.thread_row(hit.id) else {continue}
+            let row_idx = if thread_index is .Some(map) { map.lookup(hit.id) } else { s.thread_row(hit.id) }
+            let .Some(i)=row_idx else {continue}
             let th=s.connection.workspace.threads[i]
             rows.push(PaletteResult {section:"Threads",key:"thread:${th.id}",label:th.title.clone(),
                 destination:th.id.clone(),subtitle:th.project_name.clone(),icon:.MessageSquare})
@@ -113,12 +121,20 @@ fn palette_results(s:Model) -> Vec<PaletteResult> {
     }
     if wants(s,"Commands") || wants(s,"Actions") {
         let entries=s.search_ui.commands
+        let cmd_index: Option<Map<str, u64>> = .None
         for scripts in [true,false] {
             let category=if scripts {"Actions"} else {"Commands"}
             if !wants(s,category) {continue}
+            let hits = state.filter_commands_for_search(entries,query,scripts)
+            if hits.len() > 8 && cmd_index.is_none() {
+                let map = Map.new<str, u64>()
+                for idx in 0..entries.len() { map.insert(entries[idx].id.clone(), idx) }
+                cmd_index = .Some(move map)
+            }
             let group:Vec<PaletteResult> = []
-            for hit in state.filter_commands_for_search(entries,query,scripts) {
-                let .Some(i)=entries.find_index {entry=>entry.id==hit.id} else {continue}
+            for hit in hits {
+                let entry_idx = if cmd_index is .Some(map) { map.lookup(hit.id) } else { entries.find_index {entry=>entry.id==hit.id} }
+                let .Some(i)=entry_idx else {continue}
                 let name=if hit.id=="project.settings.open" {"project-settings"} else {"command:${hit.id}"}
                 group.push(PaletteResult {section:category.clone(),key:move name,label:entries[i].title.clone(),
                     destination:hit.id.clone(),subtitle:if entries[i].subtitle.is_empty() {entries[i].group.clone()} else {entries[i].subtitle.clone()},icon:if scripts {.Zap} else {.Command}})

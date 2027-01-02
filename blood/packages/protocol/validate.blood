@@ -31,6 +31,28 @@ priv fn wire_value(row: std.json.Cursor) -> str fails { std.json.Bad, Rejection 
     std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail .Invalid }
 }
 
+priv fn append_pair(mut serialized: str, name: str, value: str) {
+    if serialized.len() > 1 { serialized.push(",") }
+    serialized.push(std.json.encode(name))
+    serialized.push(":")
+    serialized.push(value)
+}
+
+priv fn push_wire_value(row: std.json.Cursor, mut out: std.bytes.Bytes) fails { std.json.Bad, Rejection } {
+    let bytes = row.raw()?
+    if !std.bytes.is_valid_utf8(bytes) { fail .Invalid }
+    out.push_bytes(bytes)
+}
+
+priv fn raw_is_plain_ascii_json_string(bytes: [u8]) -> bool {
+    if bytes.len() < 2 || bytes[0] != 34u8 || bytes[bytes.len() - 1] != 34u8 { return false }
+    for i in 1..bytes.len() - 1 {
+        let b = bytes[i]
+        if b < 32u8 || b >= 128u8 || b == 92u8 || b == 34u8 { return false }
+    }
+    true
+}
+
 priv fn check_number(spec: Rule, value: f64) -> bool {
     if !value.is_finite() || (spec.kind == "integer" && value.trunc() != value) { return false }
     if spec.minimum is .Some(n) { if value < n { return false } }
@@ -40,8 +62,20 @@ priv fn check_number(spec: Rule, value: f64) -> bool {
     true
 }
 
-priv fn check_string(s: Schema, row: std.json.Cursor, id: u64, spec: Rule, mut visit: Visit) -> str
+priv fn check_string(s: Schema, row: std.json.Cursor, id: u64, spec: Rule, mut visit: Visit, mut out: std.bytes.Bytes)
     fails { std.json.Bad, Rejection } {
+    // Fast path: unescaped ASCII JSON string with no transforms/pattern/format
+    // needs zero decode and zero JSON re-encoding.
+    if spec.transforms.is_empty() && spec.pattern.is_empty() && spec.format.is_empty() {
+        let raw_bytes = row.raw()?
+        if raw_is_plain_ascii_json_string(raw_bytes) {
+            let slen = raw_bytes.len() - 2
+            if slen < spec.shortest { visit.reason = .Minimum(spec.shortest); fail .Invalid }
+            if slen > spec.longest { visit.reason = .Maximum(spec.longest); fail .Invalid }
+            out.push_bytes(raw_bytes)
+            return
+        }
+    }
     let raw = row.as_str()?
     let text = if spec.transforms.contains("string.trim") { trim_js(raw) } else { move raw }
     if !bounded_length(text, spec.shortest, spec.longest) {
@@ -59,154 +93,220 @@ priv fn check_string(s: Schema, row: std.json.Cursor, id: u64, spec: Rule, mut v
         }
     }
     if spec.transforms.contains("push.routing.client-connection-id.lowercase") {
-        return std.json.encode(std.text.lower(text))
+        std.json.push_str(mut out, std.text.lower(text))
+        return
     }
-    std.json.encode(text)
+    std.json.push_str(mut out, text)
 }
 
-priv fn append_pair(mut serialized: str, name: str, value: str) {
-    if serialized.len() > 1 { serialized.push(",") }
-    serialized.push(std.json.encode(name))
-    serialized.push(":")
-    serialized.push(value)
+priv fn push_key_colon(mut out: std.bytes.Bytes, comma: bool, name: str) {
+    if comma { out.push_byte(44u8) }
+    std.json.push_str(mut out, name)
+    out.push_byte(58u8)
 }
 
-priv fn scrub(s: Schema, text: str) -> str fails { std.json.Bad, Rejection } {
+priv fn scrub(s: Schema, text: [u8], mut out: std.bytes.Bytes) fails { std.json.Bad, Rejection } {
     let fields = std.json.Cursor.new(text)
-    let result = "{"
+    out.push_byte(123u8)
+    let outer_any = false
     while fields.next_field()? is .Some(field) {
         let name = field.key_str()?
+        push_key_colon(mut out, outer_any, name)
+        outer_any = true
         let settings = field.value
-        let serialized = "{"
+        out.push_byte(123u8)
+        let inner_any = false
         while settings.next_field()? is .Some(pair) {
             let key = pair.key_str()?
             if s.protected(name, key) { continue }
-            append_pair(mut serialized, key, wire_value(pair.value)?)
+            push_key_colon(mut out, inner_any, key)
+            inner_any = true
+            push_wire_value(pair.value, mut out)?
         }
-        serialized.push("}")
-        append_pair(mut result, name, serialized)
+        out.push_byte(125u8)
     }
-    result.push("}")
-    move result
+    out.push_byte(125u8)
 }
 
-priv fn check_map(s: Schema, spec: Rule, row: std.json.Cursor, mut visit: Visit)
-    -> str fails { std.json.Bad, Rejection } {
+priv fn check_map(s: Schema, spec: Rule, row: std.json.Cursor, mut visit: Visit, mut out: std.bytes.Bytes)
+    fails { std.json.Bad, Rejection } {
     if !(row.kind()? is .Object) { fail .Invalid }
+    let start_len = out.len()
     let it = row
-    let fields = Set.new<str>()
-    let value = "{"
+    // Use a zero-alloc u64 bitmask for declared fields (up to 64); only
+    // allocate `seen_set` lazily if > 64 fields or an undeclared key appears.
+    let use_mask = spec.fields.len() <= 64
+    let seen_mask = 0u64
+    let seen_set: Option<Set<str>> = .None
+    let any_emitted = false
+    out.push_byte(123u8)
     while it.next_field()? is .Some(field) {
         let key = field.key_str()?
-        if !fields.insert(key.clone()) { fail .Invalid }
+        let slot_idx: Option<u64> = for i in 0..spec.fields.len() {
+            if spec.fields[i].name == key { break .Some(i) }
+        } else { .None }
+        if use_mask && slot_idx is .Some(idx) {
+            let bit = 1u64 << idx
+            if (seen_mask & bit) != 0u64 { fail .Invalid }
+            seen_mask |= bit
+        } else {
+            let set = if std.mem.replace(mut seen_set, .None) is .Some(existing) { move existing } else { Set.new<str>() }
+            let inserted = set.insert(key.clone())
+            seen_set = .Some(move set)
+            if !inserted { fail .Invalid }
+        }
         if spec.keys != 0 {
             let literal = std.json.encode(key)
-            let _ = validate_value(s, spec.keys, std.json.Cursor.new(literal), mut visit)?
+            let scratch = std.bytes.Bytes.new()
+            validate_into(s, spec.keys, std.json.Cursor.new(literal), mut visit, mut scratch)?
         }
-        let property = for slot in spec.fields {
-            if slot.name == key { break slot.rule }
-        } else { spec.extra }
+        let property = if slot_idx is .Some(idx) { spec.fields[idx].rule } else { spec.extra }
         if property != 0 {
-            let item = validate_value(s, property, field.value, mut visit)?
-            append_pair(mut value, key, item)
+            push_key_colon(mut out, any_emitted, key)
+            any_emitted = true
+            validate_into(s, property, field.value, mut visit, mut out)?
         } else if spec.unknown == "reject" { fail .Invalid }
-        else if spec.unknown == "passthrough" { append_pair(mut value, key, wire_value(field.value)?) }
-        if value.len() > 67108864 { fail .Limit }
+        else if spec.unknown == "passthrough" {
+            push_key_colon(mut out, any_emitted, key)
+            any_emitted = true
+            push_wire_value(field.value, mut out)?
+        }
+        if out.len() - start_len > 67108864 { fail .Limit }
     }
-    for property in spec.fields {
-        if fields.contains(property.name) { continue }
+    for i in 0..spec.fields.len() {
+        let present = if use_mask { (seen_mask & (1u64 << i)) != 0u64 }
+            else if seen_set is .Some(set) { set.contains(spec.fields[i].name) }
+            else { false }
+        if present { continue }
+        let property = spec.fields[i]
         let fallback = s.document.rules[property.rule - 1].fallback
-        if !fallback.is_empty() { append_pair(mut value, property.name, fallback) }
-        else if property.required { fail .Invalid }
+        if !fallback.is_empty() {
+            push_key_colon(mut out, any_emitted, property.name)
+            any_emitted = true
+            out.push_str(fallback)
+        } else if property.required { fail .Invalid }
     }
-    value.push("}")
-    if visit.clean && spec.transforms.contains("agent-settings.strip-sensitive") { return scrub(s, value)? }
-    move value
+    out.push_byte(125u8)
+    if visit.clean && spec.transforms.contains("agent-settings.strip-sensitive") {
+        let raw_obj = out.view_range(start_len, out.len()).to_vec()
+        out.truncate(start_len)
+        scrub(s, raw_obj.view_of(), mut out)?
+    }
 }
 
-priv fn check_list(s: Schema, spec: Rule, row: std.json.Cursor, mut visit: Visit)
-    -> str fails { std.json.Bad, Rejection } {
+priv fn check_list(s: Schema, spec: Rule, row: std.json.Cursor, mut visit: Visit, mut out: std.bytes.Bytes)
+    fails { std.json.Bad, Rejection } {
     if !(row.kind()? is .Array) { fail .Invalid }
+    let start_len = out.len()
     let list = row
-    let result = "["
+    out.push_byte(91u8)
     let count = 0u64
     while list.next_elem()? is .Some(entry) {
         if count >= spec.most { fail .Invalid }
-        if count > 0 { result.push(",") }
-        if spec.item != 0 { result.push(validate_value(s, spec.item, entry, mut visit)?) }
-        else { result.push(wire_value(entry)?) }
-        if result.len() > 67108864 { fail .Limit }
+        if count > 0 { out.push_byte(44u8) }
+        if spec.item != 0 { validate_into(s, spec.item, entry, mut visit, mut out)? }
+        else { push_wire_value(entry, mut out)? }
+        if out.len() - start_len > 67108864 { fail .Limit }
         count += 1
     }
     if count < spec.fewest { fail .Invalid }
-    result.push("]")
-    move result
+    out.push_byte(93u8)
 }
 
-priv fn check_union(s: Schema, spec: Rule, row: std.json.Cursor, mut visit: Visit)
-    -> str fails { std.json.Bad, Rejection } {
+priv fn check_union(s: Schema, spec: Rule, row: std.json.Cursor, mut visit: Visit, mut out: std.bytes.Bytes)
+    fails { std.json.Bad, Rejection } {
     if !spec.tag.is_empty() {
-        let tag = row.field(spec.tag)?.decode<std.json.Value>()?.encode()
+        let tag_cur = row.field(spec.tag)?
+        let raw_tag = tag_cur.raw()?
+        let tag = if raw_is_plain_ascii_json_string(raw_tag) {
+            std.text.from_utf8_slice(raw_tag) catch { std.Malformed { .. } => fail .Invalid }
+        } else {
+            tag_cur.decode<std.json.Value>()?.encode()
+        }
         for i in 0..spec.tags.len() {
-            if spec.tags[i].contains(tag) { return validate_value(s, spec.variants[i], row, mut visit)? }
+            if spec.tags[i].contains(tag) {
+                validate_into(s, spec.variants[i], row, mut visit, mut out)?
+                return
+            }
         }
         visit.reason = .Choice
         fail .Invalid
     }
-    let result = ""
+    let start_len = out.len()
+    let matched = false
+    let saved = std.bytes.Bytes.new()
     for variant in spec.variants {
-        let match_value: Option<str> = try validate_value(s, variant, row, mut visit)
+        out.truncate(start_len)
+        let ok: Option<()> = try validate_into(s, variant, row, mut visit, mut out)
         if visit.remaining == 0 { fail .Limit }
-        if match_value is .Some(value) {
-            if !result.is_empty() { fail .Invalid }
-            result = move value
-            if !spec.exclusive { break }
+        if ok is .Some(()) {
+            if matched { fail .Invalid }
+            matched = true
+            if !spec.exclusive { return }
+            saved.clear()
+            saved.push_bytes(out.view_range(start_len, out.len()))
         }
     }
-    if result.is_empty() { fail .Invalid }
-    move result
+    if !matched { fail .Invalid }
+    out.truncate(start_len)
+    out.push_bytes(saved.view_of())
 }
 
 priv fn validate_value(s: Schema, id: u64, row: std.json.Cursor, mut visit: Visit)
     -> str fails { std.json.Bad, Rejection } {
+    let out = std.bytes.Bytes.with_capacity(256)
+    validate_into(s, id, row, mut visit, mut out)?
+    std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => fail .Invalid }
+}
+
+priv fn validate_into(s: Schema, id: u64, row: std.json.Cursor, mut visit: Visit, mut out: std.bytes.Bytes)
+    fails { std.json.Bad, Rejection } {
     if id == 0 || id > s.document.rules.len() { fail .Version }
     if visit.depth >= 128 || visit.remaining == 0 { fail .Limit }
     visit.reason = .Invalid
     visit.remaining -= 1
     visit.depth += 1
     defer { visit.depth -= 1 }
+    let start_len = out.len()
     let spec = s.document.rules[id - 1]
-    let value = if !spec.variants.is_empty() { check_union(s, spec, row, mut visit)? }
+    if !spec.variants.is_empty() { check_union(s, spec, row, mut visit, mut out)? }
     else {
         match spec.kind {
-            "string" => check_string(s, row, id, spec, mut visit)?
+            "string" => check_string(s, row, id, spec, mut visit, mut out)?
             "number" | "integer" => {
                 if !check_number(spec, row.as_f64()?) { fail .Invalid }
-                wire_value(row)?
+                push_wire_value(row, mut out)?
             }
-            "boolean" => std.json.encode(row.as_bool()?)
+            "boolean" => {
+                if row.as_bool()? { out.push_str("true") } else { out.push_str("false") }
+            }
             "null" => {
                 if !(row.kind()? is .Null) { fail .Invalid }
-                "null"
+                out.push_str("null")
             }
-            "object" => check_map(s, spec, row, mut visit)?
-            "array" => check_list(s, spec, row, mut visit)?
-            "any" => wire_value(row)?
+            "object" => check_map(s, spec, row, mut visit, mut out)?
+            "array" => check_list(s, spec, row, mut visit, mut out)?
+            "any" => push_wire_value(row, mut out)?
             _ => fail .Version
         }
     }
-    if !spec.literals.is_empty() && !spec.literals.contains(value) {
-        visit.reason = .Choice
-        if !(row.kind()? is .Number) { fail .Invalid }
-        let actual = row.as_f64()?
-        let equal = for allowed in spec.literals {
-            let expected = std.json.Cursor.new(allowed)
-            if expected.kind()? is .Number && expected.as_f64()? == actual { break true }
-        } else { false }
-        if !equal { fail .Invalid }
+    if !spec.literals.is_empty() {
+        let value = std.text.from_utf8_slice(out.view_range(start_len, out.len())) catch { std.Malformed { .. } => fail .Invalid }
+        if !spec.literals.contains(value) {
+            visit.reason = .Choice
+            if !(row.kind()? is .Number) { fail .Invalid }
+            let actual = row.as_f64()?
+            let equal = for allowed in spec.literals {
+                let expected = std.json.Cursor.new(allowed)
+                if expected.kind()? is .Number && expected.as_f64()? == actual { break true }
+            } else { false }
+            if !equal { fail .Invalid }
+        }
     }
-    for check in spec.semantic { s.refine(check, std.json.Cursor.new(value))? }
-    move value
+    if !spec.semantic.is_empty() {
+        let view_bytes = out.view_range(start_len, out.len())
+        for check in spec.semantic { s.refine(check, std.json.Cursor.new(view_bytes))? }
+    }
 }
 
 /// Normalize data crossing the app boundary. Protected settings can never
@@ -221,9 +321,10 @@ priv fn validate_document(s: Schema, name: str, source: str, clean: bool) -> str
     let doc = std.json.Cursor.new(source)
     let .Some(row) = doc.next_doc()? else { fail .Invalid }
     let visit = Visit { clean }
-    let value = validate_value(s, id, row, mut visit)?
+    let out = std.bytes.Bytes.with_capacity(source.len() + 32)
+    validate_into(s, id, row, mut visit, mut out)?
     if doc.next_doc()?.is_some() { fail .Invalid }
-    move value
+    std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => fail .Invalid }
 }
 
 pub fn Schema.explain_rejection(s: Schema, name: str, source: str) -> Option<ValidationReason> {
@@ -232,8 +333,9 @@ pub fn Schema.explain_rejection(s: Schema, name: str, source: str) -> Option<Val
     let doc = std.json.Cursor.new(source)
     let .Some(row) = doc.next_doc() ?? .None else { return .Some(.Invalid) }
     let visit = Visit {}
-    let value: Option<str> = try validate_value(s, id, row, mut visit)
-    if value.is_none() { return .Some(visit.reason) }
+    let out = std.bytes.Bytes.with_capacity(std.num.min(source.len() + 32, 4096u64))
+    let ok: Option<()> = try validate_into(s, id, row, mut visit, mut out)
+    if ok.is_none() { return .Some(visit.reason) }
     if (doc.next_doc() ?? .Some(std.json.Cursor.new(""))).is_some() { return .Some(.Invalid) }
     .None
 }

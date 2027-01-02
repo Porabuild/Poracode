@@ -272,3 +272,66 @@ test "one event drain consumes every queued datagram" {
         assert NetNative.tcp_poll2(pair[0], -1, 0) == 0
     }
 }
+
+test "http parser rejects VT/FF in CL and TE, handles split CRLFCRLF across reads, and ws_wire XOR handles remainders 0..15" {
+    // VT (\x0b) and FF (\x0c) are NOT RFC 9110 OWS and must be rejected in Content-Length and Transfer-Encoding.
+    assert parse_request_head(std.bytes.of_str("POST / HTTP/1.1\r\nContent-Length: \u{000b}5\r\n")).is_none()
+    assert parse_request_head(std.bytes.of_str("POST / HTTP/1.1\r\nContent-Length: 5\u{000c}\r\n")).is_none()
+    assert parse_request_head(std.bytes.of_str("POST / HTTP/1.1\r\nTransfer-Encoding: \u{000b}chunked\r\n")).is_none()
+    assert parse_request_head(std.bytes.of_str("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\u{000c}\r\n")).is_none()
+    // SP and HTAB remain valid OWS around header values.
+    let .Some((ok_req, ok_cl, ok_chunked)) = parse_request_head(std.bytes.of_str("POST /ok HTTP/1.1\r\nHost: \t 127.0.0.1 \t\r\nContent-Length:\t 3 \r\n")) else {
+        assert false; return
+    }
+    assert ok_req.header("host") == .Some("127.0.0.1") && ok_cl == 3 && !ok_chunked
+
+    // 64-bit XOR mask/unmask round-trip across every payload length 0..16 (remainders 0..15).
+    let mask: [u8; 4] = [0x37u8, 0xfa, 0x21, 0x3d]
+    for n in 0..16u64 {
+        let plain: Vec<u8> = []
+        for i in 0..n { plain.push(((i * 31 + 17) & 255).to_u8()) }
+        let wire_frame = ws_encode_frame(WS_OP_BINARY, plain.view_of(), .Some(mask))
+        // Independently verify masked wire bytes against scalar RFC 6455 XOR so a
+        // symmetric bug in xor_mask_in_place cannot cancel out across encode/decode.
+        for i in 0..n { assert wire_frame[6 + i] == (plain[i] ^ mask[i & 3]) }
+        match ws_decode_frame(wire_frame.view_of(), true, 1024) {
+            .Frame { fin, opcode, payload, consumed } => {
+                assert fin && opcode == WS_OP_BINARY && consumed == wire_frame.len()
+                assert payload == plain
+            },
+            _ => assert false,
+        }
+    }
+
+    // Split \r\n\r\n across reads using tiny 1/2/3-byte read buffers exercises scan_from overlap.
+    provide { NetNative, std.tasks.PoolTasks } {
+        let raw_req = std.bytes.of_str("POST /split HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\n\r\nabcd")
+        for chunk_cap in [1u64, 2, 3] {
+            let lfd = NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+            assert lfd >= 0
+            let port = NetNative.tcp_port(lfd).to_u16()
+            scope {
+                let cli_task = fork {
+                    let cfd = NetNative.tcp_connect(std.bytes.of_str("127.0.0.1"), port)
+                    if cfd >= 0 {
+                        let cc = Conn { fd: cfd }
+                        let _ = cc.write_all(raw_req)
+                        cc.close()
+                    }
+                }
+                let sfd = NetNative.tcp_accept(lfd, 2000)
+                NetNative.tcp_close(lfd)
+                assert sfd >= 0
+                let sc = Conn { fd: sfd }
+                let leftover = std.bytes.Bytes.new()
+                let scratch = Vec.filled<u8>(chunk_cap, 0)
+                let req_opt = read_http_request_with_buf(sc, mut leftover, mut scratch)
+                sc.close()
+                std.tasks.Task.join_ok(move cli_task)
+                let .Some(req) = req_opt else { assert false; return }
+                assert req.method == "POST" && req.path == "/split"
+                assert std.text.from_utf8_lossy(req.body.view_of()) == "abcd"
+            }
+        }
+    }
+}
