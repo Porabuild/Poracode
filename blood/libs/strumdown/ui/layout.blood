@@ -87,7 +87,7 @@ priv fn finish_line(mut flow: Flow, ctx: Context) {
     flow.height = 0.0
 }
 
-priv fn run_append(mut f: Flow, ctx: Context, id: u64, kind: u32, move text: str, width: f32, height: f32) {
+priv fn run(mut f: Flow, ctx: Context, id: u64, kind: u32, move text: str, width: f32, height: f32) {
     if !width.is_finite() || !height.is_finite() || f.layout.runs.len() >= 65536 {
         f.failed = true
         return
@@ -128,29 +128,6 @@ priv fn run_append(mut f: Flow, ctx: Context, id: u64, kind: u32, move text: str
     f.x += w
 }
 
-priv fn run(mut f: Flow, ctx: Context, id: u64, kind: u32, move text: str, width: f32, height: f32) {
-    if !width.is_finite() || !height.is_finite() || f.layout.runs.len() >= 65536 {
-        f.failed = true
-        return
-    }
-    let right = f.layout.width
-    if f.x + width > right && f.first < f.layout.runs.len() {
-        finish_line(mut f, ctx)
-    }
-    let w = std.f32.max(0.0, std.f32.min(width, right - f.x))
-    let h = std.f32.clamp(height, 1.0, 1_048_576.0)
-    if w <= 0.0 { return }
-    let visible = text.len().to_u32()
-    f.layout.runs.push(Run {
-        slot: Slot { node: id, kind, width: w },
-        content: move text, visible, x: f.x, height: h,
-        font: ui.Font.sized(ctx.size, ctx.face),
-        link: ctx.link, strike: ctx.strike, muted: ctx.quote
-    })
-    f.height = std.f32.max(f.height, h)
-    f.x += w
-}
-
 // Even an unbroken word can only invalidate a bounded suffix. Both full
 // and incremental preparation split it at the same UTF-8 boundary.
 priv const WORD_BYTES: u64 = 256
@@ -173,14 +150,14 @@ priv fn words(mut f: Flow, ctx: Context, i: u64, kind: u32, text: str, theme: Th
         let w = measure(piece, font)
         if space && f.x + w > f.layout.width { continue }
         if w <= f.layout.width - ctx.indent {
-            run_append(mut f, ctx, i, kind, move piece, w, pitch)
+            run(mut f, ctx, i, kind, move piece, w, pitch)
         } else {
             let at = start
             while at < pos && !f.failed {
                 let next = at + std.text.decode_char(text, at).len
                 let scalar = text[at..next].clone()
                 let size = measure(scalar, font)
-                run_append(mut f, ctx, i, kind, move scalar, size, pitch)
+                run(mut f, ctx, i, kind, move scalar, size, pitch)
                 at = next
             }
         }

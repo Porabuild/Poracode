@@ -36,11 +36,6 @@ pub fn is_project_action_command(id: str) -> bool {
     id.starts_with("script.") && id.ends_with(".run")
 }
 
-@inline
-priv fn fold_ascii_byte(b: u8) -> u8 {
-    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
-}
-
 priv fn is_all_ascii(bytes: [u8]) -> bool {
     for i in 0..bytes.len() {
         if bytes[i] >= 128u8 { return false }
@@ -51,7 +46,7 @@ priv fn is_all_ascii(bytes: [u8]) -> bool {
 priv fn ascii_starts_with_lower(haystack: [u8], needle: [u8]) -> bool {
     if haystack.len() < needle.len() { return false }
     for i in 0..needle.len() {
-        if fold_ascii_byte(haystack[i]) != needle[i] { return false }
+        if std.text.ascii_lower(haystack[i]) != needle[i] { return false }
     }
     true
 }
@@ -65,9 +60,9 @@ priv fn ascii_contains_lower(haystack: [u8], needle: [u8]) -> bool {
     let limit = hlen - nlen
     let i = 0u64
     while i <= limit {
-        if fold_ascii_byte(haystack[i]) == first {
+        if std.text.ascii_lower(haystack[i]) == first {
             let j = 1u64
-            while j < nlen && fold_ascii_byte(haystack[i + j]) == needle[j] { j += 1 }
+            while j < nlen && std.text.ascii_lower(haystack[i + j]) == needle[j] { j += 1 }
             if j == nlen { return true }
         }
         i += 1
@@ -75,27 +70,14 @@ priv fn ascii_contains_lower(haystack: [u8], needle: [u8]) -> bool {
     false
 }
 
-priv fn ascii_is_abbreviation_lower(needle: [u8], haystack: [u8]) -> bool {
-    if needle.is_empty() || haystack.is_empty() { return false }
-    let ni = 0u64
-    let i = 0u64
-    while i < haystack.len() && ni < needle.len() {
-        let boundary = i == 0 || haystack[i - 1] == 32u8 || haystack[i - 1] == 45u8 || haystack[i - 1] == 95u8 || haystack[i - 1] == 47u8
-        if boundary && fold_ascii_byte(haystack[i]) == needle[ni] { ni += 1 }
-        i += 1
-    }
-    ni == needle.len()
-}
-
-priv fn search_is_abbreviation(needle: str, haystack: str) -> bool {
-    if needle.is_empty() || haystack.is_empty() { return false }
-    let nb = std.bytes.of_str(needle)
-    let hb = std.bytes.of_str(haystack)
+priv fn search_is_abbreviation(nb: [u8], hb: [u8], fold_ascii: bool) -> bool {
+    if nb.is_empty() || hb.is_empty() { return false }
     let ni = 0u64
     let i = 0u64
     while i < hb.len() && ni < nb.len() {
         let boundary = i == 0 || hb[i - 1] == 32u8 || hb[i - 1] == 45u8 || hb[i - 1] == 95u8 || hb[i - 1] == 47u8
-        if boundary && hb[i] == nb[ni] { ni += 1 }
+        let cur = if fold_ascii { std.text.ascii_lower(hb[i]) } else { hb[i] }
+        if boundary && cur == nb[ni] { ni += 1 }
         i += 1
     }
     ni == nb.len()
@@ -104,19 +86,20 @@ priv fn search_is_abbreviation(needle: str, haystack: str) -> bool {
 priv fn score_term_in_text(term: str, term_ascii: bool, text: str, weight: i64, fuzzy: bool) -> i64 {
     if text.is_empty() { return 0 }
     let hb = std.bytes.of_str(text)
+    let nb = std.bytes.of_str(term)
     if term_ascii && is_all_ascii(hb) {
-        let nb = std.bytes.of_str(term)
-        if hb.len() == nb.len() && ascii_starts_with_lower(hb, nb) { return 100 * weight }
-        if ascii_starts_with_lower(hb, nb) { return 80 * weight }
+        if ascii_starts_with_lower(hb, nb) {
+            return (if hb.len() == nb.len() { 100 } else { 80 }) * weight
+        }
         if ascii_contains_lower(hb, nb) { return 55 * weight }
-        if fuzzy && ascii_is_abbreviation_lower(nb, hb) { return 40 * weight }
+        if fuzzy && search_is_abbreviation(nb, hb, true) { return 40 * weight }
         return 0
     }
     let low = std.text.lower(text)
     if low == term { return 100 * weight }
     if low.starts_with(term) { return 80 * weight }
     if low.contains(term) { return 55 * weight }
-    if fuzzy && search_is_abbreviation(term, low) { return 40 * weight }
+    if fuzzy && search_is_abbreviation(nb, std.bytes.of_str(low), false) { return 40 * weight }
     0
 }
 

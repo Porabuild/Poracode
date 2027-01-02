@@ -155,7 +155,7 @@ priv fn code_text<Msg>(mut v:ui.View<Msg>,line:poradiff.Line,t:poraui.theme.Them
                 while pos<boundary && col<limit_col {
                     let b=bytes[pos]
                     if b==9 {break}
-                    if b<128 {
+                    if b>=32u8 && b<127u8 && (pos+1==bytes.len() || bytes[pos+1]<128u8) {
                         pos+=1
                         col+=1
                     } else {

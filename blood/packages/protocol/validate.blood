@@ -134,10 +134,10 @@ priv fn check_map(s: Schema, spec: Rule, row: std.json.Cursor, mut visit: Visit,
     let start_len = out.len()
     let it = row
     // Use a zero-alloc u64 bitmask for declared fields (up to 64); only
-    // allocate `unknown_fields` if an undeclared key actually appears.
+    // allocate `seen_set` lazily if > 64 fields or an undeclared key appears.
     let use_mask = spec.fields.len() <= 64
     let seen_mask = 0u64
-    let fields = Set.new<str>()
+    let seen_set: Option<Set<str>> = .None
     let any_emitted = false
     out.push_byte(123u8)
     while it.next_field()? is .Some(field) {
@@ -150,7 +150,10 @@ priv fn check_map(s: Schema, spec: Rule, row: std.json.Cursor, mut visit: Visit,
             if (seen_mask & bit) != 0u64 { fail .Invalid }
             seen_mask |= bit
         } else {
-            if !fields.insert(key.clone()) { fail .Invalid }
+            let set = if std.mem.replace(mut seen_set, .None) is .Some(existing) { move existing } else { Set.new<str>() }
+            let inserted = set.insert(key.clone())
+            seen_set = .Some(move set)
+            if !inserted { fail .Invalid }
         }
         if spec.keys != 0 {
             let literal = std.json.encode(key)
@@ -171,7 +174,9 @@ priv fn check_map(s: Schema, spec: Rule, row: std.json.Cursor, mut visit: Visit,
         if out.len() - start_len > 67108864 { fail .Limit }
     }
     for i in 0..spec.fields.len() {
-        let present = if use_mask { (seen_mask & (1u64 << i)) != 0u64 } else { fields.contains(spec.fields[i].name) }
+        let present = if use_mask { (seen_mask & (1u64 << i)) != 0u64 }
+            else if seen_set is .Some(set) { set.contains(spec.fields[i].name) }
+            else { false }
         if present { continue }
         let property = spec.fields[i]
         let fallback = s.document.rules[property.rule - 1].fallback

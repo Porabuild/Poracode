@@ -6,8 +6,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 
 import catalogs
@@ -117,7 +119,7 @@ def desktop_flags(dev=False):
     if dev:
         return []
     flags = ["--release", "--opt", "3"]
-    if os.name != "nt":
+    if sys.platform == "darwin" or (sys.platform == "linux" and shutil.which("ld.lld")):
         flags.extend(["--lto", "thin"])
     return flags
 
@@ -240,10 +242,9 @@ def main():
         if Path(os.environ["BLOOD_DB"]).resolve().is_relative_to(REPO):
             raise SystemExit("Set BLOOD_DB outside the repository")
         if os.name != "nt":
-            # Blood's ThinLTO driver check requires a Clang-named executable basename
-            # (e.g. *-clang) with no symlink inside the repository checkout.
+            # UPSTREAM(blood/thinlto-cc-basename): wrap blood-cc under a *-clang basename so --lto thin accepts it.
             clang_wrapper = Path(temp) / "poracode-clang"
-            clang_wrapper.write_text(f'#!/bin/sh\nexec "{ROOT / "scripts/blood-cc"}" "$@"\n', encoding="utf-8")
+            clang_wrapper.write_text(f"#!/bin/sh\nexec {shlex.quote(str(ROOT / 'scripts/blood-cc'))} \"$@\"\n", encoding="utf-8")
             clang_wrapper.chmod(0o755)
             os.environ["BLOOD_CC"] = str(clang_wrapper)
         blood("pkg", "fetch")

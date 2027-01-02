@@ -152,16 +152,22 @@ fn TranscriptView.set_anchor(mut tv: TranscriptView, thread: str, item: str) {
     tv.anchors.push(PromptAnchor { thread: thread.clone(), item: item.clone() })
 }
 
-/// Rows to draw, and the space that keeps the newest prompt at the top.
-fn TranscriptView.plan(tv: TranscriptView, t: state.Timeline, grouped: bool, width: f32, screen: f32, foot: f32) -> TranscriptPlan {
+priv fn TranscriptView.plan_from_extent(
+    tv: TranscriptView, t: state.Timeline, total: f32, start: Option<f32>, screen: f32, foot: f32
+) -> TranscriptPlan {
     let current = tv.thread == t.thread
     let height = if current && tv.height > 0.0 { tv.height } else { screen }
-    let anchor = tv.anchor(t)
-    let (total, start) = transcript_extent(t, grouped, width, anchor)
     let reserve = if start is .Some(y) { std.f32.max(0.0, height - TRANSCRIPT_GAP - foot - (total - y)) } else { 0.0 }
     let end = std.f32.max(0.0, tv.head + total + foot - height)
     let top = if current && (!tv.following || reserve > 0.0) { tv.top } else { end }
     TranscriptPlan { lo: top - tv.head, hi: top - tv.head + height, over: std.f32.max(400.0, height), reserve }
+}
+
+/// Rows to draw, and the space that keeps the newest prompt at the top.
+fn TranscriptView.plan(tv: TranscriptView, t: state.Timeline, grouped: bool, width: f32, screen: f32, foot: f32) -> TranscriptPlan {
+    let anchor = tv.anchor(t)
+    let (total, start) = transcript_extent(t, grouped, width, anchor)
+    tv.plan_from_extent(t, total, start, screen, foot)
 }
 
 /// A row that was never drawn is first measured out of sight, so putting it
@@ -258,11 +264,7 @@ fn TranscriptView.prepare(mut tv: TranscriptView, t: state.Timeline, grouped: bo
     }
     let anchor_idx = tv.anchor(t)
     let (total, anchor_start) = transcript_extent(t, grouped, tv.width, anchor_idx)
-    let height = if tv.thread == t.thread && tv.height > 0.0 { tv.height } else { tv.height }
-    let reserve = if anchor_start is .Some(y) { std.f32.max(0.0, height - TRANSCRIPT_GAP - tv.foot - (total - y)) } else { 0.0 }
-    let end = std.f32.max(0.0, tv.head + total + tv.foot - height)
-    let plan_top = if tv.thread == t.thread && (!tv.following || reserve > 0.0) { tv.top } else { end }
-    let plan = TranscriptPlan { lo: plan_top - tv.head, hi: plan_top - tv.head + height, over: std.f32.max(400.0, height), reserve }
+    let plan = tv.plan_from_extent(t, total, anchor_start, tv.height, tv.foot)
     let want: Option<f32> = .None
     if tv.following {
         if plan.reserve > 0.0 {
@@ -295,8 +297,7 @@ fn TranscriptView.prepare(mut tv: TranscriptView, t: state.Timeline, grouped: bo
         let _ = scene.eph.scroll_by(scroller, resolved - at, PAST_END, scene.now_ns)
         if !tv.pinned { tv.top = std.f32.max(0.0, resolved) }
         scene.invalidate()
-        let next_top = if tv.thread == t.thread && (!tv.following || reserve > 0.0) { tv.top } else { end }
-        next = TranscriptPlan { lo: next_top - tv.head, hi: next_top - tv.head + height, over: plan.over, reserve }
+        next = tv.plan_from_extent(t, total, anchor_start, tv.height, tv.foot)
     }
     let room = next.over * 0.5
     if (next.lo - room < tv.from && tv.from > 0.0) || next.hi + room > tv.to {

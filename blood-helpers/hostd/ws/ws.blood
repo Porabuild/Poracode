@@ -220,6 +220,7 @@ pub fn serve_ws_with_terminals(
                 out_batch.push_bytes(encode_text(frame).view_of())
             }
             if !conn.write_all(out_batch.view_of()) { return }
+            if out_batch.cap() > 65536 { out_batch = std.bytes.Bytes.with_capacity(4096) }
         }
         if need_read || recv_buf.is_empty() {
             // The timeout covers revocation and relay housekeeping. Events

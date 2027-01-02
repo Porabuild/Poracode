@@ -1,0 +1,88 @@
+namespace protocol
+
+priv fn synthetic_schema(move rules: Vec<Rule>, root_rule: u64) -> Schema {
+    let entries = std.OrderedMap.new<str, u64>()
+    entries.insert("root", root_rule)
+    let slots = Vec.filled<u64>(rules.len(), 0)
+    let doc = Rules {
+        format: 1,
+        source: "",
+        manifest: "",
+        sensitive: [],
+        zones: [],
+        roots: [Root { name: "root", rule: root_rule }],
+        rules: move rules,
+    }
+    Schema { document: move doc, entries: move entries, patterns: [], slots: move slots }
+}
+
+priv fn project_rejected(s: Schema, input: str) -> bool {
+    let parsed: Option<str> = try s.project("root", input)
+    parsed.is_none()
+}
+
+test "check_map handles >64 fields, duplicate declared/undeclared keys, and unknown policies" {
+    let str_rule = Rule { kind: "string", shortest: 1, longest: 16 }
+    // 70 declared fields: f0 and f69 required; exceeds the 64-bit bitmask path.
+    let many_fields: Vec<Property> = []
+    for i in 0..70u64 {
+        many_fields.push(Property { name: "f$i", rule: 1, required: i == 0 || i == 69 })
+    }
+    let big_obj = Rule { kind: "object", fields: move many_fields, unknown: "strip" }
+    let big_schema = synthetic_schema(move [str_rule.clone(), move big_obj], 2)
+
+    let ok_big = big_schema.project("root", "{\"f0\":\"ok\",\"f69\":\"tail\",\"extra\":123}")?
+    assert same_json(std.json.Cursor.new(ok_big), std.json.Cursor.new("{\"f0\":\"ok\",\"f69\":\"tail\"}"))?
+    // Missing required field at index 69 (>64) fails.
+    assert project_rejected(big_schema, "{\"f0\":\"ok\"}")
+    // Duplicate declared field on >64 path fails.
+    assert project_rejected(big_schema, "{\"f0\":\"ok\",\"f69\":\"a\",\"f69\":\"b\"}")
+    // Duplicate undeclared field on >64 path fails.
+    assert project_rejected(big_schema, "{\"f0\":\"ok\",\"f69\":\"a\",\"u\":1,\"u\":2}")
+
+    // Small object (<=64 fields) exercises the u64 bitmask path + lazy seen_set for undeclared keys.
+    for policy in ["strip", "passthrough"] {
+        let small_obj = Rule {
+            kind: "object",
+            fields: [Property { name: "a", rule: 1, required: true }],
+            unknown: policy.clone(),
+        }
+        let small_schema = synthetic_schema(move [str_rule.clone(), move small_obj], 2)
+        // Duplicate declared key rejected by bitmask.
+        assert project_rejected(small_schema, "{\"a\":\"x\",\"a\":\"y\"}")
+        // Duplicate undeclared key rejected under both strip and passthrough.
+        assert project_rejected(small_schema, "{\"a\":\"x\",\"dup\":1,\"dup\":2}")
+        let single_unknown = small_schema.project("root", "{\"a\":\"x\",\"u\":1}")?
+        if policy == "strip" {
+            assert same_json(std.json.Cursor.new(single_unknown), std.json.Cursor.new("{\"a\":\"x\"}"))?
+        } else {
+            assert same_json(std.json.Cursor.new(single_unknown), std.json.Cursor.new("{\"a\":\"x\",\"u\":1}"))?
+        }
+    }
+}
+
+test "raw_is_plain_ascii_json_string boundary checks and slow-path length validation" {
+    assert raw_is_plain_ascii_json_string(std.bytes.of_str("\"\""))
+    assert raw_is_plain_ascii_json_string(std.bytes.of_str("\"hello ~!@#\""))
+    // Rejects unquoted, backslash escapes, control bytes < 32, and non-ASCII bytes >= 128.
+    assert !raw_is_plain_ascii_json_string(std.bytes.of_str(""))
+    assert !raw_is_plain_ascii_json_string(std.bytes.of_str("\""))
+    assert !raw_is_plain_ascii_json_string(std.bytes.of_str("hello"))
+    assert !raw_is_plain_ascii_json_string(std.bytes.of_str("\"a\\\"b\""))
+    assert !raw_is_plain_ascii_json_string(std.bytes.of_str("\"\\u0041\""))
+    assert !raw_is_plain_ascii_json_string(std.bytes.of_str("\"a\tb\""))
+    assert !raw_is_plain_ascii_json_string(std.bytes.of_str("\"a\u{001f}b\""))
+    assert !raw_is_plain_ascii_json_string(std.bytes.of_str("\"café\""))
+
+    // Slow path still validates decoded char length accurately (not raw JSON byte length).
+    let bounded = Rule { kind: "string", shortest: 4, longest: 4 }
+    let schema = synthetic_schema(move [move bounded], 1)
+    assert schema.project("root", "\"abcd\"")? == "\"abcd\""
+    assert project_rejected(schema, "\"abc\"")
+    assert project_rejected(schema, "\"abcde\"")
+    // "\u0041\u0042" is 12 raw bytes inside quotes, but only 2 decoded chars -> must fail shortest=4.
+    assert project_rejected(schema, "\"\\u0041\\u0042\"")
+    // "café" is 5 UTF-8 bytes inside quotes, but 4 Unicode chars -> must pass shortest=4, longest=4.
+    let projected_utf8 = schema.project("root", "\"café\"")?
+    assert same_json(std.json.Cursor.new(projected_utf8), std.json.Cursor.new("\"café\""))?
+}

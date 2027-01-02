@@ -225,6 +225,15 @@ static int pick_victim(Store *s) {
     return best;
 }
 
+static int64_t alloc_query(Store *s, sqlite3_stmt *stmt) {
+    Query *q = malloc(sizeof *q);
+    if (!q) { sqlite3_finalize(stmt); fail(NULL, SQLITE_NOMEM, -1); return 0; }
+    q->store = s;
+    q->stmt = stmt;
+    q->slot = -1;
+    return (int64_t)(intptr_t)q;
+}
+
 int64_t pc_sq_prepare(Store *s, const uint8_t *sql, size_t size, uint8_t keep, int32_t *status) {
     const char *text = (const char *)sql;
     *status = 0;
@@ -269,21 +278,11 @@ int64_t pc_sq_prepare(Store *s, const uint8_t *sql, size_t size, uint8_t keep, i
                 return (int64_t)(intptr_t)&s->kept[victim].q;
             }
         }
-        Query *q = malloc(sizeof *q);
-        if (!q) { sqlite3_finalize(stmt); fail(NULL, SQLITE_NOMEM, -1); return 0; }
-        q->store = s;
-        q->stmt = stmt;
-        q->slot = -1;
-        return (int64_t)(intptr_t)q;
+        return alloc_query(s, stmt);
     }
     sqlite3_stmt *stmt = compile(s, text, size, 0, status);
     if (!stmt) return 0;
-    Query *q = malloc(sizeof *q);
-    if (!q) { sqlite3_finalize(stmt); fail(NULL, SQLITE_NOMEM, -1); return 0; }
-    q->store = s;
-    q->stmt = stmt;
-    q->slot = -1;
-    return (int64_t)(intptr_t)q;
+    return alloc_query(s, stmt);
 }
 
 void pc_sq_end(Query *q) {

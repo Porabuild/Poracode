@@ -226,10 +226,10 @@ priv fn list_item(mut layers: Vec<ListLevel>, kind: md.ListKind, position: md.It
 
 pub fn Markdown.parse(text: str) -> Markdown {
     let empty: Vec<RichBlock> = []
-    markdown_parse_reusing(text, mut empty)
+    markdown_parse_reusing(text, mut empty, false)
 }
 
-priv fn markdown_parse_reusing(text: str, mut prior_blocks: Vec<RichBlock>) -> Markdown {
+priv fn markdown_parse_reusing(text: str, mut prior_blocks: Vec<RichBlock>, default_wrap: bool) -> Markdown {
     let doc = Markdown { raw: text.clone() }
     let depth = 0u64
     let levels: Vec<ListLevel> = []
@@ -269,6 +269,7 @@ priv fn markdown_parse_reusing(text: str, mut prior_blocks: Vec<RichBlock>) -> M
                     let data = std.text.from_utf8_slice(span.slice(batch.text)) ?? ""
                     item.source = if data.ends_with("\n") { data[0..data.len() - 1].clone() } else { move data }
                     if item.source.is_empty() { continue }
+                    item.wrap = default_wrap
                     // Reuse already-lexed lines for settled code blocks when streaming appends later content.
                     while prior_code_idx < prior_blocks.len() && prior_blocks[prior_code_idx].kind != .Code {
                         prior_code_idx += 1
@@ -348,12 +349,10 @@ pub fn Item.typeset(mut item: Item, wrap: bool) {
         return
     }
     let prepared = prose_policy_prepare_markdown(source)
-    let had_old = item.rich.is_some()
     let prior_blocks: Vec<RichBlock> = if std.mem.replace(mut item.rich, .None) is .Some(old) { move old.blocks } else { [] }
-    let fresh = markdown_parse_reusing(prepared, mut prior_blocks)
+    let fresh = markdown_parse_reusing(prepared, mut prior_blocks, wrap)
     for entry in mut fresh.blocks {
         if entry.kind == .Code {
-            if !had_old { entry.wrap = wrap }
             if entry.resolved_language.is_empty() {
                 let lang_arg: Option<str> = if entry.language.is_empty() { .None } else { .Some(entry.language.clone()) }
                 entry.resolved_language = prose_policy_normalize_highlight_language(lang_arg) ??

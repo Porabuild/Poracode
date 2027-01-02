@@ -159,18 +159,17 @@ priv fn split_target(target: str) -> (str, str) {
 priv fn trim_ow_slice(raw: [u8], s0: u64, e0: u64) -> (u64, u64) {
     let s = s0
     let e = e0
-    while s < e && (raw[s] == 32u8 || raw[s] == 9u8 || raw[s] == 11u8 || raw[s] == 12u8) { s += 1 }
-    while e > s && (raw[e - 1] == 32u8 || raw[e - 1] == 9u8 || raw[e - 1] == 11u8 || raw[e - 1] == 12u8) { e -= 1 }
+    while s < e && (raw[s] == 32u8 || raw[s] == 9u8) { s += 1 }
+    while e > s && (raw[e - 1] == 32u8 || raw[e - 1] == 9u8) { e -= 1 }
     (s, e)
 }
 
-priv fn ascii_lower_bytes(raw: [u8]) -> str {
-    let out = std.bytes.Bytes.with_capacity(raw.len())
+priv fn bytes_have_ascii_upper(raw: [u8]) -> bool {
     for i in 0..raw.len() {
         let b = raw[i]
-        out.push_byte(if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b })
+        if b >= 65u8 && b <= 90u8 { return true }
     }
-    std.bytes.Bytes.into_str_lossy(move out)
+    false
 }
 
 pub fn parse_request_head(raw: [u8]) -> Option<(HttpRequest, u64, bool)> {
@@ -210,9 +209,18 @@ pub fn parse_request_head(raw: [u8]) -> Option<(HttpRequest, u64, bool)> {
                 if colon == line_end && b == 58u8 { colon = i }
             }
             if colon >= line_end { return .None }
-            let raw_name = std.text.from_utf8_slice(raw[pos..colon]) catch { std.Malformed { .. } => return .None }
-            if !wire.header_token(raw_name) { return .None }
-            let name = if has_ascii_upper(raw_name) { ascii_lower_bytes(raw[pos..colon]) } else { move raw_name }
+            let name_bytes = raw[pos..colon]
+            let name = if bytes_have_ascii_upper(name_bytes) {
+                let out = std.bytes.Bytes.with_capacity(name_bytes.len())
+                for i in 0..name_bytes.len() {
+                    let b = name_bytes[i]
+                    out.push_byte(if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b })
+                }
+                std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => return .None }
+            } else {
+                std.text.from_utf8_slice(name_bytes) catch { std.Malformed { .. } => return .None }
+            }
+            if !wire.header_token(name) { return .None }
             let (vs, ve) = trim_ow_slice(raw, colon + 1, line_end)
             let value = std.text.from_utf8_slice(raw[vs..ve]) catch { std.Malformed { .. } => return .None }
             if !is_valid_header_value(value) { return .None }

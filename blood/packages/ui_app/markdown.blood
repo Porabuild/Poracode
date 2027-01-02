@@ -76,7 +76,7 @@ pub fn advance(s: Model, mut v: ui.View<Msg>, text: str, face: ui.Font) -> f32 {
         let at=0u64
         while at<n {
             tracking+=face.letter_spacing
-            at=if bytes[at]<128u8 {at+1} else {std.text.next_grapheme(text,at)}
+            at=if bytes[at]<128u8 && bytes[at]!=13u8 && (at+1==n || bytes[at+1]<128u8) {at+1} else {std.text.next_grapheme(text,at)}
         }
     }
     if face.face == ui.FACE_MONO {
@@ -84,8 +84,12 @@ pub fn advance(s: Model, mut v: ui.View<Msg>, text: str, face: ui.Font) -> f32 {
         let byte = 0u64
         while byte < n {
             let b = bytes[byte]
-            if b < 128u8 {
-                cells += if b == 9u8 { 4u64 - cells % 4 } else { 1u64 }
+            let next_ascii = byte + 1 == n || bytes[byte + 1] < 128u8
+            if b >= 32u8 && b < 127u8 && next_ascii {
+                cells += 1u64
+                byte += 1
+            } else if b == 9u8 && next_ascii {
+                cells += 4u64 - cells % 4
                 byte += 1
             } else {
                 let end = std.text.next_grapheme(text, byte)
@@ -175,8 +179,19 @@ priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: 
                     let cells = 0u64
                     while pos < tlen {
                         let b = tbytes[pos]
-                        let step = if b < 128u8 { pos + 1 } else { std.text.next_grapheme(text, pos) }
-                        let add = if b == 9u8 { 4u64 - cells % 4 } else if b < 128u8 { 1u64 } else { std.text.grapheme_width(text[pos..step]) }
+                        let next_ascii = pos + 1 == tlen || tbytes[pos + 1] < 128u8
+                        let step = pos
+                        let add = 0u64
+                        if b >= 32u8 && b < 127u8 && next_ascii {
+                            step = pos + 1
+                            add = 1u64
+                        } else if b == 9u8 && next_ascii {
+                            step = pos + 1
+                            add = 4u64 - cells % 4
+                        } else {
+                            step = std.text.next_grapheme(text, pos)
+                            add = std.text.grapheme_width(text[pos..step])
+                        }
                         if (cells + add).to_f32() * pitch > remaining + 0.5 { break }
                         cells += add
                         if b == 32u8 || b == 9u8 { last = step }
@@ -189,10 +204,13 @@ priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: 
                         // falling back to per-grapheme stepping only inside the overflowing word.
                         let word_end = pos
                         while word_end < tlen && tbytes[word_end] != 32u8 && tbytes[word_end] != 9u8 {
-                            word_end = if tbytes[word_end] < 128u8 { word_end + 1 } else { std.text.next_grapheme(text, word_end) }
+                            let wb = tbytes[word_end]
+                            word_end = if wb < 128u8 && wb != 13u8 && (word_end + 1 == tlen || tbytes[word_end + 1] < 128u8) {
+                                word_end + 1
+                            } else { std.text.next_grapheme(text, word_end) }
                         }
                         if word_end == pos {
-                            let step = pos + 1
+                            let step = if pos + 1 == tlen || tbytes[pos + 1] < 128u8 { pos + 1 } else { std.text.next_grapheme(text, pos) }
                             amount += advance(s,mut v, text[pos..step],face)
                             if amount > remaining + 0.5 { break }
                             last = step
